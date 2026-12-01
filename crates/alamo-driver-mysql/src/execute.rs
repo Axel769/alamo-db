@@ -476,7 +476,12 @@ pub async fn connection_budget(conn: &mut Conn) -> Result<Option<ConnectionBudge
 
 /// Explicit `SHOW WARNINGS` (§11): MySQL has no asynchronous notices. To be
 /// called once the statement has completed, on the **same** connection.
+/// Asked only when the statement's last OK packet counts some (§6): a
+/// round trip per statement is what a script behind a slow link is made of.
 pub async fn fetch_warnings(conn: &mut Conn) -> Result<Vec<DbError>, MyError> {
+    if conn.get_warnings() == 0 {
+        return Ok(Vec::new());
+    }
     let rows: Vec<(String, u16, String)> = conn
         .query::<Row, _>("SHOW WARNINGS")
         .await
