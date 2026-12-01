@@ -18,9 +18,11 @@
 //! alamo-bench run     --url postgres://… --table t1 --reps 5
 //! alamo-bench all     --url postgres://…
 //! alamo-bench launch  --url postgres://… | mysql://…   (launch.rs)
+//! alamo-bench forward --ssh user@bastion:22 …          (forward.rs)
 //! ```
 
 mod dataset;
+mod forward;
 mod launch;
 mod report;
 mod rss;
@@ -94,6 +96,27 @@ enum Command {
         #[arg(long, default_value_t = 5)]
         reps: usize,
     },
+    /// Opens a local port through `alamo-tunnel` and keeps it open, like
+    /// `ssh -N -L`: point `launch` at it to measure the tunnel
+    /// (`forward.rs`).
+    Forward {
+        /// The bastion, `user@host:port`.
+        #[arg(long)]
+        ssh: String,
+        /// Private key file for the bastion login.
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// The bastion's public key in OpenSSH format (`ssh-ed25519 AAAA…`),
+        /// as `ssh-keyscan` prints it after the host.
+        #[arg(long)]
+        host_key: String,
+        /// The database as the bastion sees it, `host:port`.
+        #[arg(long)]
+        target: String,
+        /// Local port to listen on.
+        #[arg(long)]
+        listen: u16,
+    },
 }
 
 #[tokio::main]
@@ -120,6 +143,13 @@ async fn main() {
             Ok(t) => launch::run(&url, &t, reps).await,
             Err(e) => Err(e),
         },
+        Command::Forward {
+            ssh,
+            key,
+            host_key,
+            target,
+            listen,
+        } => forward::run(&ssh, key, host_key, &target, listen).await,
     };
     if let Err(e) = result {
         eprintln!("error: {e}");

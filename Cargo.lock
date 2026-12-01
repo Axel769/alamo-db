@@ -91,6 +91,7 @@ dependencies = [
  "alamo-core",
  "alamo-driver-postgres",
  "alamo-session",
+ "alamo-tunnel",
  "clap",
  "libc",
  "tokio",
