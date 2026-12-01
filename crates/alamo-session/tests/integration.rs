@@ -367,6 +367,69 @@ async fn row_pages_then_all(session: &Session, sql: &str, total: u64) {
     assert_eq!(rows, total);
 }
 
+/// A script pages only its last statement: the ones before it load in full,
+/// or the pause would hold the connection and the rest of the script (§5.1).
+async fn script_pages_only_last_statement(session: &Session, select: &str, total: u64) {
+    let (c, emit) = collector();
+    let opts = FetchOptions {
+        pause_after_rows: Some(200),
+        ..FetchOptions::default()
+    };
+    let exec_id = session
+        .execute(format!("{select};\n{select}"), opts, emit)
+        .expect("execute");
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let paused = c
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ExecEvent::BudgetPaused { .. }));
+            if paused {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the last statement never paused");
+    {
+        let events = c.events.lock().unwrap();
+        let first = events.iter().find_map(|e| match e {
+            ExecEvent::StatementFinished {
+                index: 0,
+                outcome: OutcomeOut::RowSet { rows, state, .. },
+                ..
+            } => Some((*rows, *state)),
+            _ => None,
+        });
+        assert_eq!(first, Some((total, "complete")));
+        let pauses: Vec<(u64, bool)> = events
+            .iter()
+            .filter_map(|e| match e {
+                ExecEvent::BudgetPaused { rows, by_rows, .. } => Some((*rows, *by_rows)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pauses, [(200, true)]);
+    }
+    session.budget_resume(exec_id);
+    wait_done(&c).await;
+}
+
+#[tokio::test]
+async fn script_pages_only_last_statement_pg() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    script_pages_only_last_statement(
+        &session,
+        "SELECT g FROM generate_series(1, 25000) g",
+        25_000,
+    )
+    .await;
+}
+
 #[tokio::test]
 async fn row_pages_pg() {
     let url = require_url!();
@@ -2786,6 +2849,19 @@ async fn refresh_rows_after_batch_pg() {
     let url = require_url!();
     let session = Session::connect(&url).await.expect("connection");
     refresh_rows_after_batch(&session, "public").await;
+}
+
+#[tokio::test]
+async fn script_pages_only_last_statement_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    script_pages_only_last_statement(
+        &session,
+        "WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 200)
+         SELECT a.n, b.n FROM seq a CROSS JOIN seq b",
+        40_000,
+    )
+    .await;
 }
 
 #[tokio::test]

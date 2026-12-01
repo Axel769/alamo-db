@@ -153,6 +153,14 @@ async fn run_execution(
     });
     registry.set_exec_state(exec_id, ExecState::Running);
 
+    // §5.1: the row pause belongs to the last statement only. A paused
+    // result set keeps the connection, so a pause in the middle of a script
+    // would hold every statement after it until someone scrolls a grid.
+    let unpaged = FetchOptions {
+        pause_after_rows: None,
+        ..opts.clone()
+    };
+
     let mut batch_failed = false;
     // Cancellation also observed locally: the registry may prune the
     // terminal entry as soon as another execution starts, and this task
@@ -225,8 +233,13 @@ async fn run_execution(
         let conn_cb = conn.clone();
 
         let dialect = conn.dialect();
+        let stmt_opts = if i + 1 < statements.len() {
+            &unpaged
+        } else {
+            &opts
+        };
         let outcome = conn
-            .execute_streaming(&stmt.sql, &opts, &mut control_rx, &mut |ev| match ev {
+            .execute_streaming(&stmt.sql, stmt_opts, &mut control_rx, &mut |ev| match ev {
                 StreamEvent::Schema { schema, .. } => {
                     if !schema.is_empty() {
                         let l = LiveResult::new(Arc::clone(&schema));

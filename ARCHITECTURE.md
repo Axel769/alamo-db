@@ -554,6 +554,17 @@ forgotten in a tab for 20 minutes on a production DB is a behaviour a
 DBA forgives only once.
 → **Inactivity timeout on paused fetches.**
 
+**Scripts** (decided 2026-12-01) — the SQL tab pauses a result set after
+`sql_pause_rows` rows and waits for a scroll. A paused result set keeps the
+connection on both engines, so inside a script that pause held every statement
+after it: the script looked stuck at the first large SELECT, while the banner
+that restarts it sat in another sub-tab.
+→ **Only the last statement of a script pages by rows; the ones before it load
+in full.** The byte budget still applies to all of them. Rejected: stopping
+each statement at the first page (a `KILL QUERY` per statement, and the full
+result needs a second run); keeping the pause and asking for a click per
+SELECT.
+
 ### 5.2 Two prohibitions
 
 - **No automatic `SELECT COUNT(*)`** (full scan). The grid must live with an unknown
