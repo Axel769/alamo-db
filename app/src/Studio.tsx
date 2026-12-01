@@ -1706,7 +1706,7 @@ function StudioInner() {
                   <ScriptExportButton tab={tab} />
                   </div>
                 )}
-                {tab?.running && (!sel || sel.resultId === null) && (
+                {tabWorking && (!sel || sel.resultId === null) && (
                   <RunningNotice label={t("Query running…")} startedAt={tab.startedAt} onCancel={cancelRun} />
                 )}
                 {tab &&
@@ -2073,10 +2073,12 @@ function scriptBadge(sts: StatementUi[]): string {
 
 /// Outcome of a statement in words, for the table of the "Script" tab.
 function stmtOutcome(st: StatementUi): string {
-  if (st.running) return t("running…");
+  const n = st.rows.toLocaleString(locale());
+  if (st.budgetPaused) return t("paused at {n} rows", { n });
+  if (st.running) return st.rows > 0 ? t("{n} rows…", { n }) : t("running…");
   switch (st.outcome?.kind) {
     case "row_set":
-      return t("{n} rows", { n: st.rows.toLocaleString(locale()) });
+      return t("{n} rows", { n });
     case "affected":
       return t("{n} rows affected", { n: st.outcome.rows.toLocaleString(locale()) });
     case "void":
@@ -2094,7 +2096,8 @@ function stmtOutcome(st: StatementUi): string {
 
 function fmtElapsed(ms: number): string {
   if (ms <= 0) return "";
-  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`;
+  const whole = Math.round(ms);
+  return whole < 1000 ? `${whole} ms` : `${(ms / 1000).toFixed(2)} s`;
 }
 
 /// "Script" tab: one row per statement with outcome and time (§6.4: every

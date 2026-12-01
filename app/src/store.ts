@@ -16,8 +16,8 @@ import { dropEffective, executionFor } from "./settings";
 
 export type StatementUi = {
   index: number;
-  /// Offset (code point) in the executed SQL; null until the statement has
-  /// started (Skipped ones never start).
+  /// Offset (code point) in the executed SQL, known for every statement as
+  /// soon as the execution starts; null only before that.
   charOffset: number | null;
   running: boolean;
   outcome: OutcomeOut | null;
@@ -984,13 +984,14 @@ export const useStore = create<Store>((set, get) => ({
       const patch: Partial<Store> = {};
       switch (ev.type) {
         case "started": {
-          for (let i = 0; i < ev.statement_count; i++) at(i);
+          ev.char_offsets.forEach((offset, i) => {
+            at(i).charOffset = offset;
+          });
           break;
         }
         case "statement_started": {
           const st = at(ev.index);
           st.running = true;
-          st.charOffset = ev.char_offset;
           t.selected = ev.index;
           break;
         }

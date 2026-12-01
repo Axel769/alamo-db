@@ -781,6 +781,8 @@ const IT: Record<string, string> = {
   "{dest} — connect…": "{dest} — connetti…",
   "{n} characters": "{n} caratteri",
   "{n} rows": "{n} righe",
+  "{n} rows…": "{n} righe…",
+  "paused at {n} rows": "in pausa a {n} righe",
   "1 row": "1 riga",
   "{n} rows loaded, {mb} MB — the soft memory budget has been reached.": "{n} righe caricate, {mb} MB — il soft budget di memoria è stato raggiunto.",
   "{n} rows affected.": "{n} righe interessate.",

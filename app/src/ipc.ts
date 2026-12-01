@@ -63,14 +63,8 @@ export type OutcomeOut =
   | { kind: "skipped" };
 
 export type ExecEvent =
-  | { type: "started"; exec_id: number; statement_count: number }
-  | {
-      type: "statement_started";
-      exec_id: number;
-      index: number;
-      char_offset: number;
-      byte_offset: number;
-    }
+  | { type: "started"; exec_id: number; char_offsets: number[] }
+  | { type: "statement_started"; exec_id: number; index: number }
   | {
       type: "schema";
       exec_id: number;

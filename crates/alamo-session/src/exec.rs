@@ -149,7 +149,7 @@ async fn run_execution(
     let statements = split_statements(&sql, conn.dialect().capabilities().backslash_escapes);
     emit(ExecEvent::Started {
         exec_id,
-        statement_count: statements.len() as u32,
+        char_offsets: statements.iter().map(|s| s.origin.char_offset).collect(),
     });
     registry.set_exec_state(exec_id, ExecState::Running);
 
@@ -212,12 +212,7 @@ async fn run_execution(
             }
         }
 
-        emit(ExecEvent::StatementStarted {
-            exec_id,
-            index,
-            char_offset: stmt.origin.char_offset,
-            byte_offset: stmt.origin.byte_offset,
-        });
+        emit(ExecEvent::StatementStarted { exec_id, index });
         let started = Instant::now();
 
         let (control_tx, mut control_rx) = mpsc::channel(4);

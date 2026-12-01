@@ -174,15 +174,16 @@ pub enum OutcomeOut {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExecEvent {
+    /// One offset (in code points) per statement, in script order: the UI
+    /// shows the text of every statement from the start, not only of the
+    /// ones already reached.
     Started {
         exec_id: u64,
-        statement_count: u32,
+        char_offsets: Vec<u32>,
     },
     StatementStarted {
         exec_id: u64,
         index: u32,
-        char_offset: u32,
-        byte_offset: u32,
     },
     Schema {
         exec_id: u64,
