@@ -33,6 +33,14 @@ use russh::keys::{load_secret_key, ssh_key, PrivateKeyWithHashAlg, PublicKeyOrCe
 mod host_key;
 use host_key::Verdict;
 
+/// SSH channel window (§12): how much the bastion may send before we grant
+/// more. russh reopens it only below half, so with its 2 MiB default one to
+/// two MiB cross per round trip: a large result at 80 ms ran at 12 MiB/s,
+/// half of the system `ssh -L`. 8 MiB is the smallest value at which the
+/// window stops being the limit (docs/benchmarks.md). It costs no memory:
+/// what is buffered is bounded by russh's message queue, not by the window.
+const WINDOW_SIZE: u32 = 8 * 1024 * 1024;
+
 #[derive(Debug)]
 pub enum TunnelError {
     /// The server key does NOT match the recorded one (in `known_hosts` or
@@ -266,6 +274,7 @@ impl Bastion {
             // A tunnel stays up for hours with long silences: the keepalive
             // prevents NAT/firewall from dropping the idle connection.
             keepalive_interval: Some(net.keepalive),
+            window_size: WINDOW_SIZE,
             ..Default::default()
         });
         // One bound for TCP, key exchange and authentication: a bastion that

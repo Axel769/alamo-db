@@ -1576,6 +1576,14 @@ and the UI must warn, not silently make an open transaction disappear.
   whole tunnel, the `KILL QUERY` that would stop it included. Cost: one
   bastion login per database connection, paid once per lane. Key file,
   known_hosts and saved fingerprint are read once when the tunnel opens.
+  **The channel window is 8 MiB** (decided 2026-12-01), not russh's 2 MiB:
+  russh reopens the window only below half, so one to two MiB crossed per
+  round trip and a large result on an 80 ms link ran at 12 MiB/s, half of
+  the system `ssh -L`. 8 MiB is the smallest value at which the window is
+  no longer the limit (31 MiB/s, direct 41), and it costs no memory: what
+  is buffered is bounded by russh's message queue, not by the window.
+  Packet size, `TCP_NODELAY` and the copy buffer were measured and left
+  alone (docs/benchmarks.md).
 - **MySQL/MariaDB connections are TCP only** (decided 2026-12-01). By
   default on macOS and Linux `mysql_async` asks the server for `@@socket`
   and reconnects to that path on the local machine: no check that the
