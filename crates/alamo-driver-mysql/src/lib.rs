@@ -118,7 +118,6 @@ impl MySession {
         ssl: Option<SslOpts>,
         net: &NetOptions,
     ) -> Result<MySession, MyError> {
-        let opts = Opts::from_url(url).map_err(|e| MyError::from(mysql_async::Error::from(e)))?;
         // The columnar layout declares text as UTF-8 (§4.2): the session must
         // be forced to utf8mb4, otherwise a different charset requested by
         // the URL or inherited from the server default delivers non-UTF8
@@ -127,9 +126,8 @@ impl MySession {
         // the last SET NAMES always wins.
         // TCP keepalive (see `TCP_KEEPALIVE_IDLE`): keeps the connection alive
         // through NATs/firewalls during the long silences between queries.
-        let opts = OptsBuilder::from_opts(opts)
+        let opts = tcp_opts(url, ssl)?
             .setup(vec!["SET NAMES utf8mb4"])
-            .ssl_opts(ssl)
             .tcp_keepalive(Some(net.tcp_keepalive));
         let mut conn = Conn::new(opts).await.map_err(MyError::from)?;
         let connection_id = conn.id();
@@ -293,6 +291,22 @@ fn ssl_opts(tls: &TlsOptions) -> Result<Option<SslOpts>, MyError> {
     Ok(Some(ssl))
 }
 
+/// The options every connection of ours starts from, the session's and the
+/// one that fires a `KILL`: the profile's URL and TLS, over TCP only (§12).
+///
+/// Left to its default on macOS and Linux, `mysql_async` asks the server for
+/// `@@socket` and reconnects to that path on THIS machine, whatever the
+/// host, keeping the TCP connection only if that fails. A local server
+/// listening there with the same credentials would silently answer in place
+/// of the remote one, and whoever listens there is sent the password.
+fn tcp_opts(url: &str, ssl: Option<SslOpts>) -> Result<OptsBuilder, MyError> {
+    let opts = Opts::from_url(url).map_err(|e| MyError::from(mysql_async::Error::from(e)))?;
+    Ok(OptsBuilder::from_opts(opts)
+        .ssl_opts(ssl)
+        .prefer_socket(false)
+        .socket(None::<String>))
+}
+
 /// The server does not expose the SSL capability in the handshake: the only
 /// error on which `prefer` degrades to plaintext.
 fn server_refused_tls(e: &MyError) -> bool {
@@ -314,8 +328,7 @@ pub async fn kill(
     tls: &TlsOptions,
     net: &NetOptions,
 ) -> Result<bool, MyError> {
-    let opts = Opts::from_url(url).map_err(|e| MyError::from(mysql_async::Error::from(e)))?;
-    let opts = OptsBuilder::from_opts(opts).ssl_opts(ssl_opts(tls)?);
+    let opts = tcp_opts(url, ssl_opts(tls)?)?;
     let verb = if whole_connection {
         "KILL"
     } else {
@@ -400,4 +413,23 @@ async fn detect_mariadb(conn: &mut Conn) -> Result<(bool, Option<String>), MyErr
         .map(|v| v.to_ascii_lowercase().contains("mariadb") || v.starts_with("5.5.5-"))
         .unwrap_or(false);
     Ok((by_comment || by_version, version))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// §12: no URL can bring the Unix socket back, on any OS.
+    #[test]
+    fn options_never_use_a_unix_socket() {
+        for url in [
+            "mysql://root:pw@127.0.0.1:3306/db",
+            "mysql://root:pw@db.example.com:3306/db?prefer_socket=true",
+            "mysql://root:pw@db.example.com:3306/db?socket=%2Ftmp%2Fmysql.sock",
+        ] {
+            let opts = Opts::from(tcp_opts(url, None).expect("valid url"));
+            assert!(!opts.prefer_socket(), "{url}");
+            assert_eq!(opts.socket(), None, "{url}");
+        }
+    }
 }

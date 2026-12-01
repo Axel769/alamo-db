@@ -1576,6 +1576,16 @@ and the UI must warn, not silently make an open transaction disappear.
   whole tunnel, the `KILL QUERY` that would stop it included. Cost: one
   bastion login per database connection, paid once per lane. Key file,
   known_hosts and saved fingerprint are read once when the tunnel opens.
+- **MySQL/MariaDB connections are TCP only** (decided 2026-12-01). By
+  default on macOS and Linux `mysql_async` asks the server for `@@socket`
+  and reconnects to that path on the local machine: no check that the
+  server is local, no error if it fails. With a server that reports a path
+  existing here (behind an SSH tunnel or not), a local server accepting the
+  same credentials answered in place of the remote one, and whoever
+  listened on that path was sent the password in clear. `tcp_opts`
+  (`alamo-driver-mysql`) turns it off for the session and for the
+  connection that fires `KILL`, whatever the URL says. Cost: a server on
+  this machine is reached over loopback TCP, as it always was on Windows.
 - **SSH profiles are a shared entity** (`ssh_profiles`, referenced by
   `profiles.ssh_profile_id`): a bastion is saved once and used by several
   connections, and so is its credential in the keychain. They are created,

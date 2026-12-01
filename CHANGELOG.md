@@ -16,6 +16,7 @@ Before launching "Release (alpha)": bump `version` in
 - SQL scripts: a SELECT with more than 200 rows in the middle of a script no longer holds the statements after it. Before, it paused at the first 200 rows and the rest stayed "pending" until its grid was scrolled; now only the last statement of a script loads in pages, the ones before it load all their rows.
 - SQL scripts, "Script" tab: every statement shows its text from the start (before, only the ones already reached), the one that is running shows the rows arrived so far, a paused one says "paused at N rows" instead of "running…", and times are whole milliseconds.
 - MySQL and MariaDB: a statement without warnings no longer costs a second trip to the server. On a slow link (SSH tunnel, remote server) short statements take about half the time.
+- MySQL and MariaDB on macOS and Linux: a connection always talks to its own server. Before, if a MySQL or MariaDB running on your computer used the same socket path as the remote server and accepted the same user and password, the connection could end up on the local one without saying so, also through an SSH tunnel. Windows was not affected.
 
 ## [0.1.0-alpha.20] - 2026-11-26
 

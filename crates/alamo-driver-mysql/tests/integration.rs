@@ -178,9 +178,10 @@ async fn user_connection_limit_has_hint() {
             return;
         }
     };
-    let mut admin = mysql_async::Conn::from_url(url.as_str())
+    let mut admin = MySession::connect_plain(&url)
         .await
-        .expect("admin connection");
+        .expect("admin connection")
+        .conn;
     for (errno, with, global) in [(1226u16, "WITH MAX_USER_CONNECTIONS 1", 0), (1203, "", 1)] {
         admin
             .query_drop(format!(
@@ -814,4 +815,86 @@ async fn kill_idle_spares_busy_and_other_users() {
     assert!(!idle_alive, "the idle connection should have been closed");
     r.expect("the running query must not be killed");
     assert!(other_alive, "another user's connection must not be killed");
+}
+
+/// §12: the server's `@@socket` is a path on the SERVER. Left to its
+/// default, `mysql_async` reconnects to that path on this machine, where
+/// another server may be listening: nothing of ours may knock there, not the
+/// session and not the connection that fires a `KILL`.
+///
+/// The listener is ours and never answers, so a knock would only be counted.
+/// It needs the server to report a path this machine can create: the matrix
+/// starts its servers with one under `/tmp`, a server with the image's own
+/// path (`/var/run/mysqld/…`) skips, or fails where the variable is required.
+#[cfg(unix)]
+async fn never_knocks_on_the_local_socket(url: &str, var: &str) {
+    use mysql_async::prelude::Queryable;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Removes the socket file we created, also when an assert fails.
+    struct Unlink(String);
+    impl Drop for Unlink {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let mut probe = MySession::connect_plain(url).await.expect("connection");
+    let path: String = probe
+        .conn
+        .query_first("SELECT @@socket")
+        .await
+        .expect("@@socket")
+        .expect("one row");
+    drop(probe);
+    // Never over an existing file: it could be a real local server's socket.
+    let listener = match tokio::net::UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            let required = std::env::var("ALAMO_REQUIRE_TEST_DBS").unwrap_or_default();
+            if required.split(',').any(|v| v.trim() == var) {
+                panic!("cannot listen on the server's @@socket {path}: {e}");
+            }
+            eprintln!("skipped: cannot listen on the server's @@socket {path}: {e}");
+            return;
+        }
+    };
+    let _unlink = Unlink(path);
+    let knocks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&knocks);
+    let accepting = tokio::spawn(async move {
+        // Accepted and dropped: the driver's attempt fails at once and it
+        // falls back to TCP, so a regression is a count, not a hang.
+        while listener.accept().await.is_ok() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let s = MySession::connect_plain(url).await.expect("connection");
+    assert!(
+        s.cancel_query().await.expect("KILL QUERY"),
+        "KILL QUERY refused"
+    );
+    drop(s);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    accepting.abort();
+    assert_eq!(
+        knocks.load(Ordering::SeqCst),
+        0,
+        "the driver connected to the local Unix socket"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn never_knocks_on_the_local_socket_mysql() {
+    let url = require_url!(mysql_url(), MYSQL_VAR);
+    never_knocks_on_the_local_socket(&url, MYSQL_VAR).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn never_knocks_on_the_local_socket_mariadb() {
+    let url = require_url!(mariadb_url(), MARIADB_VAR);
+    never_knocks_on_the_local_socket(&url, MARIADB_VAR).await;
 }
