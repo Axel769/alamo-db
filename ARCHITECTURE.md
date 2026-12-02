@@ -674,6 +674,12 @@ its SQL, never a merged table — the results have different columns.
 It must handle **Postgres dollar-quoting `$$`** and **MySQL `DELIMITER`**:
 a classic breaking point.
 
+`DELIMITER x` (2026-12-02) is the mysql client's command, honoured with the MySQL lexical
+rules only: the line is never sent, and until the next `DELIMITER` a statement ends at `x`
+found in a run of adjacent code tokens (so `END$$` ends, a `$$` in a string or a comment
+does not), with the `;` inside a routine body staying in it. The offsets still point into
+the editor's text, so errors land on the right line.
+
 Note: `sqlparser-rs` is a *strict* parser and fails on incomplete text → **it is not
 suitable for autocomplete while typing**. Two different things are needed: a tolerant
 tokenizer on the frontend side for completion, and the robust splitter on the Rust side.
@@ -984,11 +990,12 @@ loaded on first use (its own chunk), in the language of the engine's `SqlSyntax`
   between statements (`DELIMITER` lines, comments, blank lines) stays as written, and a
   statement the formatter cannot read is left alone and named by its line. Without
   boundaries (disconnected tab) the text goes as one piece, unless it has `DELIMITER`.
-- **MySQL routines with a BEGIN … END body are left as written**, followed from their
-  head to the END closing the last BEGIN, and so are `DELIMITER` lines: the formatter
-  takes the `;` inside the body for statement ends and breaks it apart, and the splitter
-  has no `DELIMITER` support yet (§6.5), so it cuts the body there too. PostgreSQL bodies
-  are `$$` strings, which both leave alone.
+- **MySQL routines with a BEGIN … END body are left as written**: the formatter takes
+  the `;` inside the body for statement ends and breaks it apart. Written without
+  `DELIMITER` the splitter cuts such a routine at its `;` too, so it is followed from its
+  head to the END closing the last BEGIN; `DELIMITER` lines on a disconnected tab (no
+  splitter) stay as written as well. PostgreSQL bodies are `$$` strings, which both leave
+  alone.
 - Keyword case follows "uppercase keywords" (upper, else preserved), indent the editor's
   width. One change set, so one undo.
 

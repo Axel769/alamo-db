@@ -2120,6 +2120,53 @@ async fn mysql_session_executes_batch_with_events() {
     )));
 }
 
+/// A script with `DELIMITER` (§6.5): the routine reaches the server whole,
+/// the DELIMITER lines never do, and the CALL after it finds the procedure.
+#[tokio::test]
+async fn mysql_delimiter_script_creates_and_calls_a_procedure() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("MySQL connection");
+    let (c, emit) = collector();
+    let script = "DROP PROCEDURE IF EXISTS alamo_delim_p;\n\
+                  DELIMITER $$\n\
+                  CREATE PROCEDURE alamo_delim_p() BEGIN\n\
+                  DECLARE x INT DEFAULT 1;\n\
+                  IF x = 1 THEN SET x = 2; END IF;\n\
+                  SELECT x AS risultato;\n\
+                  END$$\n\
+                  DELIMITER ;\n\
+                  CALL alamo_delim_p();\n\
+                  DROP PROCEDURE alamo_delim_p;";
+    session
+        .execute(script.into(), FetchOptions::default(), emit)
+        .expect("execute");
+    wait_done(&c).await;
+    let events = c.events.lock().unwrap();
+    let failed: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            ExecEvent::StatementFinished {
+                outcome: OutcomeOut::Failed { error },
+                ..
+            } => Some(error.message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, ExecEvent::StatementStarted { .. }))
+        .count();
+    assert_eq!(started, 4, "DROP, CREATE, CALL, DROP");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ExecEvent::StatementFinished {
+            outcome: OutcomeOut::RowSet { rows: 1, .. },
+            ..
+        }
+    )));
+}
+
 #[tokio::test]
 async fn mysql_warning_arrives_as_notice() {
     let url = require_mysql!();

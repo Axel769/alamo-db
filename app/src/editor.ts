@@ -150,10 +150,10 @@ export type FormatOutcome = {
 
 /// MySQL routines, triggers and events with a compound body: the formatter
 /// reads the `;` inside BEGIN … END as statement ends and breaks the body
-/// apart, and the splitter has already cut it there. (On PostgreSQL the body
-/// is a `$$` string, which both leave alone.) A routine is followed from its
-/// head to the END that closes its last BEGIN; `DELIMITER` lines are left as
-/// written too.
+/// apart. (On PostgreSQL the body is a `$$` string, which it leaves alone.)
+/// Written without `DELIMITER` the splitter cuts such a routine at its `;`
+/// too, so it is followed from its head to the END that closes its last
+/// BEGIN; `DELIMITER` lines (in a text with no boundaries) stay as written.
 const ROUTINE_HEAD = /\bCREATE\b[\s\S]*?\b(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)\b[\s\S]*\bBEGIN\b/i;
 const DELIMITER_LINE = /^\s*DELIMITER\s/im;
 /// BEGIN … END depth a piece of a routine adds: END IF, END LOOP and the
