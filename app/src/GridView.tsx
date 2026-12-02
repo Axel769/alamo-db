@@ -50,8 +50,9 @@ type Props = {
   incomplete?: boolean;
   /// Current cell changed (click or arrows) → inspection panel.
   onInspect?: (row: number, col: number) => void;
-  /// Right click on the header (decision 10): the server-side actions live
-  /// in the context menu, never on the local sort click. Table tab only.
+  /// Header menu (sort zone or right click, decision 10) shown by the
+  /// caller: the table tab, with the server-side sort. Absent = the grid's
+  /// own menu with the local sort.
   onHeaderContext?: (col: number, x: number, y: number) => void;
   /// Suggested name for export and INSERT: "schema.table" for the table
   /// tabs, a generic name for SQL result sets.
@@ -109,9 +110,9 @@ type Props = {
   /// Does not fire with the local sort active: the new rows would mix with
   /// the ones under the user's eyes.
   onNearEnd?: () => void;
-  /// Table tab: the sort is only on the server, chosen from the header menu
-  /// (the sort zone opens it, like DBeaver). Absent = SQL tab, where the
-  /// click is the local sort (the user's SQL is not rewritten, §5.2).
+  /// Table tab: the sort is only on the server, chosen from the caller's
+  /// header menu. Absent = SQL tab, where the header menu sorts locally (the
+  /// user's SQL is not rewritten, §5.2).
   serverSort?: ServerSortProps;
   /// New rows not yet saved (table tab, "+ Row"), on a "new" background:
   /// the i-th right below view row `after[i]` (`rowLayout`), `cell(i, col)`
@@ -425,24 +426,29 @@ export default function GridView({
     [connId, resultId, cache]
   );
 
-  // Header click, like DBeaver: on the name the column is selected (Glide's
-  // selection, ⌘/Ctrl adds, Shift extends); on the sort zone at the right
-  // end (decision 10). Table tab: it opens the header menu, where the sort
-  // is chosen (a click never re-queries by itself). SQL tab: local sort,
-  // ascending → descending → natural.
+  // Header menu, like DBeaver: opened by the sort zone at the right end of
+  // the header and by the right click (decision 10); a click never sorts by
+  // itself. Table tab: the caller's menu (server-side sort, filter). SQL tab:
+  // ours, with the local sort.
+  const [headerMenu, setHeaderMenu] = useState<{ col: number; x: number; y: number } | null>(null);
+  const openHeaderMenu = useCallback(
+    (col: number, bounds: Rectangle) => {
+      const x = bounds.x;
+      const y = bounds.y + bounds.height;
+      if (onHeaderContext) onHeaderContext(col, x, y);
+      else setHeaderMenu({ col, x, y });
+    },
+    [onHeaderContext]
+  );
+  // On the name the column is selected (Glide's selection, ⌘/Ctrl adds,
+  // Shift extends); on the sort zone the menu opens.
   const onHeaderClicked = useCallback(
     (col: number, e: HeaderClickedEventArgs) => {
       if (e.localEventX < e.bounds.width - SORT_ZONE) return;
       e.preventDefault();
-      if (serverSort) {
-        onHeaderContext?.(col, e.bounds.x, e.bounds.y + e.bounds.height);
-        return;
-      }
-      if (sort?.col !== col) void applySort({ col, desc: false });
-      else if (!sort.desc) void applySort({ col, desc: true });
-      else void applySort(null);
+      openHeaderMenu(col, e.bounds);
     },
-    [sort, applySort, serverSort, onHeaderContext]
+    [openHeaderMenu]
   );
 
   // Stream grown with the view active: the permutation covers only the rows
@@ -1115,16 +1121,20 @@ export default function GridView({
   // and export to file. Closing with the TabBar/TableTab convention.
   const [cellMenu, setCellMenu] = useState<{ x: number; y: number } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const menuOpen = cellMenu !== null || headerMenu !== null;
   useEffect(() => {
-    if (!cellMenu) return;
-    const close = () => setCellMenu(null);
+    if (!menuOpen) return;
+    const close = () => {
+      setCellMenu(null);
+      setHeaderMenu(null);
+    };
     window.addEventListener("mousedown", close);
     window.addEventListener("blur", close);
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("blur", close);
     };
-  }, [cellMenu]);
+  }, [menuOpen]);
 
   const onCellContextMenu = useCallback(
     (cell: Item, e: { preventDefault: () => void; bounds: Rectangle; localEventX?: number; localEventY?: number }) => {
@@ -1379,13 +1389,10 @@ export default function GridView({
         onColumnResize={onColumnResize}
         maxColumnWidth={2000}
         onHeaderClicked={onHeaderClicked}
-        onHeaderContextMenu={
-          onHeaderContext &&
-          ((col, e) => {
-            e.preventDefault();
-            onHeaderContext(col, e.bounds.x, e.bounds.y + e.bounds.height);
-          })
-        }
+        onHeaderContextMenu={(col, e) => {
+          e.preventDefault();
+          openHeaderMenu(col, e.bounds);
+        }}
         rowHeight={rowHeight}
         headerHeight={HEADER_HEIGHT}
         smoothScrollX
@@ -1686,6 +1693,35 @@ export default function GridView({
           >
             {t("Export to file…")} {incomplete ? t("(fetched rows)") : ""}
           </button>
+        </div>
+      )}
+      {headerMenu && (
+        <div
+          className="tab-menu"
+          style={{ position: "fixed", left: headerMenu.x, top: headerMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="tab-menu-label mono">{columns[headerMenu.col]?.name}</div>
+          {(
+            [
+              [t("Sort ascending ↑"), { col: headerMenu.col, desc: false }, true],
+              [t("Sort descending ↓"), { col: headerMenu.col, desc: true }, true],
+              [t("Clear sort"), null, sort !== null],
+            ] as const
+          )
+            .filter(([, , show]) => show)
+            .map(([label, next]) => (
+              <button
+                key={label}
+                className="tab-menu-item"
+                onClick={() => {
+                  setHeaderMenu(null);
+                  void applySort(next);
+                }}
+              >
+                {label}
+              </button>
+            ))}
         </div>
       )}
       {exportOpen && (

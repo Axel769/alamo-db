@@ -13,7 +13,7 @@ Before launching "Release (alpha)": bump `version` in
 
 ## Unreleased
 
-- Table tab: clicking the sort arrows in a column header opens the column menu (Sort ascending, Sort descending, Clear sort, Filter), like in DBeaver, instead of sorting at once. The sort is always done by the server on the whole table: the "Sort only the fetched rows" items are gone.
+- Grid: clicking the sort arrows in a column header opens the column menu, like in DBeaver, instead of sorting at once; right click opens it too. Table tab: Sort ascending, Sort descending, Clear sort and Filter, always done by the server on the whole table (the "Sort only the fetched rows" items are gone). SQL tab: Sort ascending, Sort descending and Clear sort on the rows already fetched, as before.
 
 ## [0.1.0-alpha.21] - 2026-12-02
 
