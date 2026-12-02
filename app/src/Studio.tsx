@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { ProdTag } from "./ProdTag";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ipc, AutocompleteOut, ErrorOut, Profile, ScriptItem, StatementClassOut } from "./ipc";
+import { ipc, AutocompleteOut, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
 import { keyHint, useAction, withKey } from "./keymap";
@@ -387,6 +387,8 @@ function StudioInner() {
 
   // §9.7: pre-execution confirmation on prod (first write / irreversible).
   const [writeGate, setWriteGate] = useState<WriteGate | null>(null);
+  /// "Run and export to file" past its checks: the export dialog is open.
+  const [exportAsk, setExportAsk] = useState<ExportAsk | null>(null);
   // Explicit commit/rollback error, shown as a banner.
   const [txnError, setTxnError] = useState<ErrorOut | null>(null);
   // Transaction log (§9.7.2) open on this connection.
@@ -652,23 +654,35 @@ function StudioInner() {
 
   /// Real execution: releases the previous results and fires the execute.
   /// Separate from `run` because on prod profiles the confirmation sits in
-  /// between.
-  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0) => {
+  /// between. With `toFile`, the direct export (§5): the rows go to disk.
+  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions) => {
     const s = useStore.getState();
     const tab = s.tabs.find((t) => t.id === tabId);
     if (!tab || tab.connId !== connId || stickyRunningTab(s, connId)) return;
     if (unsavedCount(tab) > 0) return;
-    for (const st of tab.statements) {
-      if (st.resultId !== null) {
-        void ipc.releaseResult(connId, st.resultId);
-        dropCache(connId, st.resultId);
+    const release = () => {
+      for (const st of tab.statements) {
+        if (st.resultId !== null) {
+          void ipc.releaseResult(connId, st.resultId);
+          dropCache(connId, st.resultId);
+        }
       }
-    }
+    };
+    const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
     try {
       setExecError(null);
-      const execId = await ipc.execute(connId, sql, (ev) =>
-        useStore.getState().handleEvent(connId, ev)
-      );
+      let execId: number;
+      if (toFile) {
+        // The destination is asked first: cancelling there runs nothing and
+        // leaves the results on screen.
+        const started = await ipc.exportQuery(connId, sql, toFile, exportBaseName(tab.title), onEvent);
+        if (started === null) return;
+        release();
+        execId = started;
+      } else {
+        release();
+        execId = await ipc.execute(connId, sql, onEvent);
+      }
       useStore.getState().startExecution(tabId, execId, "sticky", sql, base);
       setResultsCollapsed((c) => (c[tabId] ? { ...c, [tabId]: false } : c));
       // Only executions that really started go into the history: a rejected
@@ -679,10 +693,22 @@ function StudioInner() {
     }
   }, []);
 
+  /// Opens the export dialog for a run that passed its checks. One
+  /// statement goes to a file, a script to a folder: the dialog says which.
+  const askExport = useCallback(async (what: Omit<ExportAsk, "statements">) => {
+    try {
+      const statements = (await ipc.splitSql(what.connId, what.sql)).length;
+      if (statements > 0) setExportAsk({ ...what, statements });
+    } catch (e) {
+      setExecError(asErrorOut(e));
+    }
+  }, []);
+
   /// `mode`: "current" = selection or statement under the cursor,
   /// "selection" = selection or everything, "all" = the whole text (⇧⌘↩ /
-  /// "Run all"). Without one, what the setting says ⌘↵ does.
-  const run = useCallback(async (mode: RunMode = setting("editor.run_shortcut")) => {
+  /// "Run all"). Without one, what the setting says ⌘↵ does. `toFile`: the
+  /// same run, same checks and confirmations, ending in the export dialog.
+  const run = useCallback(async (mode: RunMode = setting("editor.run_shortcut"), toFile = false) => {
     const s = useStore.getState();
     const tab = activeTab(s);
     // One editor execution at a time PER connection (§3). Table tabs do not
@@ -719,6 +745,7 @@ function StudioInner() {
             tabId: tab.id,
             sql,
             base,
+            toFile,
             firstWrite: false,
             irreversible: [],
             irreversibleDdl: false,
@@ -747,6 +774,7 @@ function StudioInner() {
               tabId: tab.id,
               sql,
               base,
+              toFile,
               firstWrite: false,
               irreversible: [],
               irreversibleDdl: false,
@@ -770,6 +798,7 @@ function StudioInner() {
               tabId: tab.id,
               sql,
               base,
+              toFile,
               firstWrite,
               irreversible: irreversible.map((c) => statementSnippet(sql, classes, c)),
               irreversibleDdl: irreversible.some((c) => c.class === "ddl"),
@@ -786,8 +815,9 @@ function StudioInner() {
         console.error(e);
       }
     }
-    await doExecute(connId, tab.id, sql, base);
-  }, [doExecute, ensureLive, stickyReady, syncDb]);
+    if (toFile) await askExport({ connId, tabId: tab.id, sql, base });
+    else await doExecute(connId, tab.id, sql, base);
+  }, [askExport, doExecute, ensureLive, stickyReady, syncDb]);
 
   // §9.7: explicit commit/rollback on the active connection's sticky.
   const txnAction = useCallback(async (action: "commit" | "rollback") => {
@@ -919,6 +949,7 @@ function StudioInner() {
   useAction("settings.open", () => (setSettingsOpen(true), true));
   // Cancel, Commit and Rollback as the buttons of the query bar allow them.
   useAction("run.cancel", () => tabWorking && (cancelRun(), true));
+  useAction("run.export", () => (void run(undefined, true), true));
   useAction("txn.commit", () => {
     if (!activeConn?.txn?.hasWrites || (anyRunning && !stickyPaused)) return false;
     if (activeConn.profile.is_production) setTxnLogFor(activeConn.connId);
@@ -1568,6 +1599,26 @@ function StudioInner() {
                   >
                     {t("Run all")} {keyHint("run.all") && <kbd>{keyHint("run.all")}</kbd>}
                   </button>
+                  <div className="tab-menu-sep" />
+                  <button
+                    className="tab-menu-item"
+                    title={t("Runs it and writes the rows straight to a file, without loading them in the grid")}
+                    onClick={() => {
+                      setRunMenu(false);
+                      void run(undefined, true);
+                    }}
+                  >
+                    {t("Run and export to file…")} {keyHint("run.export") && <kbd>{keyHint("run.export")}</kbd>}
+                  </button>
+                  <button
+                    className="tab-menu-item"
+                    onClick={() => {
+                      setRunMenu(false);
+                      void run("all", true);
+                    }}
+                  >
+                    {t("Run all and export to file…")}
+                  </button>
                 </div>
               )}
             </span>
@@ -1707,7 +1758,15 @@ function StudioInner() {
                   </div>
                 )}
                 {tabWorking && (!sel || sel.resultId === null) && (
-                  <RunningNotice label={t("Query running…")} startedAt={tab.startedAt} onCancel={cancelRun} />
+                  <RunningNotice
+                    label={
+                      sel?.exporting
+                        ? t("Exporting… {n} rows written", { n: sel.rows.toLocaleString(locale()) })
+                        : t("Query running…")
+                    }
+                    startedAt={tab.startedAt}
+                    onCancel={cancelRun}
+                  />
                 )}
                 {tab &&
                   sel &&
@@ -1747,7 +1806,9 @@ function StudioInner() {
               ? tabPaused.budgetByRows
                 ? t("paused — scroll for more rows")
                 : t("paused")
-              : stateLabel(tab.execState, tab.running)}
+              : sel?.exporting
+                ? t("exporting… {n} rows written", { n: sel.rows.toLocaleString(locale()) })
+                : stateLabel(tab.execState, tab.running)}
           {tabWorking && <Elapsed startedAt={tabStopping ? tab.stoppingSince ?? null : tab.startedAt} prefix=" · " />}
           {tabConnecting && !tabWorking && <Elapsed startedAt={reconnecting.startedAt} prefix=" · " />}
         </span>
@@ -1842,9 +1903,29 @@ function StudioInner() {
           onRun={() => {
             const g = writeGate;
             setWriteGate(null);
-            void doExecute(g.connId, g.tabId, g.sql, g.base);
+            if (g.toFile) void askExport(g);
+            else void doExecute(g.connId, g.tabId, g.sql, g.base);
           }}
           onClose={() => setWriteGate(null)}
+        />
+      )}
+      {exportAsk && (
+        <ExportDialog
+          title={t("Run and export to file")}
+          subject={store.tabs.find((x) => x.id === exportAsk.tabId)?.title ?? ""}
+          detail={
+            exportAsk.statements === 1
+              ? t("the rows go straight to the file, not to the grid")
+              : t("{n} statements: one file each in a new folder", { n: exportAsk.statements })
+          }
+          tableName={null}
+          script={false}
+          onExport={async (opts) => {
+            const a = exportAsk;
+            await doExecute(a.connId, a.tabId, a.sql, a.base, opts);
+            return null;
+          }}
+          onClose={() => setExportAsk(null)}
         />
       )}
 
@@ -2075,10 +2156,13 @@ function scriptBadge(sts: StatementUi[]): string {
 function stmtOutcome(st: StatementUi): string {
   const n = st.rows.toLocaleString(locale());
   if (st.budgetPaused) return t("paused at {n} rows", { n });
+  if (st.exporting) return t("{n} rows written…", { n });
   if (st.running) return st.rows > 0 ? t("{n} rows…", { n }) : t("running…");
   switch (st.outcome?.kind) {
     case "row_set":
       return t("{n} rows", { n });
+    case "exported":
+      return t("{n} rows exported", { n });
     case "affected":
       return t("{n} rows affected", { n: st.outcome.rows.toLocaleString(locale()) });
     case "void":
@@ -2104,8 +2188,16 @@ function fmtElapsed(ms: number): string {
 /// statement has its own outcome, never an aggregate one). The rows of
 /// statements with their own tab are clickable and lead to that tab.
 function ScriptPane({ tab, onSelect }: { tab: TabUi; onSelect: (i: number) => void }) {
+  // Direct export of a script (§5): every file is in the same new folder.
+  const files = tab.statements.flatMap((st) => (st.outcome?.kind === "exported" ? [st.outcome.path] : []));
   return (
     <div className="structure-pane">
+      {files.length > 0 && (
+        <div className="banner ok">
+          {t("{n} files written to", { n: files.length })}{" "}
+          <span className="mono">{files[0].replace(/[\\/][^\\/]*$/, "")}</span>
+        </div>
+      )}
       <table className="structure-table script-table">
         <thead>
           <tr>
@@ -2278,6 +2370,9 @@ type WriteGate = {
   sql: string;
   /// Offset of `sql` in the editor (see TabUi.execBase).
   base: number;
+  /// The run asked for the direct export: once confirmed it goes on to the
+  /// export dialog, not to the grid.
+  toFile: boolean;
   firstWrite: boolean;
   /// Snippets of the statements confirmed every time (§9.7 point 3): MySQL
   /// DDL, TRUNCATE, DROP, SELECT … INTO OUTFILE.
@@ -2295,6 +2390,16 @@ type WriteGate = {
   /// UPDATE/DELETE without WHERE, on every profile: they change every row,
   /// but a Rollback undoes them where a transaction is open.
   unfiltered: string[];
+};
+
+/// A run that ends in a file (§5), waiting for the export dialog.
+type ExportAsk = {
+  connId: number;
+  tabId: string;
+  sql: string;
+  base: number;
+  /// How many statements `sql` holds: one = a file, more = a folder.
+  statements: number;
 };
 
 /// Text of statement `c` inside the batch, compacted for the dialog's list.

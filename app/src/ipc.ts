@@ -60,6 +60,8 @@ export type OutcomeOut =
   | { kind: "void" }
   | { kind: "failed"; error: ErrorOut }
   | { kind: "cancelled"; result_id: number | null; rows: number }
+  /// Direct export (§5): the rows went to this file, there is no result set.
+  | { kind: "exported"; rows: number; path: string }
   | { kind: "skipped" };
 
 export type ExecEvent =
@@ -88,6 +90,8 @@ export type ExecEvent =
       /// Precautionary pause at N rows (SQL tab), not the memory budget.
       by_rows: boolean;
     }
+  /// Progress of a direct export: rows written to the file so far.
+  | { type: "exported"; exec_id: number; index: number; rows: number }
   | { type: "notice"; exec_id: number; index: number; notice: ErrorOut }
   | {
       type: "statement_finished";
@@ -809,6 +813,21 @@ export const ipc = {
     target: ScriptExportTarget,
     suggestedName: string
   ) => invoke<ExportOut | null>("export_script", { connId, items, opts, target, suggestedName }),
+  /// Direct export (§5): runs `sql` like `execute` and writes the rows to
+  /// disk as they arrive, never to a grid. Native dialog on the Rust side:
+  /// a file for one statement, a folder for a script. null = cancelled
+  /// there, nothing ran; otherwise the execId, with the events of `execute`.
+  exportQuery(
+    connId: number,
+    sql: string,
+    opts: ExportOptions,
+    suggestedName: string,
+    onEvent: (ev: ExecEvent) => void
+  ): Promise<number | null> {
+    const channel = new Channel<ExecEvent>();
+    channel.onmessage = onEvent;
+    return invoke<number | null>("export_query", { connId, sql, opts, suggestedName, onEvent: channel });
+  },
   /// Formatted copy of the selection: the clipboard is written in Rust
   /// (navigator.clipboard dies silently in the WKWebView).
   copyResultCells: (

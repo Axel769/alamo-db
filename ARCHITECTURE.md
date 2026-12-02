@@ -575,6 +575,32 @@ SELECT.
   (the portal's `max_rows` in PG, stopping the stream in MySQL). If an
   auto-LIMIT is offered, it must be an explicit, visible option.
 
+### 5.3 Direct export (decided 2026-12-02)
+
+"Run and export to file" is the operation on the full set of the premise:
+the statements run like any other execution (same connection, transaction
+regime, read-only check, confirmations, cancel — `Session::export_query`
+shares `execute`'s path) and the rows of each one are written to disk
+chunk by chunk as they arrive, never registered. Memory is one chunk, so
+nothing pauses, by rows or by bytes, and there is no result set to show:
+the statement's outcome is `Exported { rows, path }`.
+
+- **One statement goes to a file, a script to a folder** with one file per
+  statement that returns rows (the names of the script export); the others
+  simply run. One file with a section per statement stays an option of the
+  export of loaded results only.
+- **A file has its name only when complete.** It is written as
+  `<name>.part` and renamed at the end: a cancel, a server error or a full
+  disk leave the `.part` and a message saying where the rows received are.
+  A file with the final name that is half an export would be false data
+  with the face of real one (§7.3), and a broken JSON.
+- **A destination that cannot be written is refused before anything runs**:
+  the check must not cost a query, or its writes.
+- The rows are written from the execution's task, between one read of the
+  socket and the next. Formatting goes through the same window and
+  full-cell reading as the export of a loaded result (one temporary result
+  per chunk), so the two exports cannot format differently.
+
 ---
 
 ## 6. Error model
@@ -748,7 +774,7 @@ asks only for the visible window.**
 | Execution | `execute` → immediately returns `exec_id`; streaming events on a channel (progress, first rows ready, server notices/warnings, done, error) |
 | Results | `fetch_window(result_id, row_range, col_range)`, `get_cell_full`, `result_source` (§4.3.1), `result_patch_cells` (§9.5.1) |
 | Lifecycle | `release_result`, `cancel(exec_id)` |
-| Export | executed **entirely in Rust to file**, without going through the UI |
+| Export | executed **entirely in Rust to file**, without going through the UI: `export_result`/`export_script` for loaded results, `export_query` for a query straight to disk (§5.3; returns an `exec_id`, events as `execute`) |
 
 ### 8.1 Two details discovered late
 

@@ -1950,6 +1950,36 @@ struct ExportOut {
     rows: u64,
 }
 
+/// Where an export goes, asked with the system dialog: "Save as" with the
+/// proposed name, or a folder when there is none. `None` = cancelled.
+async fn pick_export_path(
+    app: &AppHandle,
+    save_as: Option<String>,
+) -> Result<Option<std::path::PathBuf>, ErrorOut> {
+    use tauri_plugin_dialog::DialogExt;
+    #[cfg(feature = "e2e")]
+    if let Some(path) = e2e::take_pick() {
+        return Ok(Some(path));
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let dialog = app.dialog().file();
+    match save_as {
+        Some(name) => dialog.set_file_name(name).save_file(move |p| {
+            let _ = tx.send(p);
+        }),
+        None => dialog.pick_folder(move |p| {
+            let _ = tx.send(p);
+        }),
+    }
+    let Ok(Some(picked)) = rx.await else {
+        return Ok(None);
+    };
+    picked
+        .into_path()
+        .map(Some)
+        .map_err(|e| internal(e.to_string()))
+}
+
 /// Export to file (decision 11): native save dialog, streaming write from
 /// the registry — full values (`cell_full`), never the window truncation.
 /// `None` = cancelled by the user.
@@ -1962,27 +1992,9 @@ async fn export_result(
     opts: alamo_session::export::ExportOptions,
     suggested_name: String,
 ) -> Result<Option<ExportOut>, ErrorOut> {
-    use tauri_plugin_dialog::DialogExt;
     let session = state.session(conn_id).map_err(internal)?;
-    #[cfg(feature = "e2e")]
-    let chosen = e2e::take_pick();
-    #[cfg(not(feature = "e2e"))]
-    let chosen: Option<std::path::PathBuf> = None;
-    let path = match chosen {
-        Some(p) => p,
-        None => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            app.dialog()
-                .file()
-                .set_file_name(&suggested_name)
-                .save_file(move |p| {
-                    let _ = tx.send(p);
-                });
-            let Ok(Some(picked)) = rx.await else {
-                return Ok(None);
-            };
-            picked.into_path().map_err(|e| internal(e.to_string()))?
-        }
+    let Some(path) = pick_export_path(&app, Some(suggested_name)).await? else {
+        return Ok(None);
     };
     // Write on a blocking thread: a large result set must not occupy the
     // command runtime.
@@ -2032,32 +2044,13 @@ async fn export_script(
     target: ScriptExportTarget,
     suggested_name: String,
 ) -> Result<Option<ExportOut>, ErrorOut> {
-    use tauri_plugin_dialog::DialogExt;
     let session = state.session(conn_id).map_err(internal)?;
-    #[cfg(feature = "e2e")]
-    let chosen = e2e::take_pick();
-    #[cfg(not(feature = "e2e"))]
-    let chosen: Option<std::path::PathBuf> = None;
-    let picked = match chosen {
-        Some(p) => p,
-        None => {
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            let dialog = app.dialog().file();
-            match target {
-                ScriptExportTarget::File => dialog
-                    .set_file_name(format!("{suggested_name}.{}", opts.format.extension()))
-                    .save_file(move |p| {
-                        let _ = tx.send(p);
-                    }),
-                ScriptExportTarget::Folder => dialog.pick_folder(move |p| {
-                    let _ = tx.send(p);
-                }),
-            }
-            let Ok(Some(picked)) = rx.await else {
-                return Ok(None);
-            };
-            picked.into_path().map_err(|e| internal(e.to_string()))?
-        }
+    let save_as = match target {
+        ScriptExportTarget::File => Some(format!("{suggested_name}.{}", opts.format.extension())),
+        ScriptExportTarget::Folder => None,
+    };
+    let Some(picked) = pick_export_path(&app, save_as).await? else {
+        return Ok(None);
     };
     let (path, rows) = tokio::task::spawn_blocking(move || match target {
         ScriptExportTarget::File => {
@@ -2085,6 +2078,55 @@ async fn export_script(
         path: path.display().to_string(),
         rows,
     }))
+}
+
+/// Direct export (§5): the statements of `sql` run like `execute` and their
+/// rows go to disk as they arrive, never to the registry. One statement →
+/// "Save as", one file; a script → a folder is asked and a new one is made
+/// inside it, with one file per statement that returns rows. Returns the
+/// `exec_id` (events as for `execute`), or `None` if the dialog was
+/// cancelled: nothing ran.
+#[tauri::command]
+async fn export_query(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    opts: alamo_session::export::ExportOptions,
+    suggested_name: String,
+    on_event: Channel<ExecEvent>,
+) -> Result<Option<u64>, ErrorOut> {
+    use alamo_session::export::{create_export_dir, ExportJob, ExportTarget};
+    let session = state.session(conn_id).map_err(internal)?;
+    let one_file = session.statement_count(&sql) == 1;
+    let save_as = one_file.then(|| format!("{suggested_name}.{}", opts.format.extension()));
+    let Some(picked) = pick_export_path(&app, save_as).await? else {
+        return Ok(None);
+    };
+    let target = if one_file {
+        ExportTarget::File(picked)
+    } else {
+        ExportTarget::Dir(
+            create_export_dir(&picked, &suggested_name).map_err(|e| ErrorOut::from(&*e))?,
+        )
+    };
+    let made = match &target {
+        ExportTarget::Dir(dir) => Some(dir.clone()),
+        ExportTarget::File(_) => None,
+    };
+    session
+        .export_query(sql, ExportJob { opts, target }, move |ev| {
+            // The channel may already be closed (tab closed, §9.3): ignored.
+            let _ = on_event.send(ev);
+        })
+        .map(Some)
+        .map_err(|e| {
+            // Refused before running: the folder just made stays empty.
+            if let Some(dir) = made {
+                let _ = std::fs::remove_dir(dir);
+            }
+            ErrorOut::from(&*e)
+        })
 }
 
 /// Grid selection rectangle, in view coordinates.
@@ -3597,6 +3639,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             explain_estimate,
             export_result,
             export_script,
+            export_query,
             copy_result_cells,
             table_data,
             table_data_more,

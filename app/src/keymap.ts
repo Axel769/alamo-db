@@ -56,6 +56,7 @@ export const ACTIONS = [
   { id: "run", label: "Run", context: "editor", keys: ["Mod-Enter"] },
   { id: "run.all", label: "Run the whole script", context: "editor", keys: ["Shift-Mod-Enter"] },
   { id: "run.cancel", label: "Cancel the running query", context: "editor", keys: [] },
+  { id: "run.export", label: "Run and export to file", context: "editor", keys: [] },
   { id: "txn.commit", label: "Commit", context: "editor", keys: [] },
   { id: "txn.rollback", label: "Rollback", context: "editor", keys: [] },
   { id: "editor.complete", label: "Autocomplete", context: "editor", keys: ["Ctrl-."] },
