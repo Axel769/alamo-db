@@ -5789,3 +5789,295 @@ async fn tls_client_cert_on_mysql() {
     let url = require_mysql!();
     client_cert_is_presented(&url, "SELECT SUBSTRING_INDEX(CURRENT_USER(), '@', 1)").await;
 }
+
+// ------------------------------------------------------------------ direct export (§5)
+
+use alamo_session::export::{ExportJob, ExportOptions, ExportTarget};
+use std::path::{Path, PathBuf};
+
+/// An empty folder of its own for each call: the engines run side by side.
+fn export_scratch(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("alamo-export-{name}-{}-{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch folder");
+    dir
+}
+
+fn csv_with_header(target: ExportTarget) -> ExportJob {
+    ExportJob {
+        opts: ExportOptions {
+            headers: true,
+            ..ExportOptions::default()
+        },
+        target,
+    }
+}
+
+/// Runs a direct export to its end and returns what the UI was told.
+async fn export_to_end(session: &Session, sql: &str, job: ExportJob) -> Vec<ExecEvent> {
+    let (c, emit) = collector();
+    session
+        .export_query(sql.into(), job, emit)
+        .expect("export_query");
+    wait_done(&c).await;
+    let events = c.events.lock().unwrap().clone();
+    events
+}
+
+fn outcomes(events: &[ExecEvent]) -> Vec<&OutcomeOut> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ExecEvent::StatementFinished { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+fn part_of(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.part", path.display()))
+}
+
+/// The rows of a statement go to the file as they arrive, all of them,
+/// with nothing kept in the registry and no pause (§5).
+async fn export_writes_every_row_and_keeps_nothing(session: &Session, select: &str, total: u64) {
+    let dir = export_scratch("whole");
+    let path = dir.join("rows.csv");
+    let events = export_to_end(
+        session,
+        select,
+        csv_with_header(ExportTarget::File(path.clone())),
+    )
+    .await;
+
+    match outcomes(&events)[..] {
+        [OutcomeOut::Exported { rows, path: told }] => {
+            assert_eq!(*rows, total);
+            assert_eq!(Path::new(told), path);
+        }
+        ref other => panic!("{other:?}"),
+    }
+    let text = std::fs::read_to_string(&path).expect("the exported file");
+    assert_eq!(text.lines().count() as u64, total + 1, "header + rows");
+    assert!(!part_of(&path).exists(), "the .part became the file");
+    // Nothing for a grid: no result set registered, no budget, no pause.
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        ExecEvent::Schema { .. } | ExecEvent::Rows { .. } | ExecEvent::BudgetPaused { .. }
+    )));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, ExecEvent::Exported { .. })));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A script goes to a folder: one file per statement that returns rows,
+/// numbered by its position, and the others simply run.
+async fn export_script_one_file_per_result(session: &Session, no_rows: &str) {
+    let dir = export_scratch("script");
+    let sql = format!("SELECT 1 AS a;\n{no_rows};\nSELECT 2 AS b");
+    let events = export_to_end(
+        session,
+        &sql,
+        csv_with_header(ExportTarget::Dir(dir.clone())),
+    )
+    .await;
+
+    let got = outcomes(&events);
+    assert!(
+        matches!(got[0], OutcomeOut::Exported { rows: 1, .. }),
+        "{got:?}"
+    );
+    assert!(
+        matches!(got[1], OutcomeOut::Void | OutcomeOut::Affected { .. }),
+        "{got:?}"
+    );
+    assert!(
+        matches!(got[2], OutcomeOut::Exported { rows: 1, .. }),
+        "{got:?}"
+    );
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .expect("folder")
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["01_select_1_as_a.csv", "03_select_2_as_b.csv"]);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(&files[1])).unwrap(),
+        "b\n2\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cancelled half way: the rows received stay in the `.part`, the user is
+/// told where, and no file has the final name.
+async fn export_cancelled_leaves_only_the_part(session: &Session, slow_select: &str) {
+    let dir = export_scratch("cancel");
+    let path = dir.join("rows.csv");
+    let (c, emit) = collector();
+    let exec_id = session
+        .export_query(
+            slow_select.into(),
+            csv_with_header(ExportTarget::File(path.clone())),
+            emit,
+        )
+        .expect("export_query");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let written = c
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ExecEvent::Exported { .. }));
+            if written {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no chunk was written");
+    session.cancel(exec_id);
+    wait_done(&c).await;
+
+    let events = c.events.lock().unwrap();
+    assert!(
+        matches!(outcomes(&events)[..], [OutcomeOut::Cancelled { .. }]),
+        "{events:?}"
+    );
+    let part = part_of(&path);
+    assert!(!path.exists(), "a cancelled export has no final file");
+    assert!(std::fs::metadata(&part).expect("the .part").len() > 0);
+    let told = events.iter().any(|e| match e {
+        ExecEvent::Notice { notice, .. } => notice.message.contains(&part.display().to_string()),
+        _ => false,
+    });
+    assert!(told, "the notice names the .part: {events:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What cannot work is refused before anything runs, and the connection
+/// stays free: a destination that cannot be written, a script into one file.
+async fn export_refused_before_running(session: &Session) {
+    let dir = export_scratch("refused");
+    let nowhere = dir.join("missing").join("rows.csv");
+    let (_, emit) = collector();
+    let err = session
+        .export_query(
+            "SELECT 1".into(),
+            csv_with_header(ExportTarget::File(nowhere)),
+            emit,
+        )
+        .expect_err("a folder that does not exist");
+    assert!(err.message.contains("cannot write"), "{err:?}");
+    let (_, emit) = collector();
+    let err = session
+        .export_query(
+            "SELECT 1; SELECT 2".into(),
+            csv_with_header(ExportTarget::File(dir.join("two.csv"))),
+            emit,
+        )
+        .expect_err("two statements, one file");
+    assert!(err.message.contains("one statement"), "{err:?}");
+    assert!(!part_of(&dir.join("two.csv")).exists());
+    run_ok(session, "SELECT 1").await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One statement, one file, no rows: nothing is written and the user is
+/// told why there is no file.
+async fn export_without_rows_writes_no_file(session: &Session, no_rows: &str) {
+    let dir = export_scratch("norows");
+    let path = dir.join("rows.csv");
+    let events = export_to_end(
+        session,
+        no_rows,
+        csv_with_header(ExportTarget::File(path.clone())),
+    )
+    .await;
+    assert!(
+        matches!(
+            outcomes(&events)[..],
+            [OutcomeOut::Void | OutcomeOut::Affected { .. }]
+        ),
+        "{events:?}"
+    );
+    assert!(events.iter().any(|e| match e {
+        ExecEvent::Notice { notice, .. } => notice.message.contains("Nothing to export"),
+        _ => false,
+    }));
+    assert!(!path.exists() && !part_of(&path).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn export_query_pg() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    export_writes_every_row_and_keeps_nothing(
+        &session,
+        "SELECT g, repeat('x', 40) FROM generate_series(1, 150000) g",
+        150_000,
+    )
+    .await;
+    export_script_one_file_per_result(&session, "SET application_name = 'alamo'").await;
+    export_cancelled_leaves_only_the_part(
+        &session,
+        "SELECT g, pg_sleep(0.0005) FROM generate_series(1, 200000) g",
+    )
+    .await;
+    export_refused_before_running(&session).await;
+    export_without_rows_writes_no_file(&session, "SET application_name = 'alamo'").await;
+}
+
+#[tokio::test]
+async fn export_query_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    const SEQ: &str =
+        "WITH RECURSIVE seq (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 400)";
+    export_writes_every_row_and_keeps_nothing(
+        &session,
+        &format!("{SEQ} SELECT a.n, b.n, REPEAT('x', 40) FROM seq a CROSS JOIN seq b"),
+        160_000,
+    )
+    .await;
+    export_script_one_file_per_result(&session, "SET @alamo = 1").await;
+    export_cancelled_leaves_only_the_part(
+        &session,
+        &format!("{SEQ} SELECT a.n, SLEEP(0.0005) FROM seq a CROSS JOIN seq b"),
+    )
+    .await;
+    export_refused_before_running(&session).await;
+    export_without_rows_writes_no_file(&session, "SET @alamo = 1").await;
+}
+
+/// The server fails in the middle of the stream: the statement fails with
+/// its error, and the rows that arrived are in the `.part`, announced.
+#[tokio::test]
+async fn export_failing_mid_stream_keeps_the_part_pg() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let dir = export_scratch("midstream");
+    let path = dir.join("rows.csv");
+    let events = export_to_end(
+        &session,
+        "SELECT 1 / (50000 - g) FROM generate_series(1, 100000) g",
+        csv_with_header(ExportTarget::File(path.clone())),
+    )
+    .await;
+    assert!(
+        matches!(outcomes(&events)[..], [OutcomeOut::Failed { .. }]),
+        "{events:?}"
+    );
+    assert!(!path.exists());
+    assert!(part_of(&path).exists());
+    assert!(events.iter().any(|e| match e {
+        ExecEvent::Notice { notice, .. } => notice.message.contains("incomplete"),
+        _ => false,
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
+}

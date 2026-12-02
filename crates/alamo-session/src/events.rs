@@ -166,6 +166,12 @@ pub enum OutcomeOut {
         result_id: Option<u64>,
         rows: u64,
     },
+    /// Direct export (§5): the rows went to this file, complete, and never
+    /// through the registry — there is no result set to show.
+    Exported {
+        rows: u64,
+        path: String,
+    },
     /// Statement never executed: a previous one failed or was cancelled
     /// (§6.4, default stop-at-first-error).
     Skipped,
@@ -207,6 +213,12 @@ pub enum ExecEvent {
         layout_bytes: u64,
         /// Precautionary pause at N rows, not the memory budget.
         by_rows: bool,
+    },
+    /// Progress of a direct export (§5), per chunk written to the file.
+    Exported {
+        exec_id: u64,
+        index: u32,
+        rows: u64,
     },
     Notice {
         exec_id: u64,

@@ -1363,6 +1363,40 @@ impl Session {
         opts: FetchOptions,
         emit: impl Fn(ExecEvent) + Send + Sync + 'static,
     ) -> Result<u64, Box<DbError>> {
+        self.start_execution(sql, opts, None, Arc::new(emit))
+    }
+
+    /// Direct export (§5): the same execution as `execute` — same
+    /// connection, transaction regime, read-only check, cancel — with the
+    /// rows of every statement written to `job`'s destination as they
+    /// arrive, never kept. A file takes exactly one statement; a folder
+    /// gets one file per statement that returns rows.
+    pub fn export_query(
+        &self,
+        sql: String,
+        job: export::ExportJob,
+        emit: impl Fn(ExecEvent) + Send + Sync + 'static,
+    ) -> Result<u64, Box<DbError>> {
+        if matches!(job.target, export::ExportTarget::File(_)) && self.statement_count(&sql) != 1 {
+            return Err(Box::new(DbError::internal(
+                "one file takes one statement: a script is exported to a folder",
+            )));
+        }
+        self.start_execution(sql, self.fetch_options(), Some(job), Arc::new(emit))
+    }
+
+    /// How many statements the session's dialect sees in `sql`.
+    pub fn statement_count(&self, sql: &str) -> usize {
+        alamo_core::splitter::split_statements(sql, self.capabilities().backslash_escapes).len()
+    }
+
+    fn start_execution(
+        &self,
+        sql: String,
+        opts: FetchOptions,
+        export: Option<export::ExportJob>,
+        emit: Emit,
+    ) -> Result<u64, Box<DbError>> {
         self.check_read_only(&sql)?;
         self.forget_sources_on_ddl(&sql);
         self.touch();
@@ -1374,7 +1408,13 @@ impl Session {
                     "an execution is already running on this connection",
                 ))
             })?;
-        let emit: Emit = Arc::new(emit);
+        // Before anything runs: a destination that cannot be written must
+        // not cost a query. The execution just registered ends here.
+        if let Some(Err(e)) = export.as_ref().map(export::ExportJob::probe) {
+            self.registry
+                .set_exec_state(exec_id, registry::ExecState::Failed);
+            return Err(e);
+        }
         // §9.7: only the user's SQL on the sticky tracks (and opens) transactions.
         // In read-only no implicit BEGIN of the prod regime: with no
         // possible writes the manual commit protects nothing and the
@@ -1395,6 +1435,7 @@ impl Session {
                 pause_timeout: self.pause_timeout,
                 txn: Some(txn),
                 read_only_txn: self.read_only && self.capabilities().read_only_txn,
+                export,
             },
             emit,
         );
@@ -1454,6 +1495,7 @@ impl Session {
                 pause_timeout: self.pause_timeout,
                 txn: None,
                 read_only_txn,
+                export: None,
             },
             emit,
         );
@@ -1709,6 +1751,7 @@ impl Session {
                 pause_timeout: self.pause_timeout,
                 txn,
                 read_only_txn: false,
+                export: None,
             },
             emit,
         );

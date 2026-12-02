@@ -11,11 +11,16 @@
 //! choice (§4), converting them to JSON numbers would corrupt them.
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use alamo_core::chunk::Chunk;
 use alamo_core::dialect::Dialect;
 use alamo_core::error::DbError;
+use alamo_core::meta::{ColumnMeta, StatsAccumulator};
 use serde::Deserialize;
 
+use crate::events::ColumnOut;
 use crate::registry::LiveResult;
 
 /// Rows per read window: large enough to amortize the lock, small enough
@@ -303,6 +308,11 @@ impl RowRenderer {
         Ok(())
     }
 
+    /// Rows written so far.
+    pub(crate) fn written(&self) -> u64 {
+        self.written
+    }
+
     /// Writes what closes the result set and returns the rows written.
     pub(crate) fn end(self, out: &mut dyn Write) -> std::io::Result<u64> {
         let nl = self.nl;
@@ -346,6 +356,186 @@ pub fn render(
     })
     .map_err(io)?;
     renderer.end(out).map_err(io)
+}
+
+/// Where the direct export of a query writes (§5).
+#[derive(Debug, Clone)]
+pub enum ExportTarget {
+    /// One statement, this file.
+    File(PathBuf),
+    /// A script: one file per statement that returns rows, inside this
+    /// (existing) folder, named like the script export (`script_file_name`).
+    Dir(PathBuf),
+}
+
+/// A direct export: the statements run and their rows go to disk as they
+/// arrive, never through the registry (§5).
+#[derive(Debug, Clone)]
+pub struct ExportJob {
+    pub opts: ExportOptions,
+    pub target: ExportTarget,
+}
+
+impl ExportJob {
+    /// The file of statement `index` (from 0) out of `statements`.
+    pub(crate) fn path_for(&self, index: usize, statements: usize, sql: &str) -> PathBuf {
+        match &self.target {
+            ExportTarget::File(path) => path.clone(),
+            ExportTarget::Dir(dir) => {
+                let width = statements.to_string().len().max(2);
+                let ext = self.opts.format.extension();
+                dir.join(script_file_name(index + 1, width, sql, ext))
+            }
+        }
+    }
+
+    /// Checked before anything runs: a destination that cannot be written
+    /// must not cost the user a query. Leaves an empty `.part` behind for a
+    /// file target, which `discard_unused` removes if no rows come.
+    pub(crate) fn probe(&self) -> Result<(), Box<DbError>> {
+        let (what, res) = match &self.target {
+            ExportTarget::File(path) => {
+                let part = part_path(path);
+                let res = std::fs::File::create(&part).map(drop);
+                (part, res)
+            }
+            // A folder is writable if a file can be made in it.
+            ExportTarget::Dir(dir) => {
+                let probe = dir.join(".alamo-export");
+                let res = std::fs::File::create(&probe).and_then(|_| std::fs::remove_file(&probe));
+                (dir.clone(), res)
+            }
+        };
+        res.map_err(|e| {
+            Box::new(DbError::internal(format!(
+                "cannot write to {}: {e}",
+                what.display()
+            )))
+        })
+    }
+
+    /// What `probe` and an export without rows leave behind: the empty
+    /// `.part` of a file target, the folder if nothing was written in it.
+    pub(crate) fn discard_unused(&self, files_written: usize) {
+        if files_written > 0 {
+            return;
+        }
+        match &self.target {
+            ExportTarget::File(path) => {
+                let _ = std::fs::remove_file(part_path(path));
+            }
+            // Fails on a folder that is not empty, which is what we want.
+            ExportTarget::Dir(dir) => {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+}
+
+/// `name.csv` → `name.csv.part`: the name a file has until it is complete.
+fn part_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+/// INSERT target of a result when the caller names none: the table all its
+/// columns come from, or "result" (joins, computed columns, unknown source).
+/// The same rule the UI applies to loaded results (`singleSourceTable`).
+fn source_table(schema: &[ColumnMeta], dialect: &dyn Dialect) -> String {
+    let mut tables = schema
+        .iter()
+        .map(|m| ColumnOut::new(m, dialect.column_kind(&m.native_type)).source_table);
+    match tables.next().flatten() {
+        Some(first) if tables.all(|t| t.as_deref() == Some(first.as_str())) => first,
+        _ => "result".into(),
+    }
+}
+
+/// One result set going to disk while it arrives. It is written as
+/// `<name>.part` and takes its real name only when complete: a file with the
+/// final name is never half an export.
+pub(crate) struct ExportFile {
+    path: PathBuf,
+    part: PathBuf,
+    out: std::io::BufWriter<std::fs::File>,
+    renderer: RowRenderer,
+    schema: Arc<[ColumnMeta]>,
+}
+
+impl ExportFile {
+    /// Creates the `.part` and writes what comes before the rows.
+    pub(crate) fn create(
+        path: PathBuf,
+        schema: Arc<[ColumnMeta]>,
+        dialect: &dyn Dialect,
+        opts: &ExportOptions,
+    ) -> std::io::Result<ExportFile> {
+        let part = part_path(&path);
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        out.write_all(opts.bom_bytes())?;
+        let named;
+        let opts = if opts.table_name.trim().is_empty() {
+            named = ExportOptions {
+                table_name: source_table(&schema, dialect),
+                ..opts.clone()
+            };
+            &named
+        } else {
+            opts
+        };
+        let names: Vec<&str> = schema.iter().map(|m| m.name.as_str()).collect();
+        let renderer = RowRenderer::begin(dialect, opts, &names, &mut out)?;
+        Ok(ExportFile {
+            path,
+            part,
+            out,
+            renderer,
+            schema,
+        })
+    }
+
+    /// Writes the rows of one chunk, which is dropped with the call: the
+    /// values go through the same window and full-cell reading as a loaded
+    /// result set, so both exports format alike.
+    pub(crate) fn write_chunk(
+        &mut self,
+        dialect: &dyn Dialect,
+        chunk: Chunk,
+        stats: Vec<StatsAccumulator>,
+    ) -> std::io::Result<()> {
+        let live = LiveResult::new(Arc::clone(&self.schema));
+        live.push_chunk(chunk, stats, 0);
+        let (renderer, out) = (&mut self.renderer, &mut self.out);
+        for_each_row(&live, &(0..live.rows()), &(0..self.schema.len()), |cells| {
+            renderer.row(dialect, cells, out)
+        })
+    }
+
+    /// Closes the result set and gives the file its name. On failure the
+    /// `.part` stays: everything written is in it.
+    pub(crate) fn complete(mut self) -> Result<(PathBuf, u64), (PathBuf, std::io::Error)> {
+        let rows = match self
+            .renderer
+            .end(&mut self.out)
+            .and_then(|rows| self.out.flush().map(|()| rows))
+        {
+            Ok(rows) => rows,
+            Err(e) => return Err((self.part, e)),
+        };
+        drop(self.out);
+        match std::fs::rename(&self.part, &self.path) {
+            Ok(()) => Ok((self.path, rows)),
+            Err(e) => Err((self.part, e)),
+        }
+    }
+
+    /// The statement stopped before its end: what arrived is flushed and
+    /// stays in the `.part`. Returns its path and the rows in it.
+    pub(crate) fn abandon(mut self) -> (PathBuf, u64) {
+        let _ = self.out.flush();
+        (self.part, self.renderer.written())
+    }
 }
 
 /// One result of a script export (§6.4: every statement keeps its own
