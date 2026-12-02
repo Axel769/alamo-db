@@ -890,6 +890,17 @@ const IT: Record<string, string> = {
   "file not saved": "file non salvato",
   "These files have unsaved changes:": "Questi file hanno modifiche non salvate:",
   "Overwrite": "Sovrascrivi",
+  "Recent files": "File recenti",
+  "Clear the list": "Svuota l'elenco",
+  "Reload from the file": "Ricarica dal file",
+  "Drop .sql files to open them": "Rilascia i file .sql per aprirli",
+  "{name} is no longer at {path}: Save writes it again there, Save as puts it elsewhere.":
+    "{name} non è più in {path}: Salva lo riscrive lì, Salva con nome lo mette altrove.",
+  "{name} was changed by another program, and this tab has unsaved changes.":
+    "{name} è stato modificato da un altro programma, e questa tab ha modifiche non salvate.",
+  "Reload drops this tab's changes; closing this message keeps them, and Save will ask before overwriting.":
+    "Ricarica scarta le modifiche di questa tab; chiudendo questo messaggio restano, e Salva chiederà prima di sovrascrivere.",
+  "Only .sql, .ddl and .txt files open in the editor: {names}": "Nell'editor si aprono solo file .sql, .ddl e .txt: {names}",
   "{name} was changed by another program after it was opened here: nothing was saved.":
     "{name} è stato modificato da un altro programma dopo l'apertura qui: non è stato salvato nulla.",
   "Overwrite replaces the other program's version with this tab's text; Save as keeps both.":

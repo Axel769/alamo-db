@@ -315,6 +315,17 @@ export function newSqlTabFromContext(): string {
   return newSqlTab();
 }
 
+/// The text of a SQL tab replaced from outside the editor (its file read
+/// again, §9.5.2): a fresh state, so undo does not go back to the old text
+/// and no edit is counted.
+export function replaceTabText(id: string, text: string): void {
+  if (!editor) return;
+  const st = editor.newState(text, onRun, onDocChanged);
+  states.set(id, st);
+  if (useStore.getState().activeTabId === id) editor.setState(st);
+  void ipc.autosaveSet(id, text);
+}
+
 export function activateTab(id: string): void {
   const s = useStore.getState();
   if (!s.tabs.some((t) => t.id === id)) return;

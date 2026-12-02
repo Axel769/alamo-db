@@ -32,7 +32,7 @@ import {
 import ConnectDialog from "./ConnectDialog";
 import ExplainEstimate from "./ExplainEstimate";
 import FileMenu from "./FileMenu";
-import { openSqlFile, saveActiveFile, saveTabFile, useFileNote } from "./sqlFiles";
+import { checkActiveFile, installFileWatch, openSqlFile, reloadTabFile, saveActiveFile, saveTabFile, useFileNote } from "./sqlFiles";
 import SettingsDialog from "./SettingsDialog";
 import SshProfilesDialog, { SshPick } from "./SshProfilesDialog";
 import ConnectionsPanel from "./ConnectionsPanel";
@@ -869,7 +869,10 @@ function StudioInner() {
     editor.onContext = setRunCtx;
     editorRef.current = editor;
     registerEditor(editor, (mode) => void run(mode), scheduleAutosave);
-    void loadWorkspace().then(() => setWorkspaceReady(true));
+    void loadWorkspace().then(() => {
+      setWorkspaceReady(true);
+      void checkActiveFile();
+    });
     return () => {
       unregisterEditor();
       editor.destroy();
@@ -969,6 +972,8 @@ function StudioInner() {
   useAction("file.save", () => fileKeysFree() && saveActiveFile());
   useAction("file.save_as", () => fileKeysFree() && saveActiveFile(true));
   const fileNote = useFileNote((s) => s.note);
+  const filesDragging = useFileNote((s) => s.dragging);
+  useEffect(() => installFileWatch(), []);
 
   // macOS: the native menu has no Undo/Redo (the Cmd+Z fix for CodeMirror,
   // see main.rs) — but input/textarea fields relied on exactly that. Here
@@ -1370,12 +1375,22 @@ function StudioInner() {
         <div className="banner warn" role="alert">
           <span>
             {tMsg(fileNote.error.message)}
+            {fileNote.reload !== undefined && (
+              <span className="banner-note">
+                {t("Reload drops this tab's changes; closing this message keeps them, and Save will ask before overwriting.")}
+              </span>
+            )}
             {fileNote.conflict !== undefined && (
               <span className="banner-note">
                 {t("Overwrite replaces the other program's version with this tab's text; Save as keeps both.")}
               </span>
             )}
           </span>
+          {fileNote.reload !== undefined && (
+            <button className="btn small danger" onClick={() => void reloadTabFile(fileNote.reload!)}>
+              {t("Reload from the file")}
+            </button>
+          )}
           {fileNote.conflict !== undefined && (
             <>
               <button className="btn small danger" onClick={() => void saveTabFile(fileNote.conflict!, false, true)}>
@@ -1389,6 +1404,12 @@ function StudioInner() {
           <button className="btn small" onClick={() => useFileNote.setState({ note: null })}>
             <IconX />
           </button>
+        </div>
+      )}
+
+      {filesDragging && (
+        <div className="drop-overlay" aria-hidden>
+          <div>{t("Drop .sql files to open them")}</div>
         </div>
       )}
 

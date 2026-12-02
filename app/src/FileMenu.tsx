@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { t } from "./i18n";
 import { IconChevronDown, IconFile } from "./icons";
 import { keyHint } from "./keymap";
-import { openSqlFile, revealFile, saveTabFile } from "./sqlFiles";
+import { clearRecent, openSqlFile, openSqlFilePath, recentFiles, revealFile, saveTabFile, splitPath } from "./sqlFiles";
 import { TabUi } from "./store";
 
 export default function FileMenu({ tab }: { tab: TabUi | undefined }) {
@@ -20,6 +20,8 @@ export default function FileMenu({ tab }: { tab: TabUi | undefined }) {
       window.removeEventListener("blur", close);
     };
   }, [open]);
+  // Read when the menu opens: the list lives in localStorage.
+  const recent = open ? recentFiles() : [];
   const sql = tab?.kind === "sql" ? tab : undefined;
   const file = sql?.file ?? null;
   const item = (label: string, key: string, run: () => void, disabled = false) => (
@@ -60,6 +62,30 @@ export default function FileMenu({ tab }: { tab: TabUi | undefined }) {
             <>
               <div className="tab-menu-sep" />
               {item(t("Show in folder"), "", () => revealFile(file.path))}
+            </>
+          )}
+          {recent.length > 0 && (
+            <>
+              <div className="tab-menu-sep" />
+              <div className="tab-menu-label">{t("Recent files")}</div>
+              {recent.map((p) => {
+                const { name, dir } = splitPath(p);
+                return (
+                  <button
+                    key={p}
+                    className="tab-menu-item file-recent"
+                    title={p}
+                    onClick={() => {
+                      setOpen(false);
+                      void openSqlFilePath(p);
+                    }}
+                  >
+                    <span>{name}</span>
+                    <span className="file-recent-dir">{dir}</span>
+                  </button>
+                );
+              })}
+              {item(t("Clear the list"), "", clearRecent)}
             </>
           )}
         </div>

@@ -5911,3 +5911,38 @@ button.profile-pill:hover {
 .file-dirty {
   color: var(--type-structured);
 }
+
+/* Files dragged onto the window (§9.5.2). */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--cell-panel-bg) 70%, transparent);
+  border: 2px dashed var(--cell-selection-border);
+}
+
+.drop-overlay > div {
+  padding: 10px 16px;
+  border-radius: 6px;
+  background: var(--cell-panel-bg);
+  box-shadow: var(--shadow-pop);
+  font-weight: 600;
+}
+
+.file-recent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.file-recent-dir {
+  max-width: 320px;
+  color: var(--cell-muted-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}

@@ -965,6 +965,14 @@ back its BOM and line endings.
   (Save as).
 - A file already open comes to the front instead of opening twice: two tabs saving the
   same file would overwrite each other.
+- **The file is checked when its tab comes to the front** (tab switch, window focus,
+  startup): changed and the tab has no edits = read again silently, the tab only mirrors
+  the file; changed under unsaved edits, or gone = a banner, once per change (Reload drops
+  the edits; Save would then ask before overwriting). No file watcher: a check on a
+  `stat` is enough and costs nothing while the tab is in the back.
+- Files dropped on the window come from Rust (`WindowEvent::DragDrop`, the webview never
+  sees the paths) as DOM events, like the other signals; recent files live in
+  localStorage like the query history.
 
 ### 9.6 Colouring by data type
 

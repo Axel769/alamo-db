@@ -765,6 +765,9 @@ export const ipc = {
   /// SQL files of the tabs (§9.5.2). Open and Save as go through the
   /// native dialog: `null` = cancelled.
   sqlFileOpen: () => invoke<SqlFileOut | null>("sql_file_open"),
+  sqlFileRead: (path: string) => invoke<SqlFileOut>("sql_file_read", { path }),
+  /// Modification time of the file, `null` if it is gone.
+  sqlFileStat: (path: string) => invoke<number | null>("sql_file_stat", { path }),
   sqlFileSave: (path: string, text: string, bom: boolean, crlf: boolean, expectedMtime: number | null) =>
     invoke<SqlFileSaved>("sql_file_save", { path, text, bom, crlf, expectedMtime }),
   sqlFileSaveAs: (suggestedName: string, text: string, bom: boolean, crlf: boolean) =>

@@ -130,6 +130,33 @@ fn signal_quit_blocked(app: &AppHandle) {
     dom_event(app, "alamo:quit-blocked");
 }
 
+/// Files dragged onto the window (§9.5.2), as DOM events like the other
+/// signals: `alamo:files-drag` with `true` while they hover, `false` when
+/// they leave, and `alamo:files-dropped` with the paths.
+fn signal_files_dragged(app: &AppHandle, drop: &tauri::DragDropEvent) {
+    let script = match drop {
+        tauri::DragDropEvent::Enter { .. } => {
+            "window.dispatchEvent(new CustomEvent('alamo:files-drag', { detail: true }))"
+                .to_string()
+        }
+        tauri::DragDropEvent::Leave => {
+            "window.dispatchEvent(new CustomEvent('alamo:files-drag', { detail: false }))"
+                .to_string()
+        }
+        tauri::DragDropEvent::Drop { paths, .. } => {
+            let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            let Ok(json) = serde_json::to_string(&paths) else {
+                return;
+            };
+            format!("window.dispatchEvent(new CustomEvent('alamo:files-dropped', {{ detail: {json} }}))")
+        }
+        _ => return,
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval(script);
+    }
+}
+
 /// §9.7.2: every 15 s, ROLLBACK of the transactions idle for the session's
 /// `idle_rollback` (a setting, §16), on every connection — MySQL has no
 /// server-side net. The UI learns it from a DOM event (same reason as
@@ -1526,6 +1553,20 @@ async fn sql_file_open(app: AppHandle) -> Result<Option<sqlfile::SqlFile>, Strin
         return Ok(None);
     };
     sqlfile::read(&path).map(Some)
+}
+
+/// A file opened by path: a recent one, one dropped on the window, or the
+/// tab's own file read again after another program changed it (§9.5.2).
+#[tauri::command]
+fn sql_file_read(path: String) -> Result<sqlfile::SqlFile, String> {
+    sqlfile::read(std::path::Path::new(&path))
+}
+
+/// Modification time of a tab's file, `None` if it is gone: the tab checks
+/// it when it comes back to the front (§9.5.2).
+#[tauri::command]
+fn sql_file_stat(path: String) -> Result<Option<i64>, String> {
+    sqlfile::mtime(std::path::Path::new(&path))
 }
 
 /// Saves a tab's text into its file (§9.5.2). `expected_mtime` = the last
@@ -3630,14 +3671,18 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
         // Red button / Cmd+W: with uncommitted writes the close
         // stops and the frontend shows the dialog (§9.7.2). Cmd+Q does not go
         // through here: its gate is ExitRequested, at the bottom.
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 if !state.quit_confirmed.load(Ordering::Relaxed) && writes_pending(&state) {
                     api.prevent_close();
                     signal_quit_blocked(window.app_handle());
                 }
             }
+            // Files dragged onto the window (§9.5.2): the webview does not
+            // get the paths, the frontend learns them from here.
+            tauri::WindowEvent::DragDrop(drop) => signal_files_dragged(window.app_handle(), drop),
+            _ => {}
         })
         // "Quit" menu item (Cmd+Q): requests the exit, which goes through the
         // ExitRequested gate like the red button. "Settings…" (Cmd+,) opens
@@ -3743,6 +3788,8 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             app_quit,
             set_unsaved_edits,
             sql_file_open,
+            sql_file_read,
+            sql_file_stat,
             sql_file_save,
             sql_file_save_as,
             sql_file_reveal,

@@ -13,7 +13,7 @@ import { ipc } from "./ipc";
 import { activeTab, profileConns, useStore } from "./store";
 import { activateTab, makePermanent, newSqlTab, openTablePreview } from "./tabs";
 import { IconDatabase, IconExport, IconFolderOpen, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable } from "./icons";
-import { openSqlFile, saveActiveFile } from "./sqlFiles";
+import { openSqlFile, openSqlFilePath, recentFiles, saveActiveFile, splitPath } from "./sqlFiles";
 import type { TransferKind } from "./ConnectionsTransfer";
 import { canSwitchDb } from "./engines";
 
@@ -157,6 +157,13 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
           item: { group: "", icon: <IconPlug size={14} />, title: p.name, sub: t("connect…"), run: act(() => onOpenDialog(p.id)) },
         })),
     ]);
+    add(
+      t("Recent files"),
+      recentFiles().map((p) => {
+        const { name, dir } = splitPath(p);
+        return { key: p, item: { group: "", icon: <IconSql />, title: name, sub: dir, run: act(() => void openSqlFilePath(p)) } };
+      })
+    );
     add(t("Actions"), [
       { key: t("New query"), item: { group: "", icon: <IconPlus />, title: t("New query"), sub: [conn?.profile.name, keyHint("tab.new_query")].filter(Boolean).join(" · "), run: act(() => newSqlTab()) } },
       { key: t("Open SQL file…"), item: { group: "", icon: <IconFolderOpen />, title: t("Open SQL file…"), sub: keyHint("file.open"), run: act(() => void openSqlFile()) } },
