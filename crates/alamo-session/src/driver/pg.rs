@@ -18,8 +18,8 @@ use futures_util::future::BoxFuture;
 use futures_util::FutureExt;
 
 use super::{
-    Canceller, ConnectTarget, Connection, DbConn, DbResult, Driver, EngineInfo, ServerConnId,
-    PING_TIMEOUT,
+    Canceller, ConnectTarget, Connection, DbConn, DbResult, Driver, EngineInfo, SavepointStep,
+    ServerConnId, PING_TIMEOUT,
 };
 
 pub(super) struct PgDriver;
@@ -252,6 +252,18 @@ impl Connection for PgConn {
 
     fn end_read_only_txn(&self) -> BoxFuture<'_, DbResult<()>> {
         self.batch("COMMIT")
+    }
+
+    /// Simple protocol: one round trip, two commands in `Set { replace }`.
+    fn statement_savepoint(&self, step: SavepointStep) -> BoxFuture<'_, DbResult<()>> {
+        self.batch(match step {
+            SavepointStep::Set { replace: false } => "SAVEPOINT alamo_stmt",
+            SavepointStep::Set { replace: true } => {
+                "RELEASE SAVEPOINT alamo_stmt; SAVEPOINT alamo_stmt"
+            }
+            SavepointStep::Undo => "ROLLBACK TO SAVEPOINT alamo_stmt",
+            SavepointStep::Release => "RELEASE SAVEPOINT alamo_stmt",
+        })
     }
 
     /// Not read yet on PG.

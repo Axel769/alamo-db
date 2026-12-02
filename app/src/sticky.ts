@@ -2,7 +2,7 @@
 import { asErrorOut } from "./errors";
 import { t } from "./i18n";
 import { ipc } from "./ipc";
-import { connById, stickyRunningTab, useStore } from "./store";
+import { connById, isPaused, stickyRunningTab, useStore } from "./store";
 
 /// Is the connection's sticky free for a command (Run, Commit, Rollback,
 /// database switch, grid save in manual commit)? A query stopped in pause
@@ -13,7 +13,7 @@ import { connById, stickyRunningTab, useStore } from "./store";
 export async function freeSticky(connId: number): Promise<string | null> {
   const busy = stickyRunningTab(useStore.getState(), connId);
   if (!busy) return null;
-  const paused = busy.statements.some((x) => x.budgetPaused);
+  const paused = busy.statements.some(isPaused);
   if (busy.execId === null || (!paused && !busy.stoppingSince)) {
     return t("“{tab}” is still running a query on this connection: wait for it or press Cancel.", {
       tab: busy.title,

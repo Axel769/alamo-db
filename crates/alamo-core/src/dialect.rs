@@ -64,6 +64,11 @@ pub struct Capabilities {
     /// only server net and dynamic SQL, which could disable it unseen, is
     /// refused instead (MySQL/MariaDB).
     pub read_only_txn: bool,
+    /// A failed statement aborts the whole open transaction: every command
+    /// after it is refused until a rollback (PG, `25P02`). MySQL/MariaDB undo
+    /// only the failed statement. Where true, a script that goes on after an
+    /// error (§6.4) puts a savepoint before each statement of a transaction.
+    pub error_aborts_txn: bool,
 }
 
 pub trait Dialect: Send + Sync {

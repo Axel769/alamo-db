@@ -142,6 +142,10 @@ impl TxnTracker {
         !self.inner.lock().unwrap().open && needs_transaction(sql, self.rules)
     }
 
+    pub fn is_open(&self) -> bool {
+        self.inner.lock().unwrap().open
+    }
+
     /// Open transaction with no statement for `limit`.
     pub fn idle_expired(&self, limit: Duration) -> bool {
         let g = self.inner.lock().unwrap();

@@ -663,7 +663,35 @@ serious tool from an amateur one.
 
 ### 6.4 Multi-statement
 
-Default: **stop at the first error**, with a "continue on error" option.
+A failed statement with others after it does what Settings → Execution →
+"When a statement of a script fails" says (`OnError`): **ask** (the app's
+default), **stop** (the rest is Skipped; the session's own default, for a
+session with nobody to answer: tests, bench) or **go on**. Ask pauses the
+script on `ExecEvent::ErrorPaused` and waits for `ErrorDecision`: Stop, Skip,
+Skip all (the next failures of this script go on without asking) or Retry
+(the same statement again, for a cause fixed elsewhere meanwhile). Nothing
+runs on the server while it waits; the Stop of a paused fetch and Cancel
+both answer Stop, so freeing the sticky works the same for both pauses. With
+a transaction open the wait has the same limit as a paused fetch (§5.1),
+then the script stops by itself with a notice: it holds the transaction.
+The last statement of a script, or a single one, just ends the execution.
+The execution ends `Failed` when any statement failed, even if it went on.
+
+On PostgreSQL a failed statement aborts the whole open transaction (every
+command after it gets `25P02` until a rollback), so going on would be
+useless. Where `Capabilities::error_aborts_txn` holds and the script may go
+on (policy not Stop, more than one statement), each statement that runs
+inside a transaction gets a savepoint first (`SAVEPOINT alamo_stmt`, the
+previous one released in the same round trip); a failure rolls back to it
+before the question is asked, so the transaction is usable whatever the
+answer, Stop included. The user's own transaction control (`BEGIN`,
+`COMMIT`, `SAVEPOINT x`, `ROLLBACK TO x`…) runs without ours around it, and
+ours is released at the end. Savepoints cost a round trip per statement,
+which is why a policy of Stop, a single statement and MySQL (where a failed
+statement undoes only itself) do without them. This is a statement of the
+app next to the user's SQL, like the implicit BEGIN (§9.7), never a rewrite
+of it (§5.2).
+
 Every statement has its own result or its own error — never a single aggregated outcome.
 The export of a script follows the same rule: one section (single file) or
 one file (new folder, never an existing one) per statement, introduced by

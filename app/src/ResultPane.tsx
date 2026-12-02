@@ -153,6 +153,7 @@ export function StatementPane({
       {st.budgetByRows
         ? paged && <PagesBar tab={tab} st={st} onAll={() => setAllFor(execId)} />
         : st.budgetPaused && <BudgetBanner tab={tab} st={st} />}
+      {st.errorPaused && <ErrorPauseBanner tab={tab} st={st} />}
       {failed && <ErrorPanel error={failed} />}
       {st.outcome?.kind === "cancelled" && (
         <div className="banner neutral">
@@ -350,6 +351,40 @@ function BudgetBanner({ tab, st }: { tab: TabUi; st: StatementUi }) {
       </button>
       <button className="btn" onClick={() => ok && stopExecution(connId, execId, "stop")}>
         {t("Stop")}
+      </button>
+    </div>
+  );
+}
+
+/// A statement of the script failed and the script waits (§6.4). Nothing
+/// runs on the server meanwhile; on PostgreSQL inside a transaction the
+/// failed statement has already been undone to its savepoint.
+function ErrorPauseBanner({ tab, st }: { tab: TabUi; st: StatementUi }) {
+  const { connId, execId } = tab;
+  if (connId === null || execId === null) return null;
+  const left = tab.statements.length - st.index - 1;
+  const decide = (d: "stop" | "skip" | "skip_all" | "retry") => {
+    if (d === "stop") stopExecution(connId, execId, "stop");
+    else void ipc.errorDecision(connId, execId, d);
+  };
+  return (
+    <div className="banner warn error-pause">
+      <span>
+        {left === 1
+          ? t("Statement {n} failed. 1 statement left: what now?", { n: st.index + 1 })
+          : t("Statement {n} failed. {left} statements left: what now?", { n: st.index + 1, left })}
+      </span>
+      <button className="btn" onClick={() => decide("stop")} title={t("The statements after it do not run")}>
+        {t("Stop")}
+      </button>
+      <button className="btn primary" onClick={() => decide("skip")} title={t("Goes on with the next statement")}>
+        {t("Skip")}
+      </button>
+      <button className="btn" onClick={() => decide("skip_all")} title={t("Goes on, and skips the next errors of this script without asking")}>
+        {t("Skip all")}
+      </button>
+      <button className="btn" onClick={() => decide("retry")} title={t("Runs the failed statement again, as it was sent")}>
+        {t("Retry")}
       </button>
     </div>
   );

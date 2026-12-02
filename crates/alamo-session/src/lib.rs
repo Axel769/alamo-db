@@ -73,6 +73,31 @@ pub struct LimitsIn {
     /// and friends); zero disables it. Only honoured where
     /// `Capabilities::server_side_timeout` holds.
     pub query_timeout: std::time::Duration,
+    /// What a script does when one of its statements fails (§6.4).
+    pub on_error: OnError,
+}
+
+/// A statement of a script failed (§6.4): the default stops there, like
+/// before; `Ask` waits for the user's `ErrorDecision`; `Continue` goes on.
+/// A single statement, or the last one, simply ends the execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnError {
+    Ask,
+    Stop,
+    Continue,
+}
+
+/// The user's answer to `ExecEvent::ErrorPaused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorDecision {
+    /// The statements after it are skipped.
+    Stop,
+    /// On to the next statement.
+    Skip,
+    /// On, and the next errors of this script skip without asking.
+    SkipAll,
+    /// The failed statement runs again (something was fixed meanwhile).
+    Retry,
 }
 
 impl Default for LimitsIn {
@@ -83,6 +108,7 @@ impl Default for LimitsIn {
             soft_budget_bytes: 384 * 1024 * 1024,
             idle_rollback: std::time::Duration::from_secs(900),
             query_timeout: std::time::Duration::ZERO,
+            on_error: OnError::Stop,
         }
     }
 }
@@ -95,6 +121,14 @@ struct Limits {
     soft_budget_bytes: std::sync::atomic::AtomicU64,
     /// Statement timeout in ms (§16): 0 = none.
     query_timeout_ms: std::sync::atomic::AtomicU64,
+    /// `OnError` as its index in `ON_ERROR`.
+    on_error: std::sync::atomic::AtomicU8,
+}
+
+const ON_ERROR: [OnError; 3] = [OnError::Ask, OnError::Stop, OnError::Continue];
+
+fn on_error_index(o: OnError) -> u8 {
+    ON_ERROR.iter().position(|x| *x == o).unwrap_or(1) as u8
 }
 
 impl Limits {
@@ -105,7 +139,12 @@ impl Limits {
             page_rows: AtomicU64::new(l.page_rows),
             soft_budget_bytes: AtomicU64::new(l.soft_budget_bytes),
             query_timeout_ms: AtomicU64::new(l.query_timeout.as_millis() as u64),
+            on_error: std::sync::atomic::AtomicU8::new(on_error_index(l.on_error)),
         }
+    }
+
+    fn on_error(&self) -> OnError {
+        ON_ERROR[self.on_error.load(std::sync::atomic::Ordering::Relaxed) as usize]
     }
 
     fn page_rows(&self) -> u64 {
@@ -465,6 +504,9 @@ impl Session {
             .query_timeout_ms
             .store(l.query_timeout.as_millis() as u64, Relaxed);
         self.txn.set_idle_rollback(l.idle_rollback);
+        self.limits
+            .on_error
+            .store(on_error_index(l.on_error), Relaxed);
     }
 
     /// Applies the statement timeout (§16) on the lanes that run user and
@@ -494,6 +536,7 @@ impl Session {
             query_timeout: std::time::Duration::from_millis(u64::from(
                 self.limits.query_timeout_ms(),
             )),
+            on_error: self.limits.on_error(),
         }
     }
 
@@ -1436,6 +1479,7 @@ impl Session {
                 txn: Some(txn),
                 read_only_txn: self.read_only && self.capabilities().read_only_txn,
                 export,
+                on_error: self.limits.on_error(),
             },
             emit,
         );
@@ -1496,6 +1540,7 @@ impl Session {
                 txn: None,
                 read_only_txn,
                 export: None,
+                on_error: OnError::Stop,
             },
             emit,
         );
@@ -1752,6 +1797,7 @@ impl Session {
                 txn,
                 read_only_txn: false,
                 export: None,
+                on_error: OnError::Stop,
             },
             emit,
         );
@@ -2613,6 +2659,11 @@ impl Session {
 
     pub fn budget_stop(&self, exec_id: u64) {
         self.registry.budget_stop(exec_id);
+    }
+
+    /// Answer to a script paused on a failed statement (§6.4).
+    pub fn decide_on_error(&self, exec_id: u64, decision: ErrorDecision) {
+        self.registry.decide_on_error(exec_id, decision);
     }
 
     /// Next page of a query paused on rows (scroll to the bottom).

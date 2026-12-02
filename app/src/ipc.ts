@@ -90,6 +90,8 @@ export type ExecEvent =
       /// Precautionary pause at N rows (SQL tab), not the memory budget.
       by_rows: boolean;
     }
+  /// A statement of the script failed: the script waits for `errorDecision` (§6.4).
+  | { type: "error_paused"; exec_id: number; index: number }
   /// Progress of a direct export: rows written to the file so far.
   | { type: "exported"; exec_id: number; index: number; rows: number }
   | { type: "notice"; exec_id: number; index: number; notice: ErrorOut }
@@ -802,6 +804,8 @@ export const ipc = {
   /// Paged SQL tab: the next page (scroll to the bottom), then pause again.
   budgetMore: (connId: number, execId: number) => invoke<void>("budget_more", { connId, execId }),
   budgetStop: (connId: number, execId: number) => invoke<void>("budget_stop", { connId, execId }),
+  errorDecision: (connId: number, execId: number, decision: "stop" | "skip" | "skip_all" | "retry") =>
+    invoke<void>("exec_error_decision", { connId, execId, decision }),
   fetchWindow: (
     connId: number,
     resultId: number,

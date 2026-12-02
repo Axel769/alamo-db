@@ -19,8 +19,8 @@ use futures_util::FutureExt;
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::{
-    Canceller, ConnectTarget, Connection, DbConn, DbResult, Driver, EngineInfo, ServerConnId,
-    PING_TIMEOUT,
+    Canceller, ConnectTarget, Connection, DbConn, DbResult, Driver, EngineInfo, SavepointStep,
+    ServerConnId, PING_TIMEOUT,
 };
 
 pub(super) struct MyDriver;
@@ -319,6 +319,12 @@ impl Connection for MyConn {
     }
 
     fn end_read_only_txn(&self) -> BoxFuture<'_, DbResult<()>> {
+        async { Ok(()) }.boxed()
+    }
+
+    /// A failed statement does not abort the transaction here
+    /// (`error_aborts_txn` off): never called.
+    fn statement_savepoint(&self, _step: SavepointStep) -> BoxFuture<'_, DbResult<()>> {
         async { Ok(()) }.boxed()
     }
 

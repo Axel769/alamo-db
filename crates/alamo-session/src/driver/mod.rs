@@ -163,6 +163,20 @@ pub trait Canceller: Send + Sync {
     fn cancel(&self) -> BoxFuture<'static, bool>;
 }
 
+/// One step of the per-statement savepoint of §6.4. One name, reused: a
+/// failed statement is undone with `Undo`, which keeps the savepoint where
+/// it was, so the next statement needs no new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SavepointStep {
+    /// Before a statement: a new savepoint, releasing the previous one if
+    /// `replace` (a statement succeeded after it).
+    Set { replace: bool },
+    /// The statement failed: back to the savepoint, the transaction usable.
+    Undo,
+    /// End of the script: the savepoint goes, the user's transaction stays.
+    Release,
+}
+
 /// What a lane can do. Methods that only make sense on some engines say so;
 /// the others implement them as a no-op or an error, never by omission.
 pub trait Connection: Send + Sync + 'static {
@@ -221,6 +235,11 @@ pub trait Connection: Send + Sync + 'static {
     fn begin_read_only_txn(&self) -> BoxFuture<'_, DbResult<()>>;
 
     fn end_read_only_txn(&self) -> BoxFuture<'_, DbResult<()>>;
+
+    /// The savepoint a script puts around each statement of a transaction
+    /// when it may go on after an error (§6.4), called only when
+    /// `Capabilities::error_aborts_txn` is on.
+    fn statement_savepoint(&self, step: SavepointStep) -> BoxFuture<'_, DbResult<()>>;
 
     /// The user's connection limit and how many it already has open, this
     /// one included (§3.2). `None` = no limit, or not readable.

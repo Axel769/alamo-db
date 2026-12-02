@@ -205,6 +205,13 @@ pub enum ExecEvent {
         rows: u64,
         layout_bytes: u64,
     },
+    /// A statement of the script failed and `OnError::Ask` is in force
+    /// (§6.4): the execution waits for `Session::decide_on_error`. The
+    /// failure itself came just before, as `StatementFinished`.
+    ErrorPaused {
+        exec_id: u64,
+        index: u32,
+    },
     /// Banner of §5: "Continue / Stop". The user decides.
     BudgetPaused {
         exec_id: u64,

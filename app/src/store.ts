@@ -13,6 +13,7 @@ import {
 } from "./ipc";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
+import { dropCache } from "./rowCache";
 
 export type StatementUi = {
   index: number;
@@ -28,6 +29,9 @@ export type StatementUi = {
   rows: number;
   layoutBytes: number;
   budgetPaused: boolean;
+  /// A statement of the script failed and the script waits for the user
+  /// (§6.4): Stop, Skip, Skip all or Retry.
+  errorPaused: boolean;
   /// The pause is the precautionary one at N rows, not the memory budget.
   budgetByRows: boolean;
   /// State of the result set while it arrives (§5.2: unknown total → "N+").
@@ -53,11 +57,16 @@ function emptyStatement(index: number): StatementUi {
     rows: 0,
     layoutBytes: 0,
     budgetPaused: false,
+    errorPaused: false,
     budgetByRows: false,
     streaming: false,
     exporting: false,
   };
 }
+
+/// The execution waits for the user, on a fetch pause or a failed
+/// statement: it holds the sticky but is not working.
+export const isPaused = (st: StatementUi): boolean => st.budgetPaused || st.errorPaused;
 
 /// Table a table tab points to (§9.5).
 export type TableRef = { schema: string; name: string };
@@ -948,7 +957,9 @@ export const useStore = create<Store>((set, get) => ({
           ? {
               ...t,
               stoppingSince: t.stoppingSince ?? Date.now(),
-              statements: t.statements.map((st) => (st.budgetPaused ? { ...st, budgetPaused: false } : st)),
+              statements: t.statements.map((st) =>
+                isPaused(st) ? { ...st, budgetPaused: false, errorPaused: false } : st
+              ),
             }
           : t
       ),
@@ -1005,8 +1016,25 @@ export const useStore = create<Store>((set, get) => ({
           break;
         }
         case "statement_started": {
+          // Retry (§6.4): the same statement again, from a clean state.
+          const prev = statements[ev.index];
+          if (prev?.outcome) {
+            if (prev.resultId !== null) {
+              void ipc.releaseResult(connId, prev.resultId);
+              dropCache(connId, prev.resultId);
+            }
+            statements[ev.index] = { ...emptyStatement(ev.index), charOffset: prev.charOffset };
+          }
+          statements.forEach((x, i) => {
+            if (x.errorPaused) at(i).errorPaused = false;
+          });
           const st = at(ev.index);
           st.running = true;
+          t.selected = ev.index;
+          break;
+        }
+        case "error_paused": {
+          at(ev.index).errorPaused = !t.stoppingSince;
           t.selected = ev.index;
           break;
         }
@@ -1070,6 +1098,7 @@ export const useStore = create<Store>((set, get) => ({
           // Execution dropped by Reconnect or Disconnect (§7.2): its open
           // statement got no `statement_finished`. Its rows stay, cancelled.
           t.statements.forEach((st, i) => {
+            if (st.errorPaused) at(i).errorPaused = false;
             if (!st.running && !st.streaming && !st.budgetPaused) return;
             const open = at(i);
             open.running = false;

@@ -185,6 +185,13 @@ setting_enum!(LineEnding {
     Crlf = "crlf" => "CRLF (Windows)",
 });
 
+// A failed statement in the middle of a script (§6.4).
+setting_enum!(OnErrorPref {
+    Ask = "ask" => "Ask what to do",
+    Stop = "stop" => "Stop the script",
+    Continue = "continue" => "Go on with the next statement",
+});
+
 setting_enum!(PasswordPolicy {
     Keychain = "keychain" => "Save in the keychain when asked",
     Ask = "ask" => "Always ask, never save",
@@ -309,6 +316,8 @@ settings! {
             "An open transaction without statements for this long is rolled back, on every profile.";
         confirm_ddl_on_production: bool = false, "Confirm schema changes (DDL) on production",
             "Irreversible operations are always confirmed; this adds the DDL that a Rollback could undo.";
+        on_error: OnErrorPref = OnErrorPref::Ask, "When a statement of a script fails",
+            "Ask: the script waits with Stop, Skip, Skip all and Retry. On PostgreSQL inside a transaction each statement gets a savepoint, so a failed one is undone and the transaction stays usable.";
         query_timeout_s: u32 [0..=86400] = 0, "Query timeout (seconds, 0 = none)",
             "The server stops a statement past this time. On MySQL it bounds only SELECT; on PostgreSQL and MariaDB, every statement. Applies from the next query.";
     }
@@ -396,6 +405,11 @@ impl Execution {
                 u64::from(self.idle_rollback_minutes) * 60,
             ),
             query_timeout: std::time::Duration::from_secs(u64::from(self.query_timeout_s)),
+            on_error: match self.on_error {
+                OnErrorPref::Ask => alamo_session::OnError::Ask,
+                OnErrorPref::Stop => alamo_session::OnError::Stop,
+                OnErrorPref::Continue => alamo_session::OnError::Continue,
+            },
         }
     }
 }
@@ -909,9 +923,14 @@ mod tests {
 
     #[test]
     fn execution_defaults_match_the_session() {
+        // Except `on_error`: a session without the app (tests, bench) has
+        // nobody to answer a question, so it stops; the app asks.
         assert_eq!(
             Execution::default().limits(),
-            alamo_session::LimitsIn::default()
+            alamo_session::LimitsIn {
+                on_error: alamo_session::OnError::Ask,
+                ..alamo_session::LimitsIn::default()
+            }
         );
     }
 

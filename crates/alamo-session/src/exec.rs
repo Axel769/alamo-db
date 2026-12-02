@@ -3,17 +3,19 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use alamo_core::classify::{txn_control, Rules};
 use alamo_core::error::{DbError, ErrorCategory, Severity};
 use alamo_core::result_set::ResultSetState;
 use alamo_core::splitter::split_statements;
 use alamo_core::stream::{FetchOptions, StreamEvent};
 use tokio::sync::mpsc;
 
-use crate::driver::DbConn;
+use crate::driver::{DbConn, SavepointStep};
 use crate::events::{state_str, ColumnOut, ErrorOut, ExecEvent, OutcomeOut};
 use crate::export::{ExportFile, ExportJob, ExportTarget};
 use crate::registry::{ExecState, LiveResult, Registry};
 use crate::txn::TxnTracker;
+use crate::{ErrorDecision, OnError};
 
 /// Event emission callback: the `app` crate implements it on the tauri
 /// channel; tests implement it on a `Vec`.
@@ -44,6 +46,8 @@ pub struct ExecConfig {
     /// Direct export (§5): the rows of every statement go to disk as they
     /// arrive instead of into the registry.
     pub export: Option<ExportJob>,
+    /// A failed statement with more after it (§6.4).
+    pub on_error: OnError,
 }
 
 /// RAII guard on the state machine of §7.2: if the `run_execution` task dies
@@ -150,8 +154,10 @@ async fn run_execution(
         txn,
         read_only_txn,
         export,
+        on_error,
     } = cfg;
-    let statements = split_statements(&sql, conn.dialect().capabilities().backslash_escapes);
+    let caps = conn.dialect().capabilities();
+    let statements = split_statements(&sql, caps.backslash_escapes);
     emit(ExecEvent::Started {
         exec_id,
         char_offsets: statements.iter().map(|s| s.origin.char_offset).collect(),
@@ -172,7 +178,18 @@ async fn run_execution(
     };
     let mut files_written = 0usize;
 
+    // Stop here: the statements after it are Skipped.
     let mut batch_failed = false;
+    // Statements that failed while the script went on (§6.4).
+    let mut failures = 0usize;
+    // "Skip all": the next failures of this script go on without asking.
+    let mut skip_all = false;
+    // §6.4: on PG a failed statement aborts the open transaction, so a
+    // script that may go on puts a savepoint before each of its statements
+    // inside a transaction; `savepoint` = one is set now.
+    let use_savepoints = on_error != OnError::Stop && statements.len() > 1 && caps.error_aborts_txn;
+    let rules = Rules::from(&caps);
+    let mut savepoint = false;
     // Cancellation also observed locally: the registry may prune the
     // terminal entry as soon as another execution starts, and this task
     // must not resume executing because `exec_state` answers `None`.
@@ -196,7 +213,9 @@ async fn run_execution(
         }
     }
 
-    for (i, stmt) in statements.iter().enumerate() {
+    let mut i = 0;
+    while i < statements.len() {
+        let stmt = &statements[i];
         let index = i as u32;
         // Stop at the first error (§6.4) or cancellation: the rest is Skipped,
         // each statement with its own outcome, never an aggregate.
@@ -220,6 +239,21 @@ async fn run_execution(
                 batch_failed = true;
                 skip_from = Some(i);
                 break;
+            }
+        }
+
+        if use_savepoints {
+            let in_txn = read_only_open || txn.as_ref().is_some_and(|c| c.tracker.is_open());
+            // The user's own transaction control runs without ours around
+            // it: a COMMIT or a ROLLBACK TO would take it away anyway.
+            let step = if txn_control(&stmt.sql, rules).is_some() {
+                savepoint.then_some(SavepointStep::Release)
+            } else {
+                in_txn.then_some(SavepointStep::Set { replace: savepoint })
+            };
+            if let Some(step) = step {
+                savepoint = matches!(step, SavepointStep::Set { .. })
+                    && savepoint_step(&conn, step, &emit, exec_id, index).await;
             }
         }
 
@@ -440,6 +474,7 @@ async fn run_execution(
             ctx.tracker.apply_statement(&stmt.sql, ok, srv, rows);
         }
 
+        let mut failed = false;
         match outcome {
             Err(e) => {
                 // If the `Schema` had already arrived, the `LiveResult` exists
@@ -464,7 +499,7 @@ async fn run_execution(
                     if let Some((_, l)) = &live {
                         l.finish(ResultSetState::Truncated, Some(db.clone()));
                     }
-                    batch_failed = true;
+                    failed = true;
                     OutcomeOut::Failed {
                         error: ErrorOut::from(&db),
                     }
@@ -498,7 +533,7 @@ async fn run_execution(
                             if let Some((_, l)) = l {
                                 l.finish(out.state, Some(db.clone()));
                             }
-                            batch_failed = true;
+                            failed = true;
                             OutcomeOut::Failed {
                                 error: ErrorOut::from(&db),
                             }
@@ -565,6 +600,36 @@ async fn run_execution(
                 });
             }
         }
+
+        if failed {
+            // Undone first, so whatever the answer the transaction is usable.
+            if savepoint {
+                savepoint = savepoint_step(&conn, SavepointStep::Undo, &emit, exec_id, index).await;
+            }
+            let decision = if i + 1 == statements.len() {
+                ErrorDecision::Stop
+            } else {
+                let in_txn = read_only_open || txn.as_ref().is_some_and(|c| c.tracker.is_open());
+                let wait = in_txn.then_some(pause_timeout);
+                decide_on_error(&registry, &emit, exec_id, index, on_error, skip_all, wait).await
+            };
+            match decision {
+                ErrorDecision::Stop => batch_failed = true,
+                ErrorDecision::Skip => failures += 1,
+                ErrorDecision::SkipAll => {
+                    failures += 1;
+                    skip_all = true;
+                }
+                ErrorDecision::Retry => continue,
+            }
+        }
+        i += 1;
+    }
+
+    // The script ended with the transaction open: ours goes, the user's
+    // stays. After a cancel the transaction may be aborted or gone.
+    if savepoint && !batch_cancelled {
+        savepoint_step(&conn, SavepointStep::Release, &emit, exec_id, 0).await;
     }
 
     // Statements that never started, each with its own outcome (§6.4).
@@ -606,7 +671,7 @@ async fn run_execution(
             Some(ExecState::Cancelling) | Some(ExecState::Cancelled)
         ) {
         ExecState::Cancelled
-    } else if batch_failed {
+    } else if batch_failed || failures > 0 {
         ExecState::Failed
     } else {
         ExecState::Completed
@@ -616,6 +681,84 @@ async fn run_execution(
         exec_id,
         state: final_state.as_str(),
     });
+}
+
+/// One step of the per-statement savepoint (§6.4). `false` = it failed and
+/// the error reached the UI as a notice: no savepoint is set any more.
+async fn savepoint_step(
+    conn: &DbConn,
+    step: SavepointStep,
+    emit: &Emit,
+    exec_id: u64,
+    index: u32,
+) -> bool {
+    match conn.statement_savepoint(step).await {
+        Ok(()) => true,
+        Err(e) => {
+            emit(ExecEvent::Notice {
+                exec_id,
+                index,
+                notice: ErrorOut::from(&*e),
+            });
+            false
+        }
+    }
+}
+
+/// What a script does after its statement `index` failed (§6.4). `Ask`
+/// waits for the user; with a transaction open, at most `wait`, like a
+/// paused fetch (§5.1), and then it stops.
+async fn decide_on_error(
+    registry: &Registry,
+    emit: &Emit,
+    exec_id: u64,
+    index: u32,
+    policy: OnError,
+    skip_all: bool,
+    wait: Option<Duration>,
+) -> ErrorDecision {
+    match policy {
+        OnError::Stop => return ErrorDecision::Stop,
+        OnError::Continue => return ErrorDecision::Skip,
+        OnError::Ask if skip_all => return ErrorDecision::Skip,
+        OnError::Ask => {}
+    }
+    // Registered before the state check: a cancel either finds it and
+    // answers Stop, or has already marked the execution.
+    let answer = registry.wait_decision(exec_id);
+    if matches!(
+        registry.exec_state(exec_id),
+        Some(ExecState::Cancelling) | Some(ExecState::Cancelled)
+    ) {
+        return ErrorDecision::Stop;
+    }
+    emit(ExecEvent::ErrorPaused { exec_id, index });
+    let Some(limit) = wait else {
+        return answer.await.unwrap_or(ErrorDecision::Stop);
+    };
+    match tokio::time::timeout(limit, answer).await {
+        Ok(answer) => answer.unwrap_or(ErrorDecision::Stop),
+        Err(_) => {
+            emit(ExecEvent::Notice {
+                exec_id,
+                index,
+                notice: ErrorOut::from(&error_wait_notice(limit)),
+            });
+            ErrorDecision::Stop
+        }
+    }
+}
+
+/// The script stopped by itself while waiting for an answer (§6.4).
+fn error_wait_notice(timeout: Duration) -> DbError {
+    let mut db = DbError::internal(format!(
+        "Script stopped after {} s without an answer about the failed statement: \
+         waiting keeps the transaction open on the server. The statements after it \
+         did not run.",
+        timeout.as_secs()
+    ));
+    db.severity = Severity::Warning;
+    db
 }
 
 /// §7.2, escalation: if the user has already asked for cancellation and the

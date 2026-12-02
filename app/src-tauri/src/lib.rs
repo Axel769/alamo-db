@@ -2826,6 +2826,27 @@ async fn budget_stop(state: State<'_, AppState>, conn_id: u64, exec_id: u64) -> 
     Ok(())
 }
 
+/// Answer to a script paused on a failed statement (§6.4).
+#[tauri::command]
+async fn exec_error_decision(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    exec_id: u64,
+    decision: String,
+) -> Result<(), String> {
+    let decision = match decision.as_str() {
+        "stop" => alamo_session::ErrorDecision::Stop,
+        "skip" => alamo_session::ErrorDecision::Skip,
+        "skip_all" => alamo_session::ErrorDecision::SkipAll,
+        "retry" => alamo_session::ErrorDecision::Retry,
+        other => return Err(format!("unknown decision: {other}")),
+    };
+    if let Ok(s) = state.session(conn_id) {
+        s.decide_on_error(exec_id, decision);
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- results
 
 #[derive(Serialize)]
@@ -3777,6 +3798,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             ensure_connected,
             reconnect,
             budget_stop,
+            exec_error_decision,
             fetch_window,
             sort_result,
             get_cell_full,

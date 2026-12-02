@@ -31,6 +31,7 @@ export type Settings = {
     manual_commit_default: boolean;
     idle_rollback_minutes: number;
     confirm_ddl_on_production: boolean;
+    on_error: "ask" | "stop" | "continue";
     query_timeout_s: number;
   };
   data: {
@@ -95,6 +96,7 @@ export type SettingValues = {
   "execution.manual_commit_default": boolean;
   "execution.idle_rollback_minutes": number;
   "execution.confirm_ddl_on_production": boolean;
+  "execution.on_error": "ask" | "stop" | "continue";
   "execution.query_timeout_s": number;
   "data.null_text": string;
   "data.date_format": "iso" | "locale";
@@ -171,6 +173,7 @@ export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "execution.manual_commit_default", category: "execution", kind: { kind: "bool" }, label: "Manual commit on new connections", help: "Production profiles always use manual commit." },
   { key: "execution.idle_rollback_minutes", category: "execution", kind: { kind: "int", min: 1, max: 120 }, label: "Roll back a transaction idle for (minutes)", help: "An open transaction without statements for this long is rolled back, on every profile." },
   { key: "execution.confirm_ddl_on_production", category: "execution", kind: { kind: "bool" }, label: "Confirm schema changes (DDL) on production", help: "Irreversible operations are always confirmed; this adds the DDL that a Rollback could undo." },
+  { key: "execution.on_error", category: "execution", kind: { kind: "enum", values: ["ask", "stop", "continue"], labels: ["Ask what to do", "Stop the script", "Go on with the next statement"] }, label: "When a statement of a script fails", help: "Ask: the script waits with Stop, Skip, Skip all and Retry. On PostgreSQL inside a transaction each statement gets a savepoint, so a failed one is undone and the transaction stays usable." },
   { key: "execution.query_timeout_s", category: "execution", kind: { kind: "int", min: 0, max: 86400 }, label: "Query timeout (seconds, 0 = none)", help: "The server stops a statement past this time. On MySQL it bounds only SELECT; on PostgreSQL and MariaDB, every statement. Applies from the next query." },
   { key: "data.null_text", category: "data", kind: { kind: "str" }, label: "Text shown for NULL", help: "Grid and panels only: a NULL copies and exports as nothing. Empty = NULL." },
   { key: "data.date_format", category: "data", kind: { kind: "enum", values: ["iso", "locale"], labels: ["ISO (2024-03-05 10:00:00)", "Of the language (05/03/2024 10:00:00)"] }, label: "Date and time format", help: "" },
@@ -245,6 +248,7 @@ export const DEFAULTS: Settings = {
     "idle_rollback_minutes": 15,
     "manual_commit_default": false,
     "memory_budget_mb": 384,
+    "on_error": "ask",
     "query_timeout_s": 0,
     "sql_pause_rows": 200,
     "table_page_rows": 500

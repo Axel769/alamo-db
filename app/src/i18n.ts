@@ -1054,6 +1054,21 @@ const IT: Record<string, string> = {
   "Default: {value}": "Predefinito: {value}",
   "Changed from the default": "Diverso dal predefinito",
   "(empty)": "(vuoto)",
+  "When a statement of a script fails": "Quando uno statement di uno script fallisce",
+  "Ask: the script waits with Stop, Skip, Skip all and Retry. On PostgreSQL inside a transaction each statement gets a savepoint, so a failed one is undone and the transaction stays usable.": "Chiedi: lo script si ferma in attesa con Ferma, Salta, Salta tutti e Riprova. Su PostgreSQL dentro una transazione ogni statement ha un savepoint, così quello fallito viene annullato e la transazione resta usabile.",
+  "Ask what to do": "Chiedi cosa fare",
+  "Stop the script": "Ferma lo script",
+  "Go on with the next statement": "Prosegui con lo statement successivo",
+  "Statement {n} failed. {left} statements left: what now?": "Lo statement {n} è fallito. Ne restano {left}: come proseguire?",
+  "Statement {n} failed. 1 statement left: what now?": "Lo statement {n} è fallito. Ne resta 1: come proseguire?",
+  "The statements after it do not run": "Gli statement successivi non vengono eseguiti",
+  "Skip": "Salta",
+  "Goes on with the next statement": "Prosegue con lo statement successivo",
+  "Skip all": "Salta tutti",
+  "Goes on, and skips the next errors of this script without asking": "Prosegue, e salta i prossimi errori di questo script senza chiedere",
+  "Runs the failed statement again, as it was sent": "Esegue di nuovo lo statement fallito, così come era stato inviato",
+  "waiting — a statement failed": "in attesa — uno statement è fallito",
+  "Error — waiting": "Errore — in attesa",
 };
 
 /// Backend (Rust) messages EN -> IT, used only by `tMsg`. Keys are the Rust
@@ -1070,6 +1085,7 @@ const MSG: Record<string, string> = {
   "creating folder {dir}: too many folders with this name": "creazione cartella {dir}: troppe cartelle con questo nome",
   // alamo-core / alamo-session
   "on PostgreSQL the database is chosen at connect": "su PostgreSQL il database si sceglie al connect",
+  "Script stopped after {} s without an answer about the failed statement: waiting keeps the transaction open on the server. The statements after it did not run.": "Script fermato dopo {} s senza risposta sullo statement fallito: l'attesa tiene aperta la transazione sul server. Gli statement successivi non sono stati eseguiti.",
   "Fetch stopped automatically after {} s paused without an answer: a suspended fetch keeps a transaction open on the server and blocks vacuum (§5.1). The rows already loaded stay readable.": "Fetch fermato automaticamente dopo {} s in pausa senza risposta: un fetch sospeso tiene aperta una transazione sul server e blocca il vacuum (§5.1). Le righe già caricate restano leggibili.",
   "write failed: {e}": "scrittura fallita: {e}",
   // Direct export (§5)

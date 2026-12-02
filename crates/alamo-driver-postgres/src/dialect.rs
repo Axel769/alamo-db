@@ -42,6 +42,7 @@ impl Dialect for PgDialect {
             supports_default_values: true,
             insert_returning: true,
             read_only_txn: true,
+            error_aborts_txn: true,
             supports_copy: true,
             editable_without_pk: false,
             can_cancel: self.can_cancel,

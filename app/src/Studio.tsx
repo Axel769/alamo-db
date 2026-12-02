@@ -23,6 +23,7 @@ import {
   savedOpenedDb,
   unsavedCount,
   stickyRunningTab,
+  isPaused,
   tableMayHaveMore,
   ConnUi,
   StatementUi,
@@ -380,10 +381,10 @@ function StudioInner() {
   const anyRunning = stickyTab !== undefined;
   // Execution stopped on the pause (Continue / Stop): Run stays enabled and
   // stops it itself (see `run`).
-  const stickyPaused = stickyTab?.statements.some((x) => x.budgetPaused) ?? false;
+  const stickyPaused = stickyTab?.statements.some(isPaused) ?? false;
   // The active tab is paused (row pages or memory budget): it is not
   // working — no spinner, timer or progress thread.
-  const tabPaused = tab?.statements.find((x) => x.budgetPaused);
+  const tabPaused = tab?.statements.find(isPaused);
   const tabWorking = !!tab?.running && !tabPaused;
   // Stop or Cancel sent, the server has not let go yet.
   const tabStopping = !!tab?.running && !!tab.stoppingSince;
@@ -1898,7 +1899,9 @@ function StudioInner() {
             : tabStopping
             ? t("stopping on the server…")
             : tabPaused
-              ? tabPaused.budgetByRows
+              ? tabPaused.errorPaused
+                ? t("waiting — a statement failed")
+                : tabPaused.budgetByRows
                 ? t("paused — scroll for more rows")
                 : t("paused")
               : sel?.exporting
@@ -2252,6 +2255,7 @@ function scriptBadge(sts: StatementUi[]): string {
 function stmtOutcome(st: StatementUi): string {
   const n = st.rows.toLocaleString(locale());
   if (st.budgetPaused) return t("paused at {n} rows", { n });
+  if (st.errorPaused) return t("Error — waiting");
   if (st.exporting) return t("{n} rows written…", { n });
   if (st.running) return st.rows > 0 ? t("{n} rows…", { n }) : t("running…");
   switch (st.outcome?.kind) {
