@@ -178,9 +178,10 @@ async fn user_connection_limit_has_hint() {
             return;
         }
     };
-    let mut admin = mysql_async::Conn::from_url(url.as_str())
+    let mut admin = MySession::connect_plain(&url)
         .await
-        .expect("admin connection");
+        .expect("admin connection")
+        .conn;
     for (errno, with, global) in [(1226u16, "WITH MAX_USER_CONNECTIONS 1", 0), (1203, "", 1)] {
         admin
             .query_drop(format!(
@@ -814,4 +815,206 @@ async fn kill_idle_spares_busy_and_other_users() {
     assert!(!idle_alive, "the idle connection should have been closed");
     r.expect("the running query must not be killed");
     assert!(other_alive, "another user's connection must not be killed");
+}
+
+/// §12: the server's `@@socket` is a path on the SERVER. Left to its
+/// default, `mysql_async` reconnects to that path on this machine, where
+/// another server may be listening: nothing of ours may knock there, not the
+/// session and not the connection that fires a `KILL`.
+///
+/// The listener is ours and never answers, so a knock would only be counted.
+/// It needs the server to report a path this machine can create: the matrix
+/// starts its servers with one under `/tmp`, a server with the image's own
+/// path (`/var/run/mysqld/…`) skips, or fails where the variable is required.
+#[cfg(unix)]
+async fn never_knocks_on_the_local_socket(url: &str, var: &str) {
+    use mysql_async::prelude::Queryable;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Removes the socket file we created, also when an assert fails.
+    struct Unlink(String);
+    impl Drop for Unlink {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    let mut probe = MySession::connect_plain(url).await.expect("connection");
+    let path: String = probe
+        .conn
+        .query_first("SELECT @@socket")
+        .await
+        .expect("@@socket")
+        .expect("one row");
+    drop(probe);
+    // Never over an existing file: it could be a real local server's socket.
+    let listener = match tokio::net::UnixListener::bind(&path) {
+        Ok(l) => l,
+        Err(e) => {
+            let required = std::env::var("ALAMO_REQUIRE_TEST_DBS").unwrap_or_default();
+            if required.split(',').any(|v| v.trim() == var) {
+                panic!("cannot listen on the server's @@socket {path}: {e}");
+            }
+            eprintln!("skipped: cannot listen on the server's @@socket {path}: {e}");
+            return;
+        }
+    };
+    let _unlink = Unlink(path);
+    let knocks = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&knocks);
+    let accepting = tokio::spawn(async move {
+        // Accepted and dropped: the driver's attempt fails at once and it
+        // falls back to TCP, so a regression is a count, not a hang.
+        while listener.accept().await.is_ok() {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let s = MySession::connect_plain(url).await.expect("connection");
+    assert!(
+        s.cancel_query().await.expect("KILL QUERY"),
+        "KILL QUERY refused"
+    );
+    drop(s);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    accepting.abort();
+    assert_eq!(
+        knocks.load(Ordering::SeqCst),
+        0,
+        "the driver connected to the local Unix socket"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn never_knocks_on_the_local_socket_mysql() {
+    let url = require_url!(mysql_url(), MYSQL_VAR);
+    never_knocks_on_the_local_socket(&url, MYSQL_VAR).await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn never_knocks_on_the_local_socket_mariadb() {
+    let url = require_url!(mariadb_url(), MARIADB_VAR);
+    never_knocks_on_the_local_socket(&url, MARIADB_VAR).await;
+}
+
+/// A `CALL` answers with one result set per SELECT of the procedure, then
+/// an OK or the error that stopped it. Only the first set is shown (§11),
+/// but the whole answer is the CALL's: left on the connection it is read by
+/// the next command, which reports the procedure's error as its own while
+/// the CALL looks successful, and the warnings of the later sets are lost.
+async fn call_answer_ends_with_the_call(url: &str) {
+    use mysql_async::prelude::Queryable;
+    let mut s = MySession::connect_plain(url).await.expect("connection");
+    for ddl in [
+        "DROP PROCEDURE IF EXISTS alamo_call_late",
+        "CREATE PROCEDURE alamo_call_late() BEGIN \
+           SELECT 1 AS a; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'late failure'; END",
+        "DROP PROCEDURE IF EXISTS alamo_call_sets",
+        "CREATE PROCEDURE alamo_call_sets() BEGIN \
+           SELECT 1 AS a; SELECT 2 AS b; SELECT CAST('x' AS SIGNED) AS c; END",
+    ] {
+        s.conn.query_drop(ddl).await.expect(ddl);
+    }
+
+    // Fails after its SELECT: the error is the CALL's, the rows stay (§7.3).
+    let (rs, out) = collect(&mut s, "CALL alamo_call_late()", FetchOptions::default()).await;
+    assert_eq!(rs.expect("result set").rows(), 1);
+    let error = out.error.expect("the procedure's error on the CALL");
+    assert!(error.message.contains("late failure"), "{error:?}");
+    assert_eq!(out.state, ResultSetState::Truncated);
+    let (rs, out) = collect(&mut s, "SELECT 42", FetchOptions::default()).await;
+    assert!(out.error.is_none(), "next statement: {:?}", out.error);
+    assert_eq!(rs.expect("result set").rows(), 1);
+
+    // Several sets, a warning in the last: the count read is the CALL's.
+    let (rs, out) = collect(&mut s, "CALL alamo_call_sets()", FetchOptions::default()).await;
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(rs.expect("result set").rows(), 1);
+    let warnings = alamo_driver_mysql::fetch_warnings(&mut s.conn)
+        .await
+        .expect("show warnings");
+    assert!(!warnings.is_empty(), "the warning of the third SELECT");
+    let (rs, out) = collect(&mut s, "SELECT 42", FetchOptions::default()).await;
+    assert!(out.error.is_none(), "next statement: {:?}", out.error);
+    assert_eq!(rs.expect("result set").rows(), 1);
+
+    for name in ["alamo_call_late", "alamo_call_sets"] {
+        let _ = s.conn.query_drop(format!("DROP PROCEDURE {name}")).await;
+    }
+}
+
+#[tokio::test]
+async fn call_answer_ends_with_the_call_mysql() {
+    let url = require_url!(mysql_url(), MYSQL_VAR);
+    call_answer_ends_with_the_call(&url).await;
+}
+
+#[tokio::test]
+async fn call_answer_ends_with_the_call_mariadb() {
+    let url = require_url!(mariadb_url(), MARIADB_VAR);
+    call_answer_ends_with_the_call(&url).await;
+}
+
+/// `SHOW WARNINGS` is asked only when the statement's last packet counts
+/// some (§6): the count comes with the OK of a DML or DDL as it does with a
+/// result set, and a statement without warnings costs no second trip.
+async fn warnings_follow_the_packet_count(url: &str) {
+    use alamo_core::error::Severity;
+    use mysql_async::prelude::Queryable;
+    let mut s = MySession::connect_plain(url).await.expect("connection");
+    /// `SHOW WARNINGS` commands this session has sent so far.
+    async fn asked(s: &mut MySession) -> u64 {
+        let (_, n): (String, String) = s
+            .conn
+            .query_first("SHOW SESSION STATUS LIKE 'Com_show_warnings'")
+            .await
+            .expect("session status")
+            .expect("Com_show_warnings");
+        n.parse().expect("a counter")
+    }
+    async fn warnings(s: &mut MySession, sql: &str) -> Vec<alamo_core::error::DbError> {
+        let (_, out) = collect(s, sql, FetchOptions::default()).await;
+        assert!(out.error.is_none(), "{sql}: {:?}", out.error);
+        alamo_driver_mysql::fetch_warnings(&mut s.conn)
+            .await
+            .expect("show warnings")
+    }
+    // Not strict: an out-of-range value is stored cut, with a warning.
+    s.conn
+        .query_drop("SET SESSION sql_mode = ''")
+        .await
+        .expect("sql_mode");
+    s.conn
+        .query_drop("CREATE TEMPORARY TABLE alamo_warn (n TINYINT)")
+        .await
+        .expect("temporary table");
+
+    let before = asked(&mut s).await;
+    assert!(warnings(&mut s, "SELECT 1").await.is_empty());
+    assert!(warnings(&mut s, "INSERT INTO alamo_warn VALUES (1)")
+        .await
+        .is_empty());
+    assert_eq!(asked(&mut s).await, before, "asked without warnings");
+
+    let cut = warnings(&mut s, "INSERT INTO alamo_warn VALUES (300)").await;
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert_eq!(cut[0].severity, Severity::Warning);
+    let note = warnings(&mut s, "DROP TABLE IF EXISTS alamo_no_such_table").await;
+    assert_eq!(note.len(), 1, "{note:?}");
+    assert_eq!(note[0].severity, Severity::Notice);
+    assert_eq!(asked(&mut s).await, before + 2);
+}
+
+#[tokio::test]
+async fn warnings_follow_the_packet_count_mysql() {
+    let url = require_url!(mysql_url(), MYSQL_VAR);
+    warnings_follow_the_packet_count(&url).await;
+}
+
+#[tokio::test]
+async fn warnings_follow_the_packet_count_mariadb() {
+    let url = require_url!(mariadb_url(), MARIADB_VAR);
+    warnings_follow_the_packet_count(&url).await;
 }

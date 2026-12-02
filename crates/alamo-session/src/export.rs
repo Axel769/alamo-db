@@ -11,11 +11,16 @@
 //! choice (§4), converting them to JSON numbers would corrupt them.
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use alamo_core::chunk::Chunk;
 use alamo_core::dialect::Dialect;
 use alamo_core::error::DbError;
+use alamo_core::meta::{ColumnMeta, StatsAccumulator};
 use serde::Deserialize;
 
+use crate::events::ColumnOut;
 use crate::registry::LiveResult;
 
 /// Rows per read window: large enough to amortize the lock, small enough
@@ -146,6 +151,186 @@ fn neutralize_formula(v: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// One result set rendered piece by piece: what opens it, each row, what
+/// closes it. `render` drives it over rows already loaded; the direct export
+/// of a query drives it over the chunks as they arrive, so header, JSON
+/// brackets and INSERT batches come out the same however the rows are cut.
+pub(crate) struct RowRenderer {
+    form: Form,
+    nl: &'static str,
+    written: u64,
+}
+
+/// What each format keeps between one row and the next.
+enum Form {
+    Delimited {
+        delim: char,
+        neutralize: bool,
+        quote_all: bool,
+    },
+    /// The column names as JSON keys, already escaped.
+    Json { keys: Vec<String> },
+    Insert {
+        /// `INSERT INTO t (a, b) VALUES`, the same in front of every batch.
+        head: String,
+        batch: usize,
+        in_batch: usize,
+    },
+}
+
+impl RowRenderer {
+    /// Writes what comes before the rows (the header row, the opening
+    /// bracket).
+    pub(crate) fn begin(
+        dialect: &dyn Dialect,
+        opts: &ExportOptions,
+        col_names: &[&str],
+        out: &mut dyn Write,
+    ) -> std::io::Result<RowRenderer> {
+        let nl = opts.line_ending.as_str();
+        let form = match opts.format {
+            ExportFormat::Tsv | ExportFormat::Csv => {
+                let delim = opts.delimiter();
+                let neutralize = opts.neutralize_formulas;
+                if opts.headers {
+                    let names: Vec<_> = col_names
+                        .iter()
+                        .map(|n| delimited_field(n, neutralize))
+                        .collect();
+                    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+                    write_delimited_row(out, &names, delim, opts.quote_all, nl)?;
+                }
+                Form::Delimited {
+                    delim,
+                    neutralize,
+                    quote_all: opts.quote_all,
+                }
+            }
+            ExportFormat::Json => {
+                out.write_all(b"[")?;
+                Form::Json {
+                    // serde_json escapes the keys.
+                    keys: col_names
+                        .iter()
+                        .map(|n| serde_json::to_string(n).expect("string"))
+                        .collect(),
+                }
+            }
+            ExportFormat::Insert => {
+                let table = quote_table(dialect, &opts.table_name);
+                let cols_sql = col_names
+                    .iter()
+                    .map(|n| dialect.quote_identifier(n))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Form::Insert {
+                    head: format!("INSERT INTO {table} ({cols_sql}) VALUES"),
+                    batch: opts.insert_batch.max(1),
+                    in_batch: 0,
+                }
+            }
+        };
+        Ok(RowRenderer {
+            form,
+            nl,
+            written: 0,
+        })
+    }
+
+    /// One row; `None` = NULL.
+    pub(crate) fn row(
+        &mut self,
+        dialect: &dyn Dialect,
+        cells: &[Option<String>],
+        out: &mut dyn Write,
+    ) -> std::io::Result<()> {
+        let nl = self.nl;
+        match &mut self.form {
+            Form::Delimited {
+                delim,
+                neutralize,
+                quote_all,
+            } => {
+                let fields: Vec<_> = cells
+                    .iter()
+                    .map(|c| delimited_field(c.as_deref().unwrap_or(""), *neutralize))
+                    .collect();
+                let fields: Vec<&str> = fields.iter().map(AsRef::as_ref).collect();
+                write_delimited_row(out, &fields, *delim, *quote_all, nl)?;
+            }
+            Form::Json { keys } => {
+                write!(out, "{}{nl}  {{", if self.written == 0 { "" } else { "," })?;
+                for (i, (key, v)) in keys.iter().zip(cells).enumerate() {
+                    if i > 0 {
+                        out.write_all(b", ")?;
+                    }
+                    out.write_all(key.as_bytes())?;
+                    out.write_all(b": ")?;
+                    match v {
+                        Some(s) => {
+                            let val = serde_json::to_string(s.as_str()).expect("string");
+                            out.write_all(val.as_bytes())?;
+                        }
+                        None => out.write_all(b"null")?,
+                    }
+                }
+                out.write_all(b"}")?;
+            }
+            Form::Insert {
+                head,
+                batch,
+                in_batch,
+            } => {
+                if *in_batch == 0 {
+                    out.write_all(head.as_bytes())?;
+                } else {
+                    out.write_all(b",")?;
+                }
+                write!(out, "{nl}  (")?;
+                for (i, v) in cells.iter().enumerate() {
+                    if i > 0 {
+                        out.write_all(b", ")?;
+                    }
+                    match v {
+                        Some(s) => out.write_all(dialect.quote_string_literal(s).as_bytes())?,
+                        None => out.write_all(b"NULL")?,
+                    }
+                }
+                out.write_all(b")")?;
+                *in_batch += 1;
+                if in_batch == batch {
+                    write!(out, ";{nl}")?;
+                    *in_batch = 0;
+                }
+            }
+        }
+        self.written += 1;
+        Ok(())
+    }
+
+    /// Rows written so far.
+    pub(crate) fn written(&self) -> u64 {
+        self.written
+    }
+
+    /// Writes what closes the result set and returns the rows written.
+    pub(crate) fn end(self, out: &mut dyn Write) -> std::io::Result<u64> {
+        let nl = self.nl;
+        match self.form {
+            Form::Delimited { .. } => {}
+            Form::Json { .. } => {
+                write!(out, "{}]{nl}", if self.written == 0 { "" } else { nl })?;
+            }
+            Form::Insert { in_batch, .. } => {
+                if in_batch > 0 {
+                    write!(out, ";{nl}")?;
+                }
+            }
+        }
+        Ok(self.written)
+    }
+}
+
 /// Exports the range `[row_start, row_end)` (columns `[col_start,
 /// col_end)`) of the result set to `out`. Returns the rows written.
 ///
@@ -165,104 +350,191 @@ pub fn render(
         .map(|m| m.name.as_str())
         .collect();
     let io = |e: std::io::Error| Box::new(DbError::internal(format!("write failed: {e}")));
-    let nl = opts.line_ending.as_str();
+    let mut renderer = RowRenderer::begin(dialect, opts, &col_names, out).map_err(io)?;
+    for_each_row(live, &rows, &cols, |cells| {
+        renderer.row(dialect, cells, out)
+    })
+    .map_err(io)?;
+    renderer.end(out).map_err(io)
+}
 
-    match opts.format {
-        ExportFormat::Tsv | ExportFormat::Csv => {
-            let delim = opts.delimiter();
-            let neutralize = opts.neutralize_formulas;
-            if opts.headers {
-                let names: Vec<_> = col_names
-                    .iter()
-                    .map(|n| delimited_field(n, neutralize))
-                    .collect();
-                let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
-                write_delimited_row(out, &names, delim, opts.quote_all, nl).map_err(io)?;
+/// Where the direct export of a query writes (§5).
+#[derive(Debug, Clone)]
+pub enum ExportTarget {
+    /// One statement, this file.
+    File(PathBuf),
+    /// A script: one file per statement that returns rows, inside this
+    /// (existing) folder, named like the script export (`script_file_name`).
+    Dir(PathBuf),
+}
+
+/// A direct export: the statements run and their rows go to disk as they
+/// arrive, never through the registry (§5).
+#[derive(Debug, Clone)]
+pub struct ExportJob {
+    pub opts: ExportOptions,
+    pub target: ExportTarget,
+}
+
+impl ExportJob {
+    /// The file of statement `index` (from 0) out of `statements`.
+    pub(crate) fn path_for(&self, index: usize, statements: usize, sql: &str) -> PathBuf {
+        match &self.target {
+            ExportTarget::File(path) => path.clone(),
+            ExportTarget::Dir(dir) => {
+                let width = statements.to_string().len().max(2);
+                let ext = self.opts.format.extension();
+                dir.join(script_file_name(index + 1, width, sql, ext))
             }
-            let mut written = 0u64;
-            for_each_row(live, &rows, &cols, |cells| {
-                let fields: Vec<_> = cells
-                    .iter()
-                    .map(|c| delimited_field(c.as_deref().unwrap_or(""), neutralize))
-                    .collect();
-                let fields: Vec<&str> = fields.iter().map(AsRef::as_ref).collect();
-                write_delimited_row(out, &fields, delim, opts.quote_all, nl)?;
-                written += 1;
-                Ok(())
-            })
-            .map_err(io)?;
-            Ok(written)
         }
-        ExportFormat::Json => {
-            out.write_all(b"[").map_err(io)?;
-            let mut written = 0u64;
-            for_each_row(live, &rows, &cols, |cells| {
-                write!(out, "{}{nl}  {{", if written == 0 { "" } else { "," })?;
-                for (i, (name, v)) in col_names.iter().zip(cells).enumerate() {
-                    if i > 0 {
-                        out.write_all(b", ")?;
-                    }
-                    // serde_json escapes keys and values.
-                    let key = serde_json::to_string(name).expect("string");
-                    out.write_all(key.as_bytes())?;
-                    out.write_all(b": ")?;
-                    match v {
-                        Some(s) => {
-                            let val = serde_json::to_string(s.as_str()).expect("string");
-                            out.write_all(val.as_bytes())?;
-                        }
-                        None => out.write_all(b"null")?,
-                    }
-                }
-                out.write_all(b"}")?;
-                written += 1;
-                Ok(())
-            })
-            .map_err(io)?;
-            write!(out, "{}]{nl}", if written == 0 { "" } else { nl }).map_err(io)?;
-            Ok(written)
-        }
-        ExportFormat::Insert => {
-            let table = quote_table(dialect, &opts.table_name);
-            let cols_sql = col_names
-                .iter()
-                .map(|n| dialect.quote_identifier(n))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let batch = opts.insert_batch.max(1);
-            let mut written = 0u64;
-            let mut in_batch = 0usize;
-            for_each_row(live, &rows, &cols, |cells| {
-                if in_batch == 0 {
-                    write!(out, "INSERT INTO {table} ({cols_sql}) VALUES")?;
-                } else {
-                    out.write_all(b",")?;
-                }
-                write!(out, "{nl}  (")?;
-                for (i, v) in cells.iter().enumerate() {
-                    if i > 0 {
-                        out.write_all(b", ")?;
-                    }
-                    match v {
-                        Some(s) => out.write_all(dialect.quote_string_literal(s).as_bytes())?,
-                        None => out.write_all(b"NULL")?,
-                    }
-                }
-                out.write_all(b")")?;
-                written += 1;
-                in_batch += 1;
-                if in_batch == batch {
-                    write!(out, ";{nl}")?;
-                    in_batch = 0;
-                }
-                Ok(())
-            })
-            .map_err(io)?;
-            if in_batch > 0 {
-                write!(out, ";{nl}").map_err(io)?;
+    }
+
+    /// Checked before anything runs: a destination that cannot be written
+    /// must not cost the user a query. Leaves an empty `.part` behind for a
+    /// file target, which `discard_unused` removes if no rows come.
+    pub(crate) fn probe(&self) -> Result<(), Box<DbError>> {
+        let (what, res) = match &self.target {
+            ExportTarget::File(path) => {
+                let part = part_path(path);
+                let res = std::fs::File::create(&part).map(drop);
+                (part, res)
             }
-            Ok(written)
+            // A folder is writable if a file can be made in it.
+            ExportTarget::Dir(dir) => {
+                let probe = dir.join(".alamo-export");
+                let res = std::fs::File::create(&probe).and_then(|_| std::fs::remove_file(&probe));
+                (dir.clone(), res)
+            }
+        };
+        res.map_err(|e| {
+            Box::new(DbError::internal(format!(
+                "cannot write to {}: {e}",
+                what.display()
+            )))
+        })
+    }
+
+    /// What `probe` and an export without rows leave behind: the empty
+    /// `.part` of a file target, the folder if nothing was written in it.
+    pub(crate) fn discard_unused(&self, files_written: usize) {
+        if files_written > 0 {
+            return;
         }
+        match &self.target {
+            ExportTarget::File(path) => {
+                let _ = std::fs::remove_file(part_path(path));
+            }
+            // Fails on a folder that is not empty, which is what we want.
+            ExportTarget::Dir(dir) => {
+                let _ = std::fs::remove_dir(dir);
+            }
+        }
+    }
+}
+
+/// `name.csv` → `name.csv.part`: the name a file has until it is complete.
+fn part_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".part");
+    PathBuf::from(name)
+}
+
+/// INSERT target of a result when the caller names none: the table all its
+/// columns come from, or "result" (joins, computed columns, unknown source).
+/// The same rule the UI applies to loaded results (`singleSourceTable`).
+fn source_table(schema: &[ColumnMeta], dialect: &dyn Dialect) -> String {
+    let mut tables = schema
+        .iter()
+        .map(|m| ColumnOut::new(m, dialect.column_kind(&m.native_type)).source_table);
+    match tables.next().flatten() {
+        Some(first) if tables.all(|t| t.as_deref() == Some(first.as_str())) => first,
+        _ => "result".into(),
+    }
+}
+
+/// One result set going to disk while it arrives. It is written as
+/// `<name>.part` and takes its real name only when complete: a file with the
+/// final name is never half an export.
+pub(crate) struct ExportFile {
+    path: PathBuf,
+    part: PathBuf,
+    out: std::io::BufWriter<std::fs::File>,
+    renderer: RowRenderer,
+    schema: Arc<[ColumnMeta]>,
+}
+
+impl ExportFile {
+    /// Creates the `.part` and writes what comes before the rows.
+    pub(crate) fn create(
+        path: PathBuf,
+        schema: Arc<[ColumnMeta]>,
+        dialect: &dyn Dialect,
+        opts: &ExportOptions,
+    ) -> std::io::Result<ExportFile> {
+        let part = part_path(&path);
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+        out.write_all(opts.bom_bytes())?;
+        let named;
+        let opts = if opts.table_name.trim().is_empty() {
+            named = ExportOptions {
+                table_name: source_table(&schema, dialect),
+                ..opts.clone()
+            };
+            &named
+        } else {
+            opts
+        };
+        let names: Vec<&str> = schema.iter().map(|m| m.name.as_str()).collect();
+        let renderer = RowRenderer::begin(dialect, opts, &names, &mut out)?;
+        Ok(ExportFile {
+            path,
+            part,
+            out,
+            renderer,
+            schema,
+        })
+    }
+
+    /// Writes the rows of one chunk, which is dropped with the call: the
+    /// values go through the same window and full-cell reading as a loaded
+    /// result set, so both exports format alike.
+    pub(crate) fn write_chunk(
+        &mut self,
+        dialect: &dyn Dialect,
+        chunk: Chunk,
+        stats: Vec<StatsAccumulator>,
+    ) -> std::io::Result<()> {
+        let live = LiveResult::new(Arc::clone(&self.schema));
+        live.push_chunk(chunk, stats, 0);
+        let (renderer, out) = (&mut self.renderer, &mut self.out);
+        for_each_row(&live, &(0..live.rows()), &(0..self.schema.len()), |cells| {
+            renderer.row(dialect, cells, out)
+        })
+    }
+
+    /// Closes the result set and gives the file its name. On failure the
+    /// `.part` stays: everything written is in it.
+    pub(crate) fn complete(mut self) -> Result<(PathBuf, u64), (PathBuf, std::io::Error)> {
+        let rows = match self
+            .renderer
+            .end(&mut self.out)
+            .and_then(|rows| self.out.flush().map(|()| rows))
+        {
+            Ok(rows) => rows,
+            Err(e) => return Err((self.part, e)),
+        };
+        drop(self.out);
+        match std::fs::rename(&self.part, &self.path) {
+            Ok(()) => Ok((self.path, rows)),
+            Err(e) => Err((self.part, e)),
+        }
+    }
+
+    /// The statement stopped before its end: what arrived is flushed and
+    /// stays in the `.part`. Returns its path and the rows in it.
+    pub(crate) fn abandon(mut self) -> (PathBuf, u64) {
+        let _ = self.out.flush();
+        (self.part, self.renderer.written())
     }
 }
 
@@ -569,6 +841,46 @@ mod tests {
         let n = render(&live, &dialect, opts, 0..live.rows(), 0..2, &mut out).unwrap();
         assert_eq!(n, 3);
         String::from_utf8(out).unwrap()
+    }
+
+    /// The direct export of a query hands the renderer one chunk at a time:
+    /// wherever the rows are cut, the bytes are the ones of a single pass
+    /// (one header, one pair of JSON brackets, INSERT batches across the cut).
+    #[test]
+    fn rows_fed_in_pieces_render_like_one_pass() {
+        let live = fixture();
+        let dialect = alamo_driver_postgres::PgDialect::default();
+        for format in [
+            ExportFormat::Csv,
+            ExportFormat::Tsv,
+            ExportFormat::Json,
+            ExportFormat::Insert,
+        ] {
+            let opts = ExportOptions {
+                format,
+                headers: true,
+                insert_batch: 2,
+                table_name: "t".into(),
+                ..ExportOptions::default()
+            };
+            let whole = render_str(&opts);
+            for cut in 0..=3 {
+                let mut out = Vec::new();
+                let mut r = RowRenderer::begin(&dialect, &opts, &["id", "note"], &mut out).unwrap();
+                for piece in [0..cut, cut..3] {
+                    for_each_row(&live, &piece, &(0..2), |cells| {
+                        r.row(&dialect, cells, &mut out)
+                    })
+                    .unwrap();
+                }
+                assert_eq!(r.end(&mut out).unwrap(), 3);
+                assert_eq!(
+                    String::from_utf8(out).unwrap(),
+                    whole,
+                    "{format:?} cut at {cut}"
+                );
+            }
+        }
     }
 
     #[test]

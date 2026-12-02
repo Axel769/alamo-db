@@ -16,6 +16,8 @@ path = "src/main.rs"
 alamo-core.workspace = true
 alamo-driver-postgres.workspace = true
 alamo-session.workspace = true
+# `forward`: the tunnel the app uses, to measure what crosses it.
+alamo-tunnel = { version = "0.0.0", path = "../alamo-tunnel" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
 clap.workspace = true
 

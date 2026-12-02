@@ -91,8 +91,6 @@ pub struct ErrorPosition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct StatementOrigin {
-    /// Start of the statement in the full buffer, in bytes.
-    pub byte_offset: u32,
     /// Start of the statement in the full buffer, in characters.
     pub char_offset: u32,
     /// Index of the statement in the multi-statement batch (§6.4).

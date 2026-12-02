@@ -166,6 +166,12 @@ pub enum OutcomeOut {
         result_id: Option<u64>,
         rows: u64,
     },
+    /// Direct export (§5): the rows went to this file, complete, and never
+    /// through the registry — there is no result set to show.
+    Exported {
+        rows: u64,
+        path: String,
+    },
     /// Statement never executed: a previous one failed or was cancelled
     /// (§6.4, default stop-at-first-error).
     Skipped,
@@ -174,15 +180,16 @@ pub enum OutcomeOut {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ExecEvent {
+    /// One offset (in code points) per statement, in script order: the UI
+    /// shows the text of every statement from the start, not only of the
+    /// ones already reached.
     Started {
         exec_id: u64,
-        statement_count: u32,
+        char_offsets: Vec<u32>,
     },
     StatementStarted {
         exec_id: u64,
         index: u32,
-        char_offset: u32,
-        byte_offset: u32,
     },
     Schema {
         exec_id: u64,
@@ -206,6 +213,12 @@ pub enum ExecEvent {
         layout_bytes: u64,
         /// Precautionary pause at N rows, not the memory budget.
         by_rows: bool,
+    },
+    /// Progress of a direct export (§5), per chunk written to the file.
+    Exported {
+        exec_id: u64,
+        index: u32,
+        rows: u64,
     },
     Notice {
         exec_id: u64,

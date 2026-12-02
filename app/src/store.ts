@@ -16,8 +16,8 @@ import { dropEffective, executionFor } from "./settings";
 
 export type StatementUi = {
   index: number;
-  /// Offset (code point) in the executed SQL; null until the statement has
-  /// started (Skipped ones never start).
+  /// Offset (code point) in the executed SQL, known for every statement as
+  /// soon as the execution starts; null only before that.
   charOffset: number | null;
   running: boolean;
   outcome: OutcomeOut | null;
@@ -32,6 +32,9 @@ export type StatementUi = {
   budgetByRows: boolean;
   /// State of the result set while it arrives (§5.2: unknown total → "N+").
   streaming: boolean;
+  /// Direct export (§5): the rows are going to a file, `rows` counts the
+  /// ones written.
+  exporting: boolean;
   /// §9.5.1: the table the result can be written to, or why it cannot.
   /// `undefined` = not asked yet, `null` = the question failed.
   source?: ResultSourceOut | null;
@@ -52,6 +55,7 @@ function emptyStatement(index: number): StatementUi {
     budgetPaused: false,
     budgetByRows: false,
     streaming: false,
+    exporting: false,
   };
 }
 
@@ -984,13 +988,14 @@ export const useStore = create<Store>((set, get) => ({
       const patch: Partial<Store> = {};
       switch (ev.type) {
         case "started": {
-          for (let i = 0; i < ev.statement_count; i++) at(i);
+          ev.char_offsets.forEach((offset, i) => {
+            at(i).charOffset = offset;
+          });
           break;
         }
         case "statement_started": {
           const st = at(ev.index);
           st.running = true;
-          st.charOffset = ev.char_offset;
           t.selected = ev.index;
           break;
         }
@@ -1023,6 +1028,12 @@ export const useStore = create<Store>((set, get) => ({
           }
           break;
         }
+        case "exported": {
+          const st = at(ev.index);
+          st.exporting = true;
+          st.rows = ev.rows;
+          break;
+        }
         case "notice": {
           at(ev.index).notices.push(ev.notice);
           break;
@@ -1031,11 +1042,13 @@ export const useStore = create<Store>((set, get) => ({
           const st = at(ev.index);
           st.running = false;
           st.streaming = false;
+          st.exporting = false;
           st.budgetPaused = false;
           st.outcome = ev.outcome;
           st.elapsedMs = ev.elapsed_ms;
           if (ev.outcome.kind === "row_set") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "cancelled") st.rows = ev.outcome.rows;
+          if (ev.outcome.kind === "exported") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "failed") t.selected = ev.index;
           break;
         }
@@ -1050,6 +1063,7 @@ export const useStore = create<Store>((set, get) => ({
             const open = at(i);
             open.running = false;
             open.streaming = false;
+            open.exporting = false;
             open.budgetPaused = false;
             open.outcome ??= { kind: "cancelled", result_id: open.resultId, rows: open.rows };
           });

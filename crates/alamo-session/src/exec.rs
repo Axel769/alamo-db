@@ -11,6 +11,7 @@ use tokio::sync::mpsc;
 
 use crate::driver::DbConn;
 use crate::events::{state_str, ColumnOut, ErrorOut, ExecEvent, OutcomeOut};
+use crate::export::{ExportFile, ExportJob, ExportTarget};
 use crate::registry::{ExecState, LiveResult, Registry};
 use crate::txn::TxnTracker;
 
@@ -40,6 +41,9 @@ pub struct ExecConfig {
     /// switched off by any `set_config` inside a SELECT; the READ ONLY of an
     /// already started transaction cannot.
     pub read_only_txn: bool,
+    /// Direct export (§5): the rows of every statement go to disk as they
+    /// arrive instead of into the registry.
+    pub export: Option<ExportJob>,
 }
 
 /// RAII guard on the state machine of §7.2: if the `run_execution` task dies
@@ -145,13 +149,28 @@ async fn run_execution(
         pause_timeout,
         txn,
         read_only_txn,
+        export,
     } = cfg;
     let statements = split_statements(&sql, conn.dialect().capabilities().backslash_escapes);
     emit(ExecEvent::Started {
         exec_id,
-        statement_count: statements.len() as u32,
+        char_offsets: statements.iter().map(|s| s.origin.char_offset).collect(),
     });
     registry.set_exec_state(exec_id, ExecState::Running);
+
+    // §5.1: the row pause belongs to the last statement only. A paused
+    // result set keeps the connection, so a pause in the middle of a script
+    // would hold every statement after it until someone scrolls a grid.
+    let unpaged = FetchOptions {
+        pause_after_rows: None,
+        ..opts.clone()
+    };
+    // §5: a direct export keeps nothing, so nothing pauses it, rows or bytes.
+    let unbounded = FetchOptions {
+        soft_budget_bytes: None,
+        ..unpaged.clone()
+    };
+    let mut files_written = 0usize;
 
     let mut batch_failed = false;
     // Cancellation also observed locally: the registry may prune the
@@ -204,12 +223,7 @@ async fn run_execution(
             }
         }
 
-        emit(ExecEvent::StatementStarted {
-            exec_id,
-            index,
-            char_offset: stmt.origin.char_offset,
-            byte_offset: stmt.origin.byte_offset,
-        });
+        emit(ExecEvent::StatementStarted { exec_id, index });
         let started = Instant::now();
 
         let (control_tx, mut control_rx) = mpsc::channel(4);
@@ -224,11 +238,37 @@ async fn run_execution(
         let emit_cb = Arc::clone(&emit);
         let conn_cb = conn.clone();
 
+        // Direct export: the file of this statement, opened when its
+        // columns arrive, and the error that stopped the writing, if any.
+        let mut file: Option<ExportFile> = None;
+        let mut write_error: Option<std::io::Error> = None;
+        let file_path = export
+            .as_ref()
+            .map(|job| job.path_for(i, statements.len(), &stmt.sql));
+
         let dialect = conn.dialect();
+        let stmt_opts = if export.is_some() {
+            &unbounded
+        } else if i + 1 < statements.len() {
+            &unpaged
+        } else {
+            &opts
+        };
         let outcome = conn
-            .execute_streaming(&stmt.sql, &opts, &mut control_rx, &mut |ev| match ev {
+            .execute_streaming(&stmt.sql, stmt_opts, &mut control_rx, &mut |ev| match ev {
                 StreamEvent::Schema { schema, .. } => {
-                    if !schema.is_empty() {
+                    if schema.is_empty() {
+                    } else if let (Some(job), Some(path)) = (&export, &file_path) {
+                        match ExportFile::create(path.clone(), schema, dialect.as_ref(), &job.opts)
+                        {
+                            Ok(f) => file = Some(f),
+                            // The disk says no: the statement stops here.
+                            Err(e) => {
+                                write_error = Some(e);
+                                registry_cb.budget_stop(exec_id);
+                            }
+                        }
+                    } else {
                         let l = LiveResult::new(Arc::clone(&schema));
                         let result_id = registry_cb.new_result(l.clone());
                         registry_cb.set_live(exec_id, l.clone());
@@ -251,7 +291,19 @@ async fn run_execution(
                     layout_bytes_total,
                     wire_bytes_total,
                 } => {
-                    if let Some((result_id, l)) = &live {
+                    if let Some(f) = file.as_mut().filter(|_| write_error.is_none()) {
+                        match f.write_chunk(dialect.as_ref(), chunk, stats) {
+                            Ok(()) => emit_cb(ExecEvent::Exported {
+                                exec_id,
+                                index,
+                                rows: rows_total,
+                            }),
+                            Err(e) => {
+                                write_error = Some(e);
+                                registry_cb.budget_stop(exec_id);
+                            }
+                        }
+                    } else if let Some((result_id, l)) = &live {
                         // Saturating: robust to a total restarting from
                         // zero, never an inflated delta.
                         let delta = wire_bytes_total.saturating_sub(wire_seen);
@@ -305,6 +357,59 @@ async fn run_execution(
             .await
             .map_err(|e| *e);
 
+        // Direct export: the file closes according to how the statement
+        // ended. Complete, it takes its name; otherwise the `.part` stays and
+        // the user is told where the rows written so far are.
+        let mut exported: Option<(std::path::PathBuf, u64)> = None;
+        // Rows in the `.part` of an export that stopped before its end.
+        let mut partial: Option<u64> = None;
+        let outcome = match (write_error, file) {
+            (Some(e), partial) => {
+                let written = partial.map(|f| {
+                    files_written += 1;
+                    f.abandon()
+                });
+                Err(match written {
+                    Some((part, rows)) => DbError::internal(format!(
+                        "writing the export failed after {rows} rows: {e}. \
+                         The rows written are in {}",
+                        part.display()
+                    )),
+                    None => DbError::internal(format!("cannot write the export: {e}")),
+                })
+            }
+            (None, Some(f)) => {
+                files_written += 1;
+                let whole = matches!(
+                    &outcome,
+                    Ok(o) if o.error.is_none() && o.state == ResultSetState::Complete
+                );
+                if whole {
+                    match f.complete() {
+                        Ok(done) => {
+                            exported = Some(done);
+                            outcome
+                        }
+                        Err((part, e)) => Err(DbError::internal(format!(
+                            "the export is complete, but its file could not take its name \
+                             (open in another program?): {e}. It is in {}",
+                            part.display()
+                        ))),
+                    }
+                } else {
+                    let (part, rows) = f.abandon();
+                    partial = Some(rows);
+                    emit(ExecEvent::Notice {
+                        exec_id,
+                        index,
+                        notice: ErrorOut::from(&incomplete_export_notice(rows, &part)),
+                    });
+                    outcome
+                }
+            }
+            (None, None) => outcome,
+        };
+
         drain_notices(&conn, &emit, exec_id, index);
         // §11: in MySQL warnings are requested with SHOW WARNINGS, after a
         // successful statement (after an error the queue holds the error
@@ -348,7 +453,7 @@ async fn run_execution(
                             l.finish(ResultSetState::PartialCancelled, Some(db));
                             (Some(*id), registry.result(*id).map_or(0, |r| r.rows()))
                         }
-                        None => (None, 0),
+                        None => (None, partial.unwrap_or(0)),
                     };
                     registry.set_exec_state(exec_id, ExecState::Cancelled);
                     batch_cancelled = true;
@@ -382,7 +487,7 @@ async fn run_execution(
                                     l.finish(ResultSetState::PartialCancelled, Some(db));
                                     (Some(*id), registry.result(*id).map_or(0, |r| r.rows()))
                                 }
-                                None => (None, 0),
+                                None => (None, partial.unwrap_or(0)),
                             };
                             registry.set_exec_state(exec_id, ExecState::Cancelled);
                             batch_cancelled = true;
@@ -416,9 +521,40 @@ async fn run_execution(
                             }
                         }
                     }
-                    (None, None) => match out.rows_affected {
-                        Some(n) => OutcomeOut::Affected { rows: n },
-                        None => OutcomeOut::Void,
+                    (None, None) => match (exported, partial, out.rows_affected) {
+                        (Some((path, rows)), _, _) => OutcomeOut::Exported {
+                            rows,
+                            path: path.display().to_string(),
+                        },
+                        // Stopped by the user while the rows were going to
+                        // the file: the drivers report it as a state, not
+                        // as an error.
+                        (None, Some(rows), _) => {
+                            registry.set_exec_state(exec_id, ExecState::Cancelled);
+                            batch_cancelled = true;
+                            OutcomeOut::Cancelled {
+                                result_id: None,
+                                rows,
+                            }
+                        }
+                        (None, None, affected) => {
+                            // One statement, one file, and no rows came: say
+                            // so, or the missing file looks like a failure.
+                            if matches!(
+                                export.as_ref().map(|job| &job.target),
+                                Some(ExportTarget::File(_))
+                            ) {
+                                emit(ExecEvent::Notice {
+                                    exec_id,
+                                    index,
+                                    notice: ErrorOut::from(&nothing_to_export_notice()),
+                                });
+                            }
+                            match affected {
+                                Some(n) => OutcomeOut::Affected { rows: n },
+                                None => OutcomeOut::Void,
+                            }
+                        }
                     },
                 };
                 emit(ExecEvent::StatementFinished {
@@ -458,6 +594,10 @@ async fn run_execution(
         }
     }
 
+    if let Some(job) = &export {
+        job.discard_unused(files_written);
+    }
+
     // `batch_cancelled` also covers the entry already pruned by the registry:
     // the outcome towards the UI stays "cancelled" even if `exec_state` is `None`.
     let final_state = if batch_cancelled
@@ -495,6 +635,26 @@ fn pause_timeout_notice(timeout: Duration) -> DbError {
          The rows already loaded stay readable.",
         timeout.as_secs()
     ));
+    db.severity = Severity::Warning;
+    db
+}
+
+/// A direct export stopped before its end (cancel, error of the server):
+/// what arrived is on disk, under a name that says it is not complete.
+fn incomplete_export_notice(rows: u64, part: &std::path::Path) -> DbError {
+    let mut db = DbError::internal(format!(
+        "The export is incomplete: the {rows} rows received are in {}",
+        part.display()
+    ));
+    db.severity = Severity::Warning;
+    db
+}
+
+/// The statement of a single-file export returned no result set.
+fn nothing_to_export_notice() -> DbError {
+    let mut db = DbError::internal(
+        "Nothing to export: the statement ran but returned no result set. No file was written.",
+    );
     db.severity = Severity::Warning;
     db
 }

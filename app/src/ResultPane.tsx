@@ -157,7 +157,9 @@ export function StatementPane({
       {st.outcome?.kind === "cancelled" && (
         <div className="banner neutral">
           {t("Cancelled by the user.")}{" "}
-          {st.rows > 0 && (
+          {/* A cancelled export has no result set: its rows are in the
+              .part file the notice below names, not in a grid. */}
+          {st.rows > 0 && st.outcome.result_id !== null && (
             <>
               {t("The {n} rows already received remain readable (partial).", {
                 n: st.rows.toLocaleString(locale()),
@@ -172,6 +174,12 @@ export function StatementPane({
         </div>
       )}
       {st.outcome?.kind === "void" && <div className="banner ok">{t("Done.")}</div>}
+      {st.outcome?.kind === "exported" && (
+        <div className="banner ok">
+          {t("{n} rows written to", { n: st.outcome.rows.toLocaleString(locale()) })}{" "}
+          <span className="mono">{st.outcome.path}</span>
+        </div>
+      )}
       {st.outcome?.kind === "skipped" && (
         <div className="banner neutral">
           {t("Not executed: a previous statement failed or was cancelled.")}

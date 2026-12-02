@@ -90,7 +90,6 @@ fn push_statement(
     out.push(SplitStatement {
         sql: trimmed[trimmed_start..].to_string(),
         origin: StatementOrigin {
-            byte_offset: (start_byte + trimmed_start) as u32,
             char_offset: start_char + lead_chars,
             index: out.len() as u32,
         },
@@ -185,15 +184,11 @@ mod tests {
         let input = "SELECT 'perché'; SELECT 2";
         let stmts = split_statements(input, false);
         assert_eq!(stmts.len(), 2);
-        assert_eq!(stmts[0].origin.byte_offset, 0);
         assert_eq!(stmts[0].origin.char_offset, 0);
         // First statement: 16 characters, 17 bytes ("é" is two) + "; " → the
         // second one starts at byte 18, character 17.
         assert_eq!(stmts[1].sql, "SELECT 2");
-        assert_eq!(
-            stmts[1].origin.byte_offset as usize,
-            input.find("SELECT 2").unwrap()
-        );
+        assert_eq!(input.find("SELECT 2"), Some(18));
         assert_eq!(stmts[1].origin.char_offset, 17);
         assert_eq!(stmts[1].origin.index, 1);
     }
@@ -283,6 +278,6 @@ mod tests {
     fn trailing_statement_without_semicolon() {
         let stmts = split_statements("SELECT 1;\n  SELECT 2", false);
         assert_eq!(stmts[1].sql, "SELECT 2");
-        assert_eq!(stmts[1].origin.byte_offset, 12);
+        assert_eq!(stmts[1].origin.char_offset, 12);
     }
 }

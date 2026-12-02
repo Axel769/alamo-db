@@ -554,6 +554,17 @@ forgotten in a tab for 20 minutes on a production DB is a behaviour a
 DBA forgives only once.
 → **Inactivity timeout on paused fetches.**
 
+**Scripts** (decided 2026-12-01) — the SQL tab pauses a result set after
+`sql_pause_rows` rows and waits for a scroll. A paused result set keeps the
+connection on both engines, so inside a script that pause held every statement
+after it: the script looked stuck at the first large SELECT, while the banner
+that restarts it sat in another sub-tab.
+→ **Only the last statement of a script pages by rows; the ones before it load
+in full.** The byte budget still applies to all of them. Rejected: stopping
+each statement at the first page (a `KILL QUERY` per statement, and the full
+result needs a second run); keeping the pause and asking for a click per
+SELECT.
+
 ### 5.2 Two prohibitions
 
 - **No automatic `SELECT COUNT(*)`** (full scan). The grid must live with an unknown
@@ -563,6 +574,32 @@ DBA forgives only once.
   and — above all — **shifts error positions** (§6). Use protocol-level limits
   (the portal's `max_rows` in PG, stopping the stream in MySQL). If an
   auto-LIMIT is offered, it must be an explicit, visible option.
+
+### 5.3 Direct export (decided 2026-12-02)
+
+"Run and export to file" is the operation on the full set of the premise:
+the statements run like any other execution (same connection, transaction
+regime, read-only check, confirmations, cancel — `Session::export_query`
+shares `execute`'s path) and the rows of each one are written to disk
+chunk by chunk as they arrive, never registered. Memory is one chunk, so
+nothing pauses, by rows or by bytes, and there is no result set to show:
+the statement's outcome is `Exported { rows, path }`.
+
+- **One statement goes to a file, a script to a folder** with one file per
+  statement that returns rows (the names of the script export); the others
+  simply run. One file with a section per statement stays an option of the
+  export of loaded results only.
+- **A file has its name only when complete.** It is written as
+  `<name>.part` and renamed at the end: a cancel, a server error or a full
+  disk leave the `.part` and a message saying where the rows received are.
+  A file with the final name that is half an export would be false data
+  with the face of real one (§7.3), and a broken JSON.
+- **A destination that cannot be written is refused before anything runs**:
+  the check must not cost a query, or its writes.
+- The rows are written from the execution's task, between one read of the
+  socket and the next. Formatting goes through the same window and
+  full-cell reading as the export of a loaded result (one temporary result
+  per chunk), so the two exports cannot format differently.
 
 ---
 
@@ -594,7 +631,8 @@ little now and a great deal later.
 PG gives the position **in characters, 1-based, relative to the statement it received**.
 The editor buffer is split into statements, so what is needed is:
 
-1. statement start offset — **the splitter must return it both in bytes and in characters**
+1. statement start offset — **the splitter returns it in characters**, the unit of PG's
+   position and of the editor (a byte offset had no reader and was removed, 2026-12-02)
 2. conversion from characters to a position in the full buffer
 3. handing it to CodeMirror
 
@@ -736,7 +774,7 @@ asks only for the visible window.**
 | Execution | `execute` → immediately returns `exec_id`; streaming events on a channel (progress, first rows ready, server notices/warnings, done, error) |
 | Results | `fetch_window(result_id, row_range, col_range)`, `get_cell_full`, `result_source` (§4.3.1), `result_patch_cells` (§9.5.1) |
 | Lifecycle | `release_result`, `cancel(exec_id)` |
-| Export | executed **entirely in Rust to file**, without going through the UI |
+| Export | executed **entirely in Rust to file**, without going through the UI: `export_result`/`export_script` for loaded results, `export_query` for a query straight to disk (§5.3; returns an `exec_id`, events as `execute`) |
 
 ### 8.1 Two details discovered late
 
@@ -1541,6 +1579,7 @@ dialect's rules both would look like reads.
 | Warnings | asynchronous `NOTICE`/`WARNING` | explicit `SHOW WARNINGS` |
 | Error code | SQLSTATE | errno **+** SQLSTATE |
 | Half-consumed stream | portal, blocks vacuum | **occupies the connection** |
+| Several result sets from one statement | no | `CALL`: one per SELECT of the procedure, then an OK or the error that stopped it. Only the first is shown; the driver reads the rest before the statement ends, so a late error is the CALL's and the warning count is the last one (the next command would read them otherwise) |
 | Database change within session | **impossible** (needs a new connection) | `USE db` |
 | Binary format | per single column (Bind) | only with prepared statements |
 | Column source metadata | `table_oid` + `attnum` | `db` + `org_table` + `org_name` |
@@ -1565,6 +1604,26 @@ and the UI must warn, not silently make an open transaction disappear.
   whole tunnel, the `KILL QUERY` that would stop it included. Cost: one
   bastion login per database connection, paid once per lane. Key file,
   known_hosts and saved fingerprint are read once when the tunnel opens.
+  **The channel window is 8 MiB** (decided 2026-12-01), not russh's 2 MiB:
+  russh reopens the window only below half, so one to two MiB crossed per
+  round trip and a large result on an 80 ms link ran at 12 MiB/s, half of
+  the system `ssh -L`. Of the sizes measured there (4, 8, 16, 32 MiB),
+  8 MiB is the smallest at which the window is no longer the limit
+  (31 MiB/s, direct 41); a longer round trip would bring the limit back
+  to the window. It costs no memory: what is buffered is bounded by
+  russh's message queue, not by the window.
+  Packet size, `TCP_NODELAY` and the copy buffer were measured and left
+  alone (docs/benchmarks.md).
+- **MySQL/MariaDB connections are TCP only** (decided 2026-12-01). By
+  default on macOS and Linux `mysql_async` asks the server for `@@socket`
+  and reconnects to that path on the local machine: no check that the
+  server is local, no error if it fails. With a server that reports a path
+  existing here (behind an SSH tunnel or not), a local server accepting the
+  same credentials answered in place of the remote one, and whoever
+  listened on that path was sent the password in clear. `tcp_opts`
+  (`alamo-driver-mysql`) turns it off for the session and for the
+  connection that fires `KILL`, whatever the URL says. Cost: a server on
+  this machine is reached over loopback TCP, as it always was on Windows.
 - **SSH profiles are a shared entity** (`ssh_profiles`, referenced by
   `profiles.ssh_profile_id`): a bastion is saved once and used by several
   connections, and so is its credential in the keychain. They are created,

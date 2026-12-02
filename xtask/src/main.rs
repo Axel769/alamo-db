@@ -425,6 +425,23 @@ fn start(
     if target.tls {
         let lab = lab.ok_or("TLS target without the lab files")?;
         request = with_lab_certificate(request, target.engine, lab);
+    } else if let Some(server) = match target.engine {
+        Engine::Postgres => None,
+        Engine::MySql => Some("mysqld"),
+        Engine::MariaDb => Some("mariadbd"),
+    } {
+        // A `@@socket` this machine can create: the driver suite listens
+        // there to prove that nothing of ours connects to it (§12). One per
+        // run, so a file left by a killed run is never in the way.
+        request = request.with_cmd([
+            server.to_owned(),
+            format!(
+                "--socket=/tmp/alamo-matrix-{}-{}-{}.sock",
+                std::process::id(),
+                target.image,
+                target.tag
+            ),
+        ]);
     }
     let container = request
         .start()
