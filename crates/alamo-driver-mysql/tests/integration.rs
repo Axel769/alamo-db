@@ -956,3 +956,65 @@ async fn call_answer_ends_with_the_call_mariadb() {
     let url = require_url!(mariadb_url(), MARIADB_VAR);
     call_answer_ends_with_the_call(&url).await;
 }
+
+/// `SHOW WARNINGS` is asked only when the statement's last packet counts
+/// some (§6): the count comes with the OK of a DML or DDL as it does with a
+/// result set, and a statement without warnings costs no second trip.
+async fn warnings_follow_the_packet_count(url: &str) {
+    use alamo_core::error::Severity;
+    use mysql_async::prelude::Queryable;
+    let mut s = MySession::connect_plain(url).await.expect("connection");
+    /// `SHOW WARNINGS` commands this session has sent so far.
+    async fn asked(s: &mut MySession) -> u64 {
+        let (_, n): (String, String) = s
+            .conn
+            .query_first("SHOW SESSION STATUS LIKE 'Com_show_warnings'")
+            .await
+            .expect("session status")
+            .expect("Com_show_warnings");
+        n.parse().expect("a counter")
+    }
+    async fn warnings(s: &mut MySession, sql: &str) -> Vec<alamo_core::error::DbError> {
+        let (_, out) = collect(s, sql, FetchOptions::default()).await;
+        assert!(out.error.is_none(), "{sql}: {:?}", out.error);
+        alamo_driver_mysql::fetch_warnings(&mut s.conn)
+            .await
+            .expect("show warnings")
+    }
+    // Not strict: an out-of-range value is stored cut, with a warning.
+    s.conn
+        .query_drop("SET SESSION sql_mode = ''")
+        .await
+        .expect("sql_mode");
+    s.conn
+        .query_drop("CREATE TEMPORARY TABLE alamo_warn (n TINYINT)")
+        .await
+        .expect("temporary table");
+
+    let before = asked(&mut s).await;
+    assert!(warnings(&mut s, "SELECT 1").await.is_empty());
+    assert!(warnings(&mut s, "INSERT INTO alamo_warn VALUES (1)")
+        .await
+        .is_empty());
+    assert_eq!(asked(&mut s).await, before, "asked without warnings");
+
+    let cut = warnings(&mut s, "INSERT INTO alamo_warn VALUES (300)").await;
+    assert_eq!(cut.len(), 1, "{cut:?}");
+    assert_eq!(cut[0].severity, Severity::Warning);
+    let note = warnings(&mut s, "DROP TABLE IF EXISTS alamo_no_such_table").await;
+    assert_eq!(note.len(), 1, "{note:?}");
+    assert_eq!(note[0].severity, Severity::Notice);
+    assert_eq!(asked(&mut s).await, before + 2);
+}
+
+#[tokio::test]
+async fn warnings_follow_the_packet_count_mysql() {
+    let url = require_url!(mysql_url(), MYSQL_VAR);
+    warnings_follow_the_packet_count(&url).await;
+}
+
+#[tokio::test]
+async fn warnings_follow_the_packet_count_mariadb() {
+    let url = require_url!(mariadb_url(), MARIADB_VAR);
+    warnings_follow_the_packet_count(&url).await;
+}
