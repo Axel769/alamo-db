@@ -11,7 +11,7 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
-## Unreleased
+## [0.1.0-alpha.21] - 2026-12-02
 
 - SQL tab: "Run and export to file…" in the menu next to Run sends the result straight to a file (CSV, TSV, JSON, INSERT) without loading it in the grid, so a very large table no longer stops at the memory limit. The status bar counts the rows written and Cancel stops it. With several statements, "Run all and export to file…" makes a new folder with one file per statement that returns rows. The file is written as name.part and takes its name only when complete: if the export is stopped or fails, the .part stays and a message says where it is.
 - SQL scripts: a SELECT with more than 200 rows in the middle of a script no longer holds the statements after it. Before, it paused at the first 200 rows and the rest stayed "pending" until its grid was scrolled; now only the last statement of a script loads in pages, the ones before it load all their rows. A very large one still stops at the memory limit per result (384 MB unless changed in the settings) and asks whether to go on.
