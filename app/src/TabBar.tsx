@@ -32,6 +32,7 @@ import {
   openDatabasePage,
   togglePin,
 } from "./tabs";
+import { revealFile, saveTabFile } from "./sqlFiles";
 import { IconChevronDown, IconDb, IconPin, IconPlus, IconSql, IconTable, IconX } from "./icons";
 import { connColor } from "./connColor";
 
@@ -420,6 +421,32 @@ export default function TabBar() {
           >
             {menuTab.pinned ? t("Unpin") : t("Pin")}
           </button>
+          {menuTab.kind === "sql" && (
+            <>
+              <div className="tab-menu-sep" />
+              <button
+                className="tab-menu-item"
+                onClick={() => {
+                  void saveTabFile(menuTab.id, true);
+                  setMenu(null);
+                }}
+              >
+                {t("Save as…")}
+                <span className="tab-menu-key">{keyHint("file.save_as")}</span>
+              </button>
+              {menuTab.file && (
+                <button
+                  className="tab-menu-item"
+                  onClick={() => {
+                    revealFile(menuTab.file!.path);
+                    setMenu(null);
+                  }}
+                >
+                  {t("Show in folder")}
+                </button>
+              )}
+            </>
+          )}
           <div className="tab-menu-sep" />
           <button
             className="tab-menu-item"
@@ -637,9 +664,8 @@ function Tab({
       title={
         tab.kind === "table" && tab.table
           ? `${tab.table.schema}.${tab.table.name}`
-          : context
-            ? `${tab.title} · ${context}`
-            : tab.title
+          : (tab.file ? tab.file.path + (tab.file.dirty ? ` · ${t("unsaved changes")}` : "") : tab.title) +
+            (context ? ` · ${context}` : "")
       }
     >
       <span className="tab-icon">{tab.kind === "table" ? <IconTable /> : <IconSql />}</span>
@@ -649,6 +675,11 @@ function Tab({
           <span>{tail}</span>
         </span>
       </span>
+      {tab.file?.dirty && (
+        <span className="file-dirty" aria-label={t("unsaved changes")}>
+          ●
+        </span>
+      )}
       {tab.running ? (
         <span className="tab-running" title={t("running")}>
           ●

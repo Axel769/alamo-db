@@ -5886,3 +5886,28 @@ button.profile-pill:hover {
     animation-name: overlay-in; /* only the fade, no movement */
   }
 }
+
+/* SQL file of the tab (§9.5.2): name, unsaved mark and the File menu. */
+.file-group {
+  position: relative;
+  margin-left: auto;
+}
+
+.file-group .run-menu {
+  left: auto;
+  right: 0;
+}
+
+.file-chip {
+  max-width: 260px;
+}
+
+.file-chip .file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-dirty {
+  color: var(--type-structured);
+}

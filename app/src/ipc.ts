@@ -510,6 +510,12 @@ export type ImportOutcome = {
 // M3.5 (DBeaver model): several connections open at once. Every command that
 // touches a session carries `connId`: exec_id and result_id are PER-session
 // counters, without the id the connections collide.
+/// A SQL file as a tab holds it (`sqlfile.rs`): "\n" endings, the
+/// encoding details kept for the save.
+export type SqlFileOut = { path: string; name: string; text: string; bom: boolean; crlf: boolean; mtime: number };
+/// `changed_on_disk`: another program changed the file, nothing written.
+export type SqlFileSaved = { kind: "written"; mtime: number } | { kind: "changed_on_disk" };
+
 export const ipc = {
   engines: () => invoke<EngineOut[]>("engines"),
   connect: (url: string | null) => invoke<number>("connect", { url }),
@@ -756,6 +762,14 @@ export const ipc = {
   /// Close confirmed by the "pending writes" dialog (§9.7.2): exits
   /// without going through the close gates again.
   appQuit: () => invoke<void>("app_quit"),
+  /// SQL files of the tabs (§9.5.2). Open and Save as go through the
+  /// native dialog: `null` = cancelled.
+  sqlFileOpen: () => invoke<SqlFileOut | null>("sql_file_open"),
+  sqlFileSave: (path: string, text: string, bom: boolean, crlf: boolean, expectedMtime: number | null) =>
+    invoke<SqlFileSaved>("sql_file_save", { path, text, bom, crlf, expectedMtime }),
+  sqlFileSaveAs: (suggestedName: string, text: string, bom: boolean, crlf: boolean) =>
+    invoke<{ path: string; name: string; mtime: number } | null>("sql_file_save_as", { suggestedName, text, bom, crlf }),
+  sqlFileReveal: (path: string) => invoke<void>("sql_file_reveal", { path }),
   /// Unsaved grid edits: they too stop the close.
   setUnsavedEdits: (on: boolean) => invoke<void>("set_unsaved_edits", { on }),
   /// Settings (§16): the file is Rust's; `issues` only on the first read.

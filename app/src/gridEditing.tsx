@@ -638,6 +638,9 @@ export function useGridEditing({
   // close it discarding the text.
   useAction("table.save", () => {
     if (!active) return false;
+    // SQL tab (§9.5.2): ⌘S is the grid's only with changes to save or the
+    // focus in the grid (a cell editor open too); otherwise it saves the file.
+    if (tab.kind === "sql" && nUnsaved === 0 && !document.activeElement?.closest("[data-grid], #portal")) return false;
     const nextTask = () => new Promise((r) => window.setTimeout(r, 0));
     void (async () => {
       await nextTask();

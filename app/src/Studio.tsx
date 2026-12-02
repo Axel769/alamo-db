@@ -31,6 +31,8 @@ import {
 } from "./store";
 import ConnectDialog from "./ConnectDialog";
 import ExplainEstimate from "./ExplainEstimate";
+import FileMenu from "./FileMenu";
+import { openSqlFile, saveActiveFile, saveTabFile, useFileNote } from "./sqlFiles";
 import SettingsDialog from "./SettingsDialog";
 import SshProfilesDialog, { SshPick } from "./SshProfilesDialog";
 import ConnectionsPanel from "./ConnectionsPanel";
@@ -961,6 +963,12 @@ function StudioInner() {
     void txnAction("rollback");
     return true;
   });
+  // SQL files (§9.5.2). Not while a dialog or the palette is open.
+  const fileKeysFree = () => !document.querySelector(".dialog-overlay, .cmdk-overlay");
+  useAction("file.open", () => fileKeysFree() && (void openSqlFile(), true));
+  useAction("file.save", () => fileKeysFree() && saveActiveFile());
+  useAction("file.save_as", () => fileKeysFree() && saveActiveFile(true));
+  const fileNote = useFileNote((s) => s.note);
 
   // macOS: the native menu has no Undo/Redo (the Cmd+Z fix for CodeMirror,
   // see main.rs) — but input/textarea fields relied on exactly that. Here
@@ -1358,6 +1366,32 @@ function StudioInner() {
         </div>
       )}
 
+      {fileNote && (
+        <div className="banner warn" role="alert">
+          <span>
+            {tMsg(fileNote.error.message)}
+            {fileNote.conflict !== undefined && (
+              <span className="banner-note">
+                {t("Overwrite replaces the other program's version with this tab's text; Save as keeps both.")}
+              </span>
+            )}
+          </span>
+          {fileNote.conflict !== undefined && (
+            <>
+              <button className="btn small danger" onClick={() => void saveTabFile(fileNote.conflict!, false, true)}>
+                {t("Overwrite")}
+              </button>
+              <button className="btn small" onClick={() => void saveTabFile(fileNote.conflict!, true)}>
+                {t("Save as…")}
+              </button>
+            </>
+          )}
+          <button className="btn small" onClick={() => useFileNote.setState({ note: null })}>
+            <IconX />
+          </button>
+        </div>
+      )}
+
       {execError && (
         <div className="banner warn">
           <span>
@@ -1629,6 +1663,7 @@ function StudioInner() {
             >
               <IconStop /> {t("Cancel")}
             </button>
+            <FileMenu tab={tab} />
           </div>
           {/* Thread running under the bars while the active tab works (query
               or table load): visible at a glance too. */}

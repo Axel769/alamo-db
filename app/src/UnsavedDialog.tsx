@@ -5,6 +5,7 @@ import { ErrorOut } from "./ipc";
 import { locale, t } from "./i18n";
 import { unsavedCount, useStore } from "./store";
 import { savePendingEdits, useUnsaved } from "./pending";
+import { saveTabFile } from "./sqlFiles";
 import { ErrorPanel } from "./ResultPane";
 import { IconX } from "./icons";
 
@@ -23,6 +24,8 @@ export default function UnsavedDialog() {
     useUnsaved.setState({ req: null });
     req.resolve(proceed);
   };
+  // An unsaved file in the request: the tab is closing (`req.files`).
+  const fileDirty = (id: string) => !!req?.files && !!tabs.find((x) => x.id === id)?.file?.dirty;
   const discard = () => {
     if (!req || saving) return;
     for (const id of req.tabIds) {
@@ -37,7 +40,14 @@ export default function UnsavedDialog() {
     setSaving(true);
     setError(null);
     for (const id of req.tabIds) {
-      const err = await savePendingEdits(id);
+      const grid = await savePendingEdits(id);
+      const file = !grid && fileDirty(id) ? await saveTabFile(id) : null;
+      // Save as closed without a name: the choice goes back to the user.
+      if (file === "cancelled") {
+        setSaving(false);
+        return;
+      }
+      const err = grid ?? file;
       if (err) {
         // Save failed: we stay here, the choice goes back to the user.
         setSaving(false);
@@ -70,7 +80,7 @@ export default function UnsavedDialog() {
   if (!req) return null;
   const rows = req.tabIds
     .map((id) => tabs.find((x) => x.id === id))
-    .filter((x): x is NonNullable<typeof x> => !!x && unsavedCount(x) > 0);
+    .filter((x): x is NonNullable<typeof x> => !!x && (unsavedCount(x) > 0 || fileDirty(x.id)));
   const total = rows.reduce((n, x) => n + unsavedCount(x), 0);
   return (
     <div className="dialog-overlay">
@@ -83,9 +93,11 @@ export default function UnsavedDialog() {
         </div>
         <div className="dialog-body">
           <div>
-            {total === 1
-              ? t("There is 1 unsaved change in:")
-              : t("There are {n} unsaved changes in:", { n: total.toLocaleString(locale()) })}
+            {total === 0
+              ? t("These files have unsaved changes:")
+              : total === 1
+                ? t("There is 1 unsaved change in:")
+                : t("There are {n} unsaved changes in:", { n: total.toLocaleString(locale()) })}
           </div>
           <ul className="quit-pending">
             {rows.map((x) => (
@@ -93,7 +105,8 @@ export default function UnsavedDialog() {
                 <span className="mono">
                   {x.edit ? `${x.edit.schema}.${x.edit.table}` + (x.kind === "sql" ? ` (${x.title})` : "") : x.title}
                 </span>
-                <span className="muted"> · {unsavedCount(x).toLocaleString(locale())}</span>
+                {unsavedCount(x) > 0 && <span className="muted"> · {unsavedCount(x).toLocaleString(locale())}</span>}
+                {fileDirty(x.id) && <span className="muted"> · {t("file not saved")}</span>}
               </li>
             ))}
           </ul>

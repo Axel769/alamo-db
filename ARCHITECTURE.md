@@ -941,6 +941,31 @@ works for a disconnected tab too (the writes are by key).
 - §5.2 untouched: the user's SQL is never rewritten; the app's SQL is only the UPDATE /
   DELETE by key, and re-running is the user's SELECT verbatim.
 
+#### 9.5.2 SQL files (2026-12-02)
+
+A SQL tab can be bound to a `.sql` file (`TabUi.file`: path, BOM, CRLF, the
+modification time last seen, unsaved mark). Reading and writing are Rust's
+(`sqlfile.rs`); the editor only ever holds "\n" text, and the save gives the file
+back its BOM and line endings.
+
+- **The autosave stays the source of the text** (§9.4): a file tab is a query tab whose
+  text also has a home on disk. Quitting asks nothing ("hot exit"): the tab comes back
+  with its path and its unsaved mark. Only closing the tab asks Save / Discard / Cancel,
+  through the same `guardUnsaved` question as the grid edits (with `files`), since that
+  is the one action that drops the text.
+- **A save never overwrites someone else's change unseen**: it sends the modification
+  time the tab last saw; if the file has another one, nothing is written and the banner
+  offers Overwrite or Save as.
+- Written in place, not through a temporary file and a rename: the file keeps its
+  permissions, owner and links; the text is safe in the autosave meanwhile.
+- UTF-8 only (with or without BOM); another encoding is refused with what to do. Up to
+  10 MB: past that the editor and the per-tab autosave slow down.
+- **⌘S** (the user's choice, 2026-12-02, like DBeaver): it saves the grid when the grid
+  has changes to save or the focus, otherwise the file; a tab without a file asks where
+  (Save as).
+- A file already open comes to the front instead of opening twice: two tabs saving the
+  same file would overwrite each other.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.

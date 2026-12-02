@@ -13,6 +13,7 @@ Before launching "Release (alpha)": bump `version` in
 
 ## Unreleased
 
+- SQL files: a query tab can be opened from a .sql file (⌘O, Ctrl+O on Windows and Linux) and saved back to it (⌘S) or to a new one (Save as…, ⇧⌘S). The File menu at the right of the query bar has them, with the file's name and a dot while there are unsaved changes; the dot shows on the tab too, and its tooltip gives the full path. ⌘S saves the grid when the grid has changes to save or the focus, otherwise the file; a tab without a file asks where to save it. The file keeps its line endings (CRLF or LF) and its BOM. If another program changed the file after it was opened here, nothing is overwritten: a message offers Overwrite or Save as. Closing a tab with an unsaved file asks Save / Discard / Cancel; quitting the app does not, because the tab comes back with its unsaved changes. Files must be UTF-8 and at most 10 MB; a file already open comes to its tab instead of opening twice.
 - Grid: clicking the sort arrows in a column header opens the column menu, like in DBeaver, instead of sorting at once; right click opens it too. Table tab: Sort ascending, Sort descending, Clear sort and Filter, always done by the server on the whole table (the "Sort only the fetched rows" items are gone). SQL tab: Sort ascending, Sort descending and Clear sort on the rows already fetched, as before.
 
 ## [0.1.0-alpha.21] - 2026-12-02

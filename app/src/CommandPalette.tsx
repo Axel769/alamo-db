@@ -12,7 +12,8 @@ import { keyHint } from "./keymap";
 import { ipc } from "./ipc";
 import { activeTab, profileConns, useStore } from "./store";
 import { activateTab, makePermanent, newSqlTab, openTablePreview } from "./tabs";
-import { IconDatabase, IconExport, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSettings, IconSql, IconTable } from "./icons";
+import { IconDatabase, IconExport, IconFolderOpen, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable } from "./icons";
+import { openSqlFile, saveActiveFile } from "./sqlFiles";
 import type { TransferKind } from "./ConnectionsTransfer";
 import { canSwitchDb } from "./engines";
 
@@ -158,6 +159,10 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
     ]);
     add(t("Actions"), [
       { key: t("New query"), item: { group: "", icon: <IconPlus />, title: t("New query"), sub: [conn?.profile.name, keyHint("tab.new_query")].filter(Boolean).join(" · "), run: act(() => newSqlTab()) } },
+      { key: t("Open SQL file…"), item: { group: "", icon: <IconFolderOpen />, title: t("Open SQL file…"), sub: keyHint("file.open"), run: act(() => void openSqlFile()) } },
+      ...(activeTab(store)?.kind === "sql"
+        ? [{ key: t("Save as…"), item: { group: "", icon: <IconSave />, title: t("Save as…"), sub: keyHint("file.save_as"), run: act(() => saveActiveFile(true)) } }]
+        : []),
       { key: t("Show schema"), item: { group: "", icon: <IconDatabase size={14} />, title: t("Show schema"), sub: keyHint("sidebar.toggle"), run: act(() => onPanel("schema")) } },
       { key: t("Query history"), item: { group: "", icon: <IconHistory size={14} />, title: t("Query history"), run: act(() => onPanel("history")) } },
       { key: t("New connection…"), item: { group: "", icon: <IconPlus />, title: t("New connection…"), run: act(() => onOpenDialog(null)) } },

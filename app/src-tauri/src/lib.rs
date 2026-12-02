@@ -17,6 +17,7 @@ mod dbfilter;
 mod e2e;
 mod secrets;
 mod settings;
+mod sqlfile;
 mod storage;
 mod transfer;
 
@@ -1515,6 +1516,75 @@ async fn pick_file_in(
         return Ok(None);
     };
     picked.into_path().map(Some).map_err(|e| e.to_string())
+}
+
+/// "Open SQL file…" (§9.5.2): native dialog, then the file as the tab holds
+/// it. `None` = cancelled.
+#[tauri::command]
+async fn sql_file_open(app: AppHandle) -> Result<Option<sqlfile::SqlFile>, String> {
+    let Some(path) = pick_file(&app, "SQL", &["sql", "ddl", "txt"]).await? else {
+        return Ok(None);
+    };
+    sqlfile::read(&path).map(Some)
+}
+
+/// Saves a tab's text into its file (§9.5.2). `expected_mtime` = the last
+/// modification the tab saw; `None` overwrites whatever is there.
+#[tauri::command]
+fn sql_file_save(
+    path: String,
+    text: String,
+    bom: bool,
+    crlf: bool,
+    expected_mtime: Option<i64>,
+) -> Result<sqlfile::Saved, String> {
+    sqlfile::save(
+        std::path::Path::new(&path),
+        &text,
+        bom,
+        crlf,
+        expected_mtime,
+    )
+}
+
+#[derive(Serialize)]
+struct SqlFileSavedAs {
+    path: String,
+    name: String,
+    mtime: i64,
+}
+
+/// "Save as…" (§9.5.2): native save dialog, the system asks before
+/// replacing a file. `None` = cancelled.
+#[tauri::command]
+async fn sql_file_save_as(
+    app: AppHandle,
+    suggested_name: String,
+    text: String,
+    bom: bool,
+    crlf: bool,
+) -> Result<Option<SqlFileSavedAs>, String> {
+    let Some(path) = pick_export_path(&app, Some(suggested_name))
+        .await
+        .map_err(|e| e.message)?
+    else {
+        return Ok(None);
+    };
+    let mtime = sqlfile::write(&path, &text, bom, crlf)?;
+    Ok(Some(SqlFileSavedAs {
+        name: sqlfile::file_name(&path),
+        path: path.display().to_string(),
+        mtime,
+    }))
+}
+
+/// "Show in folder" of a tab bound to a file.
+#[tauri::command]
+fn sql_file_reveal(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| e.to_string())
 }
 
 /// "Browse…" of the profile's TLS files: root CA (§12.2), client
@@ -3672,6 +3742,10 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             report_error,
             app_quit,
             set_unsaved_edits,
+            sql_file_open,
+            sql_file_save,
+            sql_file_save_as,
+            sql_file_reveal,
             window_start_drag,
             window_toggle_maximize,
             update_check,

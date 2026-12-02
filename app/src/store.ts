@@ -232,7 +232,13 @@ export type TabUi = {
   deleted: Record<string, CellAssign[]>;
   /// Where the pending changes go, `null` without any.
   edit: EditTarget | null;
+  /// SQL file the tab is bound to (§9.5.2), `null` for a plain query tab.
+  file: TabFile | null;
 };
+
+/// A SQL tab's file (§9.5.2): where it is, how it was encoded (kept on
+/// save), the modification the tab last saw and whether the text differs.
+export type TabFile = { path: string; bom: boolean; crlf: boolean; mtime: number; dirty: boolean };
 
 /// Pending new row: one value per column (DEFAULT = the server decides).
 /// `id` only serves React and the selection, it does not go to the database.
@@ -304,6 +310,7 @@ export function emptyTab(
     newRows: [],
     deleted: {},
     edit: null,
+    file: null,
   };
 }
 
@@ -364,6 +371,7 @@ type Store = {
   setNewRows: (id: string, newRows: NewRow[]) => void;
   setDeleted: (id: string, deleted: Record<string, CellAssign[]>) => void;
   setEdit: (id: string, edit: EditTarget | null) => void;
+  setFile: (id: string, file: TabFile | null) => void;
   setStatementSource: (tabId: string, resultId: number, source: ResultSourceOut | null) => void;
   /// Result set rows grown outside a load (inserted rows appended by the
   /// save): the grid gets longer without reloading.
@@ -785,6 +793,9 @@ export const useStore = create<Store>((set, get) => ({
 
   setEdit: (id, edit) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, edit } : t)) })),
+
+  setFile: (id, file) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, file } : t)) })),
 
   setStatementSource: (tabId, resultId, source) =>
     set((s) => ({
