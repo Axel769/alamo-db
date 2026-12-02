@@ -605,7 +605,8 @@ little now and a great deal later.
 PG gives the position **in characters, 1-based, relative to the statement it received**.
 The editor buffer is split into statements, so what is needed is:
 
-1. statement start offset — **the splitter must return it both in bytes and in characters**
+1. statement start offset — **the splitter returns it in characters**, the unit of PG's
+   position and of the editor (a byte offset had no reader and was removed, 2026-12-02)
 2. conversion from characters to a position in the full buffer
 3. handing it to CodeMirror
 
