@@ -396,6 +396,14 @@ async fn script_pages_only_last_statement(session: &Session, select: &str, total
     .expect("the last statement never paused");
     {
         let events = c.events.lock().unwrap();
+        // Where each statement starts in the script, in characters, known
+        // before any of them runs: the Script tab lists them all from it.
+        let offsets = events.iter().find_map(|e| match e {
+            ExecEvent::Started { char_offsets, .. } => Some(char_offsets.clone()),
+            _ => None,
+        });
+        let second = select.chars().count() as u32 + ";\n".len() as u32;
+        assert_eq!(offsets, Some(vec![0, second]));
         let first = events.iter().find_map(|e| match e {
             ExecEvent::StatementFinished {
                 index: 0,
