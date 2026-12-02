@@ -44,6 +44,7 @@ import {
   Trash2,
   TriangleAlert,
   Table2,
+  TextAlignStart,
   Upload,
   X,
 } from "lucide-react";
@@ -77,6 +78,7 @@ export const IconCode = (p: LucideProps) => <Code {...base} {...p} />;
 export const IconFile = (p: LucideProps) => <FileText {...base} {...p} />;
 export const IconFolderOpen = (p: LucideProps) => <FolderOpen {...base} {...p} />;
 export const IconSave = (p: LucideProps) => <Save {...base} {...p} />;
+export const IconFormat = (p: LucideProps) => <TextAlignStart {...base} {...p} />;
 export const IconCopy = (p: LucideProps) => <Copy {...base} {...p} />;
 export const IconKeyboard = (p: LucideProps) => <Keyboard {...base} {...p} />;
 export const IconAlert = (p: LucideProps) => <TriangleAlert {...base} size={11} {...p} />;

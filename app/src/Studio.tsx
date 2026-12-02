@@ -32,6 +32,7 @@ import {
 import ConnectDialog from "./ConnectDialog";
 import ExplainEstimate from "./ExplainEstimate";
 import FileMenu from "./FileMenu";
+import { formatNoteText } from "./formatNote";
 import { checkActiveFile, installFileWatch, openSqlFile, reloadTabFile, saveActiveFile, saveTabFile, useFileNote } from "./sqlFiles";
 import SettingsDialog from "./SettingsDialog";
 import SshProfilesDialog, { SshPick } from "./SshProfilesDialog";
@@ -66,7 +67,7 @@ import {
   scheduleAutosave,
   unregisterEditor,
 } from "./tabs";
-import { IconChevronDown, IconChevronUp, IconDatabase, IconExport, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
+import { IconChevronDown, IconChevronUp, IconDatabase, IconExport, IconFormat, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
 import { connColor } from "./connColor";
 import logoUrl from "../src-tauri/icons/icon.png";
 import DbPicker from "./DbPicker";
@@ -868,6 +869,7 @@ function StudioInner() {
     };
     editor.onContext = setRunCtx;
     editorRef.current = editor;
+    editor.onFormat = () => void formatSqlRef.current();
     registerEditor(editor, (mode) => void run(mode), scheduleAutosave);
     void loadWorkspace().then(() => {
       setWorkspaceReady(true);
@@ -932,6 +934,26 @@ function StudioInner() {
   // Search in the text of the active SQL tab. Inside CodeMirror its keymap
   // handles it; here the case where the focus is elsewhere (grid, buttons)
   // but the tab is a query.
+  // "Format SQL" (⇧⌘F): the editor's shortcut, the button and the palette.
+  // What was left as written is said in a banner.
+  const [formatNote, setFormatNote] = useState<string | null>(null);
+  const formatSql = async () => {
+    const ed = editorRef.current;
+    const s = useStore.getState();
+    if (!ed || s.connPage !== null || activeTab(s)?.kind !== "sql") return;
+    const out = await ed.format();
+    if (out) setFormatNote(formatNoteText(out));
+    ed.focus();
+  };
+  const formatSqlRef = useRef(formatSql);
+  formatSqlRef.current = formatSql;
+  useEffect(() => setFormatNote(null), [tab?.id]);
+  useAction("editor.format", () => {
+    const s = useStore.getState();
+    if (s.connPage !== null || activeTab(s)?.kind !== "sql" || document.querySelector(".dialog-overlay, .cmdk-overlay")) return false;
+    void formatSql();
+    return true;
+  });
   useAction("editor.search", () => {
     const s = useStore.getState();
     if (s.connPage !== null || activeTab(s)?.kind !== "sql" || !editorRef.current) return false;
@@ -1407,6 +1429,15 @@ function StudioInner() {
         </div>
       )}
 
+      {formatNote && (
+        <div className="banner warn" role="status">
+          <span>{formatNote}</span>
+          <button className="btn small" onClick={() => setFormatNote(null)}>
+            <IconX />
+          </button>
+        </div>
+      )}
+
       {filesDragging && (
         <div className="drop-overlay" aria-hidden>
           <div>{t("Drop .sql files to open them")}</div>
@@ -1683,6 +1714,14 @@ function StudioInner() {
               disabled={!anyRunning}
             >
               <IconStop /> {t("Cancel")}
+            </button>
+            <button
+              className="btn"
+              disabled={!tab || tab.kind !== "sql"}
+              title={withKey(t("Formats the selection, or every statement of the script"), "editor.format")}
+              onClick={() => void formatSql()}
+            >
+              <IconFormat /> {t("Format SQL")}
             </button>
             <FileMenu tab={tab} />
           </div>
@@ -1995,6 +2034,7 @@ function StudioInner() {
             setActivePanel(id);
           }}
           onSettings={() => setSettingsOpen(true)}
+          onFormat={() => void formatSql()}
           onTransfer={setTransfer}
           onSshProfiles={() => setSshManager({ id: null })}
         />

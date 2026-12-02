@@ -12,15 +12,17 @@ export type SqlSyntax = {
   bare: RegExp;
   /// Schema of unqualified names; null = the current database.
   defaultSchema: string | null;
+  /// Language of the SQL formatter (`sql-formatter`).
+  formatter: "postgresql" | "mysql" | "sql";
 };
 
 const SYNTAXES: Record<string, SqlSyntax> = {
   // PG folds bare names to lowercase; MySQL keeps them as written.
-  postgres: { lang: PostgreSQL, quote: '"', bare: /^[a-z_][a-z0-9_$]*$/, defaultSchema: "public" },
-  mysql: { lang: MySQL, quote: "`", bare: /^[A-Za-z_][A-Za-z0-9_$]*$/, defaultSchema: null },
+  postgres: { lang: PostgreSQL, quote: '"', bare: /^[a-z_][a-z0-9_$]*$/, defaultSchema: "public", formatter: "postgresql" },
+  mysql: { lang: MySQL, quote: "`", bare: /^[A-Za-z_][A-Za-z0-9_$]*$/, defaultSchema: null, formatter: "mysql" },
 };
 
-const STANDARD: SqlSyntax = { lang: StandardSQL, quote: '"', bare: /^[a-z_][a-z0-9_$]*$/, defaultSchema: null };
+const STANDARD: SqlSyntax = { lang: StandardSQL, quote: '"', bare: /^[a-z_][a-z0-9_$]*$/, defaultSchema: null, formatter: "sql" };
 
 /// The syntax of a profile's engine.
 export const sqlSyntax = (dialect: string): SqlSyntax => SYNTAXES[engineOf(dialect)?.sql_syntax ?? ""] ?? STANDARD;

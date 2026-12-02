@@ -974,6 +974,24 @@ back its BOM and line endings.
   sees the paths) as DOM events, like the other signals; recent files live in
   localStorage like the query history.
 
+#### 9.5.3 Formatting SQL (2026-12-02)
+
+"Format SQL" (⇧⌘F) rewrites only the layout of the user's text, on request, so §5.2 is
+not touched: what runs is still exactly what the editor shows. `sql-formatter` (MIT),
+loaded on first use (its own chunk), in the language of the engine's `SqlSyntax`.
+
+- **Statement by statement**, with the boundaries of the Rust splitter (§6.5): what lies
+  between statements (`DELIMITER` lines, comments, blank lines) stays as written, and a
+  statement the formatter cannot read is left alone and named by its line. Without
+  boundaries (disconnected tab) the text goes as one piece, unless it has `DELIMITER`.
+- **MySQL routines with a BEGIN … END body are left as written**, followed from their
+  head to the END closing the last BEGIN, and so are `DELIMITER` lines: the formatter
+  takes the `;` inside the body for statement ends and breaks it apart, and the splitter
+  has no `DELIMITER` support yet (§6.5), so it cuts the body there too. PostgreSQL bodies
+  are `$$` strings, which both leave alone.
+- Keyword case follows "uppercase keywords" (upper, else preserved), indent the editor's
+  width. One change set, so one undo.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.

@@ -17,7 +17,7 @@ import { ensureSyntaxTree, getIndentUnit, HighlightStyle, indentUnit, syntaxHigh
 import { highlightTree, tags } from "@lezer/highlight";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { completionSpace } from "./completionSpace";
-import { sqlSyntax } from "./sqlSyntax";
+import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
 import { lang } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
@@ -139,6 +139,27 @@ const setErrorRange = StateEffect.define<{ from: number; to: number } | null>();
 /// everything. ⌘↵ follows the setting, ⇧⌘↵ is always "all".
 export type RunMode = SettingValues["editor.run_shortcut"];
 export type Range = { from: number; to: number };
+/// What "Format SQL" did: statements rewritten, those left as written (line
+/// where they start) and why; `needsSplitter`: nothing done, a DELIMITER
+/// script on a disconnected tab cannot be split.
+export type FormatOutcome = {
+  formatted: number;
+  skipped: { line: number; reason: "routine" | "delimiter" | "unreadable"; message?: string }[];
+  needsSplitter: boolean;
+};
+
+/// MySQL routines, triggers and events with a compound body: the formatter
+/// reads the `;` inside BEGIN … END as statement ends and breaks the body
+/// apart, and the splitter has already cut it there. (On PostgreSQL the body
+/// is a `$$` string, which both leave alone.) A routine is followed from its
+/// head to the END that closes its last BEGIN; `DELIMITER` lines are left as
+/// written too.
+const ROUTINE_HEAD = /\bCREATE\b[\s\S]*?\b(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)\b[\s\S]*\bBEGIN\b/i;
+const DELIMITER_LINE = /^\s*DELIMITER\s/im;
+/// BEGIN … END depth a piece of a routine adds: END IF, END LOOP and the
+/// like close something else.
+const blockDepth = (text: string) =>
+  (text.match(/\bBEGIN\b/gi)?.length ?? 0) - (text.match(/\bEND\b(?!\s+(?:IF|LOOP|WHILE|REPEAT|CASE)\b)/gi)?.length ?? 0);
 /// What ⌘↩ would do now: the Run button needs it to say so in its label.
 export type RunContext = { hasSelection: boolean; statements: number };
 
@@ -245,6 +266,7 @@ let schemaNs: SQLNamespace | undefined;
 /// tables live under `<database>`, not under "public").
 let langDialect = PostgreSQL;
 let langDefaultSchema: string | undefined = "public";
+let formatLang: SqlSyntax["formatter"] = "postgresql";
 
 function langExt(): Extension {
   const s = sql({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema });
@@ -438,9 +460,10 @@ const shortcutsSection = (s: Settings) => JSON.stringify(s.shortcuts);
 /// Run follows the setting at the moment of the key, Run all is always
 /// "all". Highest precedence: a shortcut the user chose beats the built-in
 /// bindings. Rebuilt when the bindings change.
-function actionKeymap(onRun: (mode: RunMode) => void): Extension {
+function actionKeymap(onRun: (mode: RunMode) => void, onFormat: () => void): Extension {
   const commands: Partial<Record<ActionId, Command>> = {
     run: () => (onRun(setting("editor.run_shortcut")), true),
+    "editor.format": () => (onFormat(), true),
     "run.all": () => (onRun("all"), true),
     "editor.complete": startCompletion,
     "editor.search": openSearchPanel,
@@ -489,6 +512,9 @@ export class SqlEditor {
   private splitTimer: number | undefined;
   /// Notification (only on changes) of selection and statement count.
   onContext: ((ctx: RunContext) => void) | null = null;
+  /// "Format SQL" from the editor's shortcut: the Studio runs `format` and
+  /// says what was left as written.
+  onFormat: (() => void) | null = null;
   private lastContext: RunContext = { hasSelection: false, statements: 0 };
 
   constructor(parent: HTMLElement, onRun: (mode: RunMode) => void, initialDoc = "", onDocChanged?: () => void) {
@@ -549,7 +575,7 @@ export class SqlEditor {
         completionSpace(),
         Prec.highest(keymap.of(completionKeymap.filter((b) => !b.mac?.startsWith("Alt-")))),
         // Run, Run all, Autocomplete, Find, Comment: from the registry.
-        this.keymapCompartment.of(actionKeymap(onRun)),
+        this.keymapCompartment.of(actionKeymap(onRun, () => this.onFormat?.())),
         errorField,
         keymap.of([{ key: "Tab", run: insertIndent, shift: indentLess }, ...fixedKeymap(defaultKeymap, historyKeymap, searchKeymap)]),
         EditorView.theme({
@@ -714,6 +740,7 @@ export class SqlEditor {
   setDialectContext(dialect: string, currentDb: string | null): void {
     const syntax = sqlSyntax(dialect);
     langDialect = syntax.lang;
+    formatLang = syntax.formatter;
     langDefaultSchema = syntax.defaultSchema ?? currentDb ?? undefined;
     this.applySchema();
   }
@@ -730,7 +757,7 @@ export class SqlEditor {
   /// section, and on a tab switch (the state may have been born under
   /// other bindings).
   private applyKeymap(): void {
-    this.view.dispatch({ effects: this.keymapCompartment.reconfigure(actionKeymap(this.onRun)) });
+    this.view.dispatch({ effects: this.keymapCompartment.reconfigure(actionKeymap(this.onRun, () => this.onFormat?.())) });
   }
 
   sql(): string {
@@ -773,6 +800,55 @@ export class SqlEditor {
 
   /// Cmd+F from outside the editor (e.g. focus on the grid): opens the
   /// search in the SQL tab's text anyway.
+  /// Formats the selection, otherwise every statement of the text one by
+  /// one with the splitter's boundaries (§6.5): what lies between them
+  /// (`DELIMITER` lines, comments, blank lines) stays as written, and so do
+  /// the statements the formatter cannot read and the MySQL routines with a
+  /// BEGIN … END body, which it would break apart. One undo step. `null` =
+  /// the text changed meanwhile, nothing done.
+  async format(): Promise<FormatOutcome | null> {
+    const { format } = await import("sql-formatter");
+    const state = this.view.state;
+    const sel = state.selection.main;
+    let targets: Range[];
+    if (!sel.empty) targets = [{ from: sel.from, to: sel.to }];
+    else {
+      if (state.field(rangesField).stale) {
+        window.clearTimeout(this.splitTimer);
+        await this.refreshRanges();
+      }
+      if (this.view.state.doc !== state.doc) return null;
+      const f = this.view.state.field(rangesField);
+      // No boundaries (disconnected tab): the whole text as one, unless a
+      // DELIMITER needs the splitter to be read right.
+      if (f.stale && /^\s*DELIMITER\s/im.test(state.doc.toString())) return { formatted: 0, skipped: [], needsSplitter: true };
+      targets = f.stale ? [{ from: 0, to: state.doc.length }] : f.ranges;
+    }
+    const e = useSettings.getState().settings.editor;
+    const opts = { language: formatLang, tabWidth: e.tab_size, keywordCase: e.uppercase_keywords ? "upper" : "preserve" } as const;
+    const changes: { from: number; to: number; insert: string }[] = [];
+    const skipped: FormatOutcome["skipped"] = [];
+    let depth = 0;
+    for (const r of targets) {
+      const text = state.doc.sliceString(r.from, r.to);
+      const line = state.doc.lineAt(r.from).number;
+      if (formatLang === "mysql" && (depth > 0 || DELIMITER_LINE.test(text) || ROUTINE_HEAD.test(text))) {
+        if (depth === 0) skipped.push({ line, reason: ROUTINE_HEAD.test(text) ? "routine" : "delimiter" });
+        depth = Math.max(0, depth + blockDepth(text));
+        continue;
+      }
+      try {
+        const out = format(text, opts);
+        if (out !== text) changes.push({ from: r.from, to: r.to, insert: out });
+      } catch (err) {
+        skipped.push({ line, reason: "unreadable", message: String(err instanceof Error ? err.message : err).split("\n")[0] });
+      }
+    }
+    if (this.view.state.doc !== state.doc) return null;
+    if (changes.length > 0) this.view.dispatch({ changes, userEvent: "input.format" });
+    return { formatted: changes.length, skipped, needsSplitter: false };
+  }
+
   openSearch(): void {
     openSearchPanel(this.view);
   }
