@@ -106,9 +106,11 @@ port, a port forwarded by the system `ssh -N -L`, a port forwarded by
   limit there, not the tunnel.
 
 Limits: one latency, and Docker Desktop's port proxy on every path. It is a
-comparison between transports, not a forecast for a real link.
+comparison between transports, not a forecast for a real link: with a
+longer round trip the 8 MiB window becomes the limit again.
 
 ```sh
+B=./target/release/alamo-bench
 docker network create alamo-tunlab
 docker run -d --name alamo-tunlab-mysql --network alamo-tunlab -p 127.0.0.1:53316:3306 \
   -e MYSQL_ROOT_PASSWORD=alamo -e MYSQL_DATABASE=alamo_bench mysql:8.0

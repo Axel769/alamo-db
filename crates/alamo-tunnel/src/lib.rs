@@ -36,9 +36,10 @@ use host_key::Verdict;
 /// SSH channel window (§12): how much the bastion may send before we grant
 /// more. russh reopens it only below half, so with its 2 MiB default one to
 /// two MiB cross per round trip: a large result at 80 ms ran at 12 MiB/s,
-/// half of the system `ssh -L`. 8 MiB is the smallest value at which the
-/// window stops being the limit (docs/benchmarks.md). It costs no memory:
-/// what is buffered is bounded by russh's message queue, not by the window.
+/// half of the system `ssh -L`. Of 4, 8, 16 and 32 MiB measured at that
+/// latency, 8 is the smallest at which the window stops being the limit
+/// (docs/benchmarks.md). It costs no memory: what is buffered is bounded by
+/// russh's message queue, not by the window.
 const WINDOW_SIZE: u32 = 8 * 1024 * 1024;
 
 #[derive(Debug)]
