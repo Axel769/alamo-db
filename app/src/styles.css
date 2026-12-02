@@ -2893,6 +2893,42 @@ ul.transfer-hint {
   font-size: 13px;
 }
 
+/* Query parameters (§9.5.4): name, kind, value per row. */
+.params-grid {
+  display: grid;
+  gap: 6px;
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.params-row {
+  display: grid;
+  grid-template-columns: minmax(72px, max-content) 140px 1fr;
+  gap: 8px;
+  align-items: center;
+}
+
+.params-row select,
+.params-row input {
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 8px;
+  border: 1px solid var(--cell-divider);
+  border-radius: 6px;
+  background: var(--state-normal);
+  color: var(--cell-fg);
+  min-width: 0;
+}
+
+.params-row input:disabled {
+  opacity: 0.6;
+}
+
+.params-help {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
 .small-dialog .quit-pending .muted {
   color: var(--cell-muted-fg);
 }

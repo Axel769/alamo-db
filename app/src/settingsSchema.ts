@@ -22,6 +22,7 @@ export type Settings = {
     line_wrap: boolean;
     run_shortcut: "current" | "selection" | "all";
     confirm_unfiltered_writes: boolean;
+    query_parameters: "off" | "named" | "all";
     history_size: number;
   };
   execution: {
@@ -89,6 +90,7 @@ export type SettingValues = {
   "editor.line_wrap": boolean;
   "editor.run_shortcut": "current" | "selection" | "all";
   "editor.confirm_unfiltered_writes": boolean;
+  "editor.query_parameters": "off" | "named" | "all";
   "editor.history_size": number;
   "execution.sql_pause_rows": number;
   "execution.table_page_rows": number;
@@ -166,6 +168,7 @@ export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "editor.line_wrap", category: "editor", kind: { kind: "bool" }, label: "Wrap long lines", help: "" },
   { key: "editor.run_shortcut", category: "editor", kind: { kind: "enum", values: ["current", "selection", "all"], labels: ["Statement at the cursor, or the selection", "Selection, otherwise the whole script", "The whole script"] }, label: "Run executes", help: "\"Run the whole script\" has its own shortcut and always runs everything." },
   { key: "editor.confirm_unfiltered_writes", category: "editor", kind: { kind: "bool" }, label: "Confirm UPDATE and DELETE without WHERE", help: "On production profiles the confirmation is always asked, whatever this setting." },
+  { key: "editor.query_parameters", category: "editor", kind: { kind: "enum", values: ["off", "named", "all"], labels: ["Off", ":name and ${name}", ":name, ${name} and ?"] }, label: "Query parameters", help: "Before running, a dialog asks the value of each parameter and puts it in the text. Never inside strings or comments, never the :: of PostgreSQL. ? is off by default: on PostgreSQL it is also a JSON operator." },
   { key: "editor.history_size", category: "editor", kind: { kind: "int", min: 50, max: 2000 }, label: "Query history entries", help: "" },
   { key: "execution.sql_pause_rows", category: "execution", kind: { kind: "int", min: 50, max: 100000 }, label: "Rows fetched before the SQL tab pauses", help: "Scrolling to the bottom brings another page; \"Load all\" removes the pause. In a script only the last statement pauses: the ones before it load in full. The SQL is never rewritten." },
   { key: "execution.table_page_rows", category: "execution", kind: { kind: "int", min: 100, max: 10000 }, label: "Rows per page of a table tab", help: "" },
@@ -239,6 +242,7 @@ export const DEFAULTS: Settings = {
     "confirm_unfiltered_writes": true,
     "history_size": 200,
     "line_wrap": false,
+    "query_parameters": "named",
     "run_shortcut": "current",
     "tab_size": 2,
     "uppercase_keywords": false

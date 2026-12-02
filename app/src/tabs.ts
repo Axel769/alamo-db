@@ -8,7 +8,7 @@ import { EditorState } from "@codemirror/state";
 import { guardUnsaved } from "./pending";
 import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
-import { ipc, normalizeTableQuery, TableQuery } from "./ipc";
+import { ipc, normalizeTableQuery, ParamValue, TableQuery } from "./ipc";
 import { dropCache } from "./rowCache";
 import { connForDatabase, openDatabasePageOn } from "./databases";
 import {
@@ -48,6 +48,8 @@ type PersistedTab = {
   db?: string | null;
   /// SQL file of the tab (§9.5.2). Its text is the autosave's, saved or not.
   file?: TabFile | null;
+  /// Last query parameter values (§9.5.4). Absent in earlier workspaces.
+  params?: Record<string, ParamValue>;
 };
 type Workspace = { tabs: PersistedTab[]; active: string; next: number };
 
@@ -153,6 +155,7 @@ export function persistWorkspace(): void {
         profileId: t.profileId,
         db: t.db,
         file: t.file,
+        params: t.params,
       })),
       active: s.activeTabId,
       next: s.nextTabId,
@@ -209,7 +212,7 @@ export async function loadWorkspace(): Promise<void> {
         );
         // Workspaces saved before the WHERE bar or the multi-column sort.
         const tableQuery = t.tableQuery ? normalizeTableQuery(t.tableQuery) : tab.tableQuery;
-        return { ...tab, pinned: t.pinned ?? false, tableQuery, file: t.file ?? null };
+        return { ...tab, pinned: t.pinned ?? false, tableQuery, file: t.file ?? null, params: t.params ?? {} };
       }),
       active,
       ws.tabs.length === 0 ? 0 : ws.next

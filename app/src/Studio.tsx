@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { ProdTag } from "./ProdTag";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ipc, AutocompleteOut, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
+import { ipc, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
 import { keyHint, useAction, withKey } from "./keymap";
@@ -73,6 +73,8 @@ import { connColor } from "./connColor";
 import logoUrl from "../src-tauri/icons/icon.png";
 import DbPicker from "./DbPicker";
 import UnsavedDialog from "./UnsavedDialog";
+import ParamsDialog from "./ParamsDialog";
+import { bindForRun, toWritten } from "./queryParams";
 import UpdateDialog from "./UpdateDialog";
 import TxnLogDialog from "./TxnLogDialog";
 import { dirtyTabIds, guardUnsaved } from "./pending";
@@ -659,7 +661,7 @@ function StudioInner() {
   /// Real execution: releases the previous results and fires the execute.
   /// Separate from `run` because on prod profiles the confirmation sits in
   /// between. With `toFile`, the direct export (§5): the rows go to disk.
-  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions) => {
+  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions, bound?: Bound) => {
     const s = useStore.getState();
     const tab = s.tabs.find((t) => t.id === tabId);
     if (!tab || tab.connId !== connId || stickyRunningTab(s, connId)) return;
@@ -687,11 +689,12 @@ function StudioInner() {
         release();
         execId = await ipc.execute(connId, sql, onEvent);
       }
-      useStore.getState().startExecution(tabId, execId, "sticky", sql, base);
+      useStore.getState().startExecution(tabId, execId, "sticky", sql, base, bound?.spans);
       setResultsCollapsed((c) => (c[tabId] ? { ...c, [tabId]: false } : c));
       // Only executions that really started go into the history: a rejected
       // execute (or one blocked by the prod gate) is not history.
-      recordHistory(connId, sql);
+      // With parameters, the text as written: it runs again with new values.
+      recordHistory(connId, bound?.written ?? sql);
     } catch (e) {
       setExecError(asErrorOut(e));
     }
@@ -728,7 +731,19 @@ function StudioInner() {
     flushAutosave();
     const toRun = await editorRef.current?.sqlToRun(mode);
     if (!toRun || !toRun.sql.trim()) return;
-    const { sql, offset: base } = toRun;
+    const base = toRun.offset;
+    // §9.5.4: the parameters get their values before any check, so the
+    // gates below judge the text that will run.
+    let sent: BoundSql | null;
+    try {
+      sent = await bindForRun(connId, tab.id, toRun.sql);
+    } catch (e) {
+      setExecError(asErrorOut(e));
+      return;
+    }
+    if (!sent) return;
+    const sql = sent.sql;
+    const bound: Bound | undefined = sent.spans.length > 0 ? { written: toRun.sql, spans: sent.spans } : undefined;
 
     // §9.7: on a prod profile, confirmation at the first write of the
     // transaction (decision 8) and ALWAYS on irreversible operations — even
@@ -749,6 +764,7 @@ function StudioInner() {
             tabId: tab.id,
             sql,
             base,
+            bound,
             toFile,
             firstWrite: false,
             irreversible: [],
@@ -778,6 +794,7 @@ function StudioInner() {
               tabId: tab.id,
               sql,
               base,
+              bound,
               toFile,
               firstWrite: false,
               irreversible: [],
@@ -802,6 +819,7 @@ function StudioInner() {
               tabId: tab.id,
               sql,
               base,
+              bound,
               toFile,
               firstWrite,
               irreversible: irreversible.map((c) => statementSnippet(sql, classes, c)),
@@ -819,8 +837,8 @@ function StudioInner() {
         console.error(e);
       }
     }
-    if (toFile) await askExport({ connId, tabId: tab.id, sql, base });
-    else await doExecute(connId, tab.id, sql, base);
+    if (toFile) await askExport({ connId, tabId: tab.id, sql, base, bound });
+    else await doExecute(connId, tab.id, sql, base, undefined, bound);
   }, [askExport, doExecute, ensureLive, stickyReady, syncDb]);
 
   // §9.7: explicit commit/rollback on the active connection's sticky.
@@ -1186,8 +1204,14 @@ function StudioInner() {
         offset: number;
         pos: number | null;
       };
-      const base = activeTab(useStore.getState())?.execBase ?? 0;
-      editorRef.current?.showError(base + offset, pos);
+      const tab = activeTab(useStore.getState());
+      const base = tab?.execBase ?? 0;
+      // Positions in the text sent; with parameter values in it, back to
+      // the text written (§9.5.4).
+      const spans = tab?.execSpans ?? [];
+      const start = toWritten(spans, offset);
+      const at = pos === null ? null : toWritten(spans, offset + pos) - start;
+      editorRef.current?.showError(base + start, at);
     };
     window.addEventListener("alamo:show-error", onShow);
     return () => window.removeEventListener("alamo:show-error", onShow);
@@ -1968,6 +1992,7 @@ function StudioInner() {
         })()}
 
       <UnsavedDialog />
+      <ParamsDialog />
 
       {quitBlocked && (
         <QuitDialog
@@ -2002,7 +2027,7 @@ function StudioInner() {
             const g = writeGate;
             setWriteGate(null);
             if (g.toFile) void askExport(g);
-            else void doExecute(g.connId, g.tabId, g.sql, g.base);
+            else void doExecute(g.connId, g.tabId, g.sql, g.base, undefined, g.bound);
           }}
           onClose={() => setWriteGate(null)}
         />
@@ -2020,7 +2045,7 @@ function StudioInner() {
           script={false}
           onExport={async (opts) => {
             const a = exportAsk;
-            await doExecute(a.connId, a.tabId, a.sql, a.base, opts);
+            await doExecute(a.connId, a.tabId, a.sql, a.base, opts, a.bound);
             return null;
           }}
           onClose={() => setExportAsk(null)}
@@ -2470,6 +2495,8 @@ type WriteGate = {
   sql: string;
   /// Offset of `sql` in the editor (see TabUi.execBase).
   base: number;
+  /// `sql` has query parameter values in it (§9.5.4).
+  bound?: Bound;
   /// The run asked for the direct export: once confirmed it goes on to the
   /// export dialog, not to the grid.
   toFile: boolean;
@@ -2493,11 +2520,16 @@ type WriteGate = {
 };
 
 /// A run that ends in a file (§5), waiting for the export dialog.
+/// A run whose text has query parameter values in it (§9.5.4): the text
+/// as written, for the history, and where the values are.
+type Bound = { written: string; spans: BoundSpan[] };
+
 type ExportAsk = {
   connId: number;
   tabId: string;
   sql: string;
   base: number;
+  bound?: Bound;
   /// How many statements `sql` holds: one = a file, more = a folder.
   statements: number;
 };

@@ -573,7 +573,9 @@ SELECT.
 - **No rewriting of the user's SQL** to inject `LIMIT`. It breaks edge cases
   and — above all — **shifts error positions** (§6). Use protocol-level limits
   (the portal's `max_rows` in PG, stopping the stream in MySQL). If an
-  auto-LIMIT is offered, it must be an explicit, visible option.
+  auto-LIMIT is offered, it must be an explicit, visible option. The one
+  exception is the query parameters (§9.5.4): the user writes the
+  placeholder and types the value, and the positions are mapped back.
 
 ### 5.3 Direct export (decided 2026-12-02)
 
@@ -1026,6 +1028,30 @@ loaded on first use (its own chunk), in the language of the engine's `SqlSyntax`
   alone.
 - Keyword case follows "uppercase keywords" (upper, else preserved), indent the editor's
   width. One change set, so one undo.
+
+#### 9.5.4 Query parameters (decided 2026-12-02)
+
+`:name`, `${name}` and, when the setting asks, `?` (off by default: a jsonb operator on
+PostgreSQL) are found by the dialect's lexer (`alamo_core::params`), so never inside
+strings, quoted names, comments or `$$` bodies; a `:` after `:`, `]` or a name is not
+one (the `::` cast, `a[1:n]` slices). Before a run a dialog asks each value once,
+remembered per tab: Text (a literal quoted by `Dialect::quote_string_literal`), Number
+(checked, bare), NULL, or SQL as written (a table name, a list).
+
+- **Textual substitution, like DBeaver, not bound parameters.** The MySQL driver reads
+  results with the text protocol only; bound parameters need prepared statements and
+  the binary protocol, a second decoding path, and still cannot stand for a table name
+  or appear in DDL, and some MySQL statements cannot be prepared. Substitution works on
+  every engine and statement. It is the one exception to §5.2: asked for by the user,
+  who wrote the placeholder and typed the value.
+- **Before every check**: `run` binds first, so the production gates, the read-only
+  check, the export and the classifier judge the text that will run (a value of kind
+  SQL can be anything). The history keeps the text as written, to run again with
+  other values.
+- **Positions**: the backend returns where each value sits (`BoundSpan`, code points);
+  error positions, relative to the text sent, go back to the editor through them, a
+  position inside a value landing on its placeholder. The Script tab shows the text
+  sent, values included: it is what ran.
 
 ### 9.6 Colouring by data type
 

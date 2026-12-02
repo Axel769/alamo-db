@@ -9,7 +9,7 @@
 // `running` flags, no global counter.
 import { create } from "zustand";
 import {
-  CellAssign, PendingValue, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
+  BoundSpan, CellAssign, ParamValue, PendingValue, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
@@ -243,6 +243,12 @@ export type TabUi = {
   edit: EditTarget | null;
   /// SQL file the tab is bound to (§9.5.2), `null` for a plain query tab.
   file: TabFile | null;
+  /// Last values given to the query parameters (§9.5.4), by name: the
+  /// dialog starts from them at the next run.
+  params: Record<string, ParamValue>;
+  /// The parameter values in `execSql`: error positions, relative to the
+  /// text sent, go back to the editor's text through them.
+  execSpans: BoundSpan[];
 };
 
 /// A SQL tab's file (§9.5.2): where it is, how it was encoded (kept on
@@ -320,6 +326,8 @@ export function emptyTab(
     deleted: {},
     edit: null,
     file: null,
+    params: {},
+    execSpans: [],
   };
 }
 
@@ -411,7 +419,8 @@ type Store = {
     out: TableMoreOut | null,
     error: ErrorOut | null
   ) => void;
-  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number) => void;
+  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[]) => void;
+  setParams: (id: string, params: Record<string, ParamValue>) => void;
   /// Stop or Cancel sent for `execId`: see `TabUi.stoppingSince`. The
   /// pause is over (no more pages are asked for).
   markStopping: (connId: number, execId: number) => void;
@@ -806,6 +815,9 @@ export const useStore = create<Store>((set, get) => ({
   setFile: (id, file) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, file } : t)) })),
 
+  setParams: (id, params) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, params } : t)) })),
+
   setStatementSource: (tabId, resultId, source) =>
     set((s) => ({
       tabs: s.tabs.map((t) =>
@@ -922,7 +934,7 @@ export const useStore = create<Store>((set, get) => ({
       }),
     })),
 
-  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0) => {
+  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0, spans = []) => {
     set((s) => ({
       tabs: s.tabs.map((t) =>
         t.id === tabId
@@ -937,6 +949,7 @@ export const useStore = create<Store>((set, get) => ({
               selected: 0,
               execSql: sql,
               execBase: base,
+              execSpans: spans,
             }
           : t
       ),

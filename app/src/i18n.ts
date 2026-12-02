@@ -1069,6 +1069,15 @@ const IT: Record<string, string> = {
   "Runs the failed statement again, as it was sent": "Esegue di nuovo lo statement fallito, così come era stato inviato",
   "waiting — a statement failed": "in attesa — uno statement è fallito",
   "Error — waiting": "Errore — in attesa",
+  "Query parameters": "Parametri della query",
+  "Off": "Disattivati",
+  "Before running, a dialog asks the value of each parameter and puts it in the text. Never inside strings or comments, never the :: of PostgreSQL. ? is off by default: on PostgreSQL it is also a JSON operator.": "Prima di eseguire, una finestra chiede il valore di ogni parametro e lo mette nel testo. Mai dentro stringhe o commenti, mai il :: di PostgreSQL. ? è spento di predefinito: su PostgreSQL è anche un operatore JSON.",
+  ":name and ${name}": ":nome e ${nome}",
+  ":name, ${name} and ?": ":nome, ${nome} e ?",
+  "Text": "Testo",
+  "Number": "Numero",
+  "SQL as written": "SQL così com'è",
+  "Text is quoted for you; Number is written bare; SQL as written goes in exactly as typed (a table name, a list).": "Testo viene messo tra apici per te; Numero va scritto senza apici; SQL così com'è entra esattamente come scritto (un nome di tabella, una lista).",
 };
 
 /// Backend (Rust) messages EN -> IT, used only by `tMsg`. Keys are the Rust
@@ -1085,6 +1094,8 @@ const MSG: Record<string, string> = {
   "creating folder {dir}: too many folders with this name": "creazione cartella {dir}: troppe cartelle con questo nome",
   // alamo-core / alamo-session
   "on PostgreSQL the database is chosen at connect": "su PostgreSQL il database si sceglie al connect",
+  "no value for the parameter {}": "nessun valore per il parametro {}",
+  "the parameter {} is not a number: {s}": "il parametro {} non è un numero: {s}",
   "Script stopped after {} s without an answer about the failed statement: waiting keeps the transaction open on the server. The statements after it did not run.": "Script fermato dopo {} s senza risposta sullo statement fallito: l'attesa tiene aperta la transazione sul server. Gli statement successivi non sono stati eseguiti.",
   "Fetch stopped automatically after {} s paused without an answer: a suspended fetch keeps a transaction open on the server and blocks vacuum (§5.1). The rows already loaded stay readable.": "Fetch fermato automaticamente dopo {} s in pausa senza risposta: un fetch sospeso tiene aperta una transazione sul server e blocca il vacuum (§5.1). Le righe già caricate restano leggibili.",
   "write failed: {e}": "scrittura fallita: {e}",

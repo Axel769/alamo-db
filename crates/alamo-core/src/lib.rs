@@ -25,6 +25,7 @@ pub mod fmt;
 pub mod lexer;
 pub mod lob;
 pub mod meta;
+pub mod params;
 pub mod result_set;
 pub mod schema_info;
 pub mod sort;

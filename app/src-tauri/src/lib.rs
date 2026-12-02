@@ -2391,6 +2391,85 @@ async fn split_sql(
     )
 }
 
+/// The query parameters of `sql` to ask for (§9.5.4), once each, in order.
+#[tauri::command]
+async fn sql_params(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    positional: bool,
+) -> Result<Vec<String>, String> {
+    let caps = state.session(conn_id)?.capabilities();
+    let refs = alamo_core::params::find_params(&sql, caps.backslash_escapes, positional);
+    Ok(alamo_core::params::param_names(&refs))
+}
+
+/// A parameter's value as the dialog sends it.
+#[derive(Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum ParamValueIn {
+    Null,
+    Text(String),
+    Number(String),
+    Sql(String),
+}
+
+#[derive(Serialize)]
+struct BoundSpanOut {
+    sent_start: u32,
+    sent_len: u32,
+    written_start: u32,
+    written_len: u32,
+}
+
+#[derive(Serialize)]
+struct BoundOut {
+    sql: String,
+    spans: Vec<BoundSpanOut>,
+}
+
+/// `sql` with its parameters replaced by their values (§9.5.4): the text
+/// that runs, and where each value sits, to bring error positions back to
+/// the editor.
+#[tauri::command]
+async fn bind_sql_params(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    positional: bool,
+    values: HashMap<String, ParamValueIn>,
+) -> Result<BoundOut, String> {
+    use alamo_core::params::{bind_params, find_params, ParamValue};
+    let session = state.session(conn_id)?;
+    let refs = find_params(&sql, session.capabilities().backslash_escapes, positional);
+    let values = values
+        .into_iter()
+        .map(|(k, v)| {
+            let v = match v {
+                ParamValueIn::Null => ParamValue::Null,
+                ParamValueIn::Text(s) => ParamValue::Text(s),
+                ParamValueIn::Number(s) => ParamValue::Number(s),
+                ParamValueIn::Sql(s) => ParamValue::Sql(s),
+            };
+            (k, v)
+        })
+        .collect();
+    let bound = bind_params(&sql, &refs, &values, session.dialect().as_ref())?;
+    Ok(BoundOut {
+        sql: bound.sql,
+        spans: bound
+            .spans
+            .into_iter()
+            .map(|s| BoundSpanOut {
+                sent_start: s.sent_start,
+                sent_len: s.sent_len,
+                written_start: s.written_start,
+                written_len: s.written_len,
+            })
+            .collect(),
+    })
+}
+
 /// Conservative classification of the batch (§9.7.3), for the UI gates
 /// before execution: prod profiles, and `UPDATE`/`DELETE` without WHERE on
 /// every profile.
@@ -3799,6 +3878,8 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             reconnect,
             budget_stop,
             exec_error_decision,
+            sql_params,
+            bind_sql_params,
             fetch_window,
             sort_result,
             get_cell_full,

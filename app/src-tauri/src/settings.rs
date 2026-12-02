@@ -192,6 +192,13 @@ setting_enum!(OnErrorPref {
     Continue = "continue" => "Go on with the next statement",
 });
 
+// Query parameters (§9.5.4): which placeholders ask for a value.
+setting_enum!(ParamSyntax {
+    Off = "off" => "Off",
+    Named = "named" => ":name and ${name}",
+    All = "all" => ":name, ${name} and ?",
+});
+
 setting_enum!(PasswordPolicy {
     Keychain = "keychain" => "Save in the keychain when asked",
     Ask = "ask" => "Always ask, never save",
@@ -302,6 +309,8 @@ settings! {
             "\"Run the whole script\" has its own shortcut and always runs everything.";
         confirm_unfiltered_writes: bool = true, "Confirm UPDATE and DELETE without WHERE",
             "On production profiles the confirmation is always asked, whatever this setting.";
+        query_parameters: ParamSyntax = ParamSyntax::Named, "Query parameters",
+            "Before running, a dialog asks the value of each parameter and puts it in the text. Never inside strings or comments, never the :: of PostgreSQL. ? is off by default: on PostgreSQL it is also a JSON operator.";
         history_size: u32 [50..=2000] = 200, "Query history entries";
     }
     execution: Execution ("Execution", true) {

@@ -64,6 +64,19 @@ export type OutcomeOut =
   | { kind: "exported"; rows: number; path: string }
   | { kind: "skipped" };
 
+/// A query parameter's value (§9.5.4): NULL, a string literal, a checked
+/// number, or SQL written as is.
+export type ParamValue =
+  | { kind: "null" }
+  | { kind: "text"; value: string }
+  | { kind: "number"; value: string }
+  | { kind: "sql"; value: string };
+
+/// Where a value sits in the text sent and where its placeholder was in the
+/// text written, in code points.
+export type BoundSpan = { sent_start: number; sent_len: number; written_start: number; written_len: number };
+export type BoundSql = { sql: string; spans: BoundSpan[] };
+
 export type ExecEvent =
   | { type: "started"; exec_id: number; char_offsets: number[] }
   | { type: "statement_started"; exec_id: number; index: number }
@@ -687,6 +700,12 @@ export const ipc = {
   classifySql: (connId: number, sql: string) =>
     invoke<StatementClassOut[]>("classify_sql", { connId, sql }),
   /// Same splitter as execution: for "run the query under the cursor".
+  /// Query parameters to ask for (§9.5.4), once each, in order.
+  sqlParams: (connId: number, sql: string, positional: boolean) =>
+    invoke<string[]>("sql_params", { connId, sql, positional }),
+  /// `sql` with the parameters replaced by their values: the text to run.
+  bindSqlParams: (connId: number, sql: string, positional: boolean, values: Record<string, ParamValue>) =>
+    invoke<BoundSql>("bind_sql_params", { connId, sql, positional, values }),
   splitSql: (connId: number, sql: string) =>
     invoke<StatementRangeOut[]>("split_sql", { connId, sql }),
   /// Row estimate from EXPLAIN for the confirmation dialogs (§9.7): best-effort,
