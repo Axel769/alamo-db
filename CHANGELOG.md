@@ -17,6 +17,7 @@ Before launching "Release (alpha)": bump `version` in
 - SQL scripts, "Script" tab: every statement shows its text from the start (before, only the ones already reached), the one that is running shows the rows arrived so far, a paused one says "paused at N rows" instead of "running…", and times are whole milliseconds.
 - MySQL and MariaDB: a statement without warnings no longer costs a second trip to the server. On a slow link (SSH tunnel, remote server) short statements take about half the time.
 - MySQL and MariaDB on macOS and Linux: a connection always talks to its own server. Before, if a MySQL or MariaDB running on your computer used the same socket path as the remote server and accepted the same user and password, the connection could end up on the local one without saying so, also through an SSH tunnel. Windows was not affected.
+- MySQL and MariaDB: a CALL whose procedure fails after returning rows shows the error on the CALL. Before, the CALL looked successful and the error came out on the next statement, which was not run. The warnings of a procedure that returns several results are shown too.
 - SSH tunnel: large results arrive faster on a slow link. In our test, about 420 MB of rows over a link with 80 ms of latency took 36 seconds and now take 14 (10 without the tunnel).
 
 ## [0.1.0-alpha.20] - 2026-11-26

@@ -1552,6 +1552,7 @@ dialect's rules both would look like reads.
 | Warnings | asynchronous `NOTICE`/`WARNING` | explicit `SHOW WARNINGS` |
 | Error code | SQLSTATE | errno **+** SQLSTATE |
 | Half-consumed stream | portal, blocks vacuum | **occupies the connection** |
+| Several result sets from one statement | no | `CALL`: one per SELECT of the procedure, then an OK or the error that stopped it. Only the first is shown; the driver reads the rest before the statement ends, so a late error is the CALL's and the warning count is the last one (the next command would read them otherwise) |
 | Database change within session | **impossible** (needs a new connection) | `USE db` |
 | Binary format | per single column (Bind) | only with prepared statements |
 | Column source metadata | `table_oid` + `attnum` | `db` + `org_table` + `org_name` |

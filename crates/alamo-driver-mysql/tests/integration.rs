@@ -898,3 +898,61 @@ async fn never_knocks_on_the_local_socket_mariadb() {
     let url = require_url!(mariadb_url(), MARIADB_VAR);
     never_knocks_on_the_local_socket(&url, MARIADB_VAR).await;
 }
+
+/// A `CALL` answers with one result set per SELECT of the procedure, then
+/// an OK or the error that stopped it. Only the first set is shown (§11),
+/// but the whole answer is the CALL's: left on the connection it is read by
+/// the next command, which reports the procedure's error as its own while
+/// the CALL looks successful, and the warnings of the later sets are lost.
+async fn call_answer_ends_with_the_call(url: &str) {
+    use mysql_async::prelude::Queryable;
+    let mut s = MySession::connect_plain(url).await.expect("connection");
+    for ddl in [
+        "DROP PROCEDURE IF EXISTS alamo_call_late",
+        "CREATE PROCEDURE alamo_call_late() BEGIN \
+           SELECT 1 AS a; SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'late failure'; END",
+        "DROP PROCEDURE IF EXISTS alamo_call_sets",
+        "CREATE PROCEDURE alamo_call_sets() BEGIN \
+           SELECT 1 AS a; SELECT 2 AS b; SELECT CAST('x' AS SIGNED) AS c; END",
+    ] {
+        s.conn.query_drop(ddl).await.expect(ddl);
+    }
+
+    // Fails after its SELECT: the error is the CALL's, the rows stay (§7.3).
+    let (rs, out) = collect(&mut s, "CALL alamo_call_late()", FetchOptions::default()).await;
+    assert_eq!(rs.expect("result set").rows(), 1);
+    let error = out.error.expect("the procedure's error on the CALL");
+    assert!(error.message.contains("late failure"), "{error:?}");
+    assert_eq!(out.state, ResultSetState::Truncated);
+    let (rs, out) = collect(&mut s, "SELECT 42", FetchOptions::default()).await;
+    assert!(out.error.is_none(), "next statement: {:?}", out.error);
+    assert_eq!(rs.expect("result set").rows(), 1);
+
+    // Several sets, a warning in the last: the count read is the CALL's.
+    let (rs, out) = collect(&mut s, "CALL alamo_call_sets()", FetchOptions::default()).await;
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert_eq!(rs.expect("result set").rows(), 1);
+    let warnings = alamo_driver_mysql::fetch_warnings(&mut s.conn)
+        .await
+        .expect("show warnings");
+    assert!(!warnings.is_empty(), "the warning of the third SELECT");
+    let (rs, out) = collect(&mut s, "SELECT 42", FetchOptions::default()).await;
+    assert!(out.error.is_none(), "next statement: {:?}", out.error);
+    assert_eq!(rs.expect("result set").rows(), 1);
+
+    for name in ["alamo_call_late", "alamo_call_sets"] {
+        let _ = s.conn.query_drop(format!("DROP PROCEDURE {name}")).await;
+    }
+}
+
+#[tokio::test]
+async fn call_answer_ends_with_the_call_mysql() {
+    let url = require_url!(mysql_url(), MYSQL_VAR);
+    call_answer_ends_with_the_call(&url).await;
+}
+
+#[tokio::test]
+async fn call_answer_ends_with_the_call_mariadb() {
+    let url = require_url!(mariadb_url(), MARIADB_VAR);
+    call_answer_ends_with_the_call(&url).await;
+}

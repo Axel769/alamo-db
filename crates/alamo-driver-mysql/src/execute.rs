@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mysql_async::prelude::Queryable;
-use mysql_async::{Conn, Row, Value};
+use mysql_async::{Conn, QueryResult, Row, TextProtocol, Value};
 
 use alamo_core::chunk::{ChunkBuilder, ChunkLimits};
 use alamo_core::column::ColumnKind;
@@ -90,6 +90,25 @@ async fn ensure_single_statement(conn: &mut Conn, sql: &str) -> Result<(), MyErr
     }
 }
 
+/// Reads what is left of a statement's answer and returns the error it ends
+/// with, if any. A `CALL` answers with one result set per SELECT of the
+/// procedure, then an OK or the error that stopped it, and only the first
+/// set is shown (§11). Left unread, the rest is read by the next command on
+/// the connection: it would report the procedure's error as its own, and
+/// the warning count would be the first set's.
+async fn read_rest(qr: &mut QueryResult<'_, '_, TextProtocol>) -> Option<mysql_async::Error> {
+    loop {
+        match qr.next().await {
+            Ok(Some(_)) => {}
+            // The end of the last set: an error in place of the next one is
+            // kept by `mysql_async` and comes out at the next read.
+            Ok(None) if qr.is_empty() => return qr.next().await.err(),
+            Ok(None) => {}
+            Err(e) => return Some(e),
+        }
+    }
+}
+
 /// Executes in streaming: closed chunks delivered via `on_event`, pause on
 /// budget, cooperative stop via `control`. Same shape as the PG driver.
 /// `kill_query`: the `KILL QUERY` of this connection (see [`kill`]), awaited
@@ -115,6 +134,9 @@ pub async fn execute_streaming(
     let columns = qr.columns().filter(|c| !c.is_empty());
     let Some(columns) = columns else {
         let rows_affected = qr.affected_rows();
+        if let Some(e) = read_rest(&mut qr).await {
+            return Err(MyError::from(e));
+        }
         drop(qr);
         stats.total = started.elapsed();
         return Ok(StreamOutcome {
@@ -303,13 +325,28 @@ pub async fn execute_streaming(
     // drain reads the rows in flight meanwhile, up to the interruption
     // error: a server blocked on a full socket may only notice the KILL
     // once it can write again. A cancel has already sent it (§7.1); if the
-    // KILL does not get through, the drain reads the whole rest.
+    // KILL does not get through, the drain reads the whole rest. Its error
+    // is the interruption we asked for.
     if state != ResultSetState::Complete && error.is_none() {
-        let drain = async { while let Ok(Some(_)) = qr.next().await {} };
+        let drain = async {
+            read_rest(&mut qr).await;
+        };
         if state == ResultSetState::PartialCancelled {
             drain.await;
         } else {
             tokio::join!(kill_query, drain);
+        }
+    } else if error.is_none() {
+        // The first set is complete, the statement may not be: a procedure
+        // that fails after a SELECT has failed, with its rows kept (§7.3).
+        if let Some(e) = read_rest(&mut qr).await {
+            let db = MyError::from(e).into_db_error();
+            state = if db.is_cancellation() {
+                ResultSetState::PartialCancelled
+            } else {
+                ResultSetState::Truncated
+            };
+            error = Some(db);
         }
     }
     drop(qr);
