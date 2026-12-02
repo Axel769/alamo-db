@@ -11,6 +11,10 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
+## Unreleased
+
+- Table tab: clicking the sort arrows in a column header opens the column menu (Sort ascending, Sort descending, Clear sort, Filter), like in DBeaver, instead of sorting at once. The sort is always done by the server on the whole table: the "Sort only the fetched rows" items are gone.
+
 ## [0.1.0-alpha.21] - 2026-12-02
 
 - SQL tab: "Run and export to file…" in the menu next to Run sends the result straight to a file (CSV, TSV, JSON, INSERT) without loading it in the grid, so a very large table no longer stops at the memory limit. The status bar counts the rows written and Cancel stops it. With several statements, "Run all and export to file…" makes a new folder with one file per statement that returns rows. The file is written as name.part and takes its name only when complete: if the export is stopped or fails, the .part stays and a message says where it is.

@@ -46,7 +46,6 @@ export default function SqlResultPane({
     active: true,
     afterSave: "patch",
     reload: () => {},
-    localSort: null,
     onSaved: () => setSaved(Date.now()),
   });
   useEffect(() => {

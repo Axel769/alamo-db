@@ -1,7 +1,7 @@
 // Server-side sorting of the table tab (decision 10): list of columns in
 // priority order, turned into `ORDER BY a, b DESC` by the backend. Here
-// only the list transformations, no React: used by the chips, the header
-// menu and the header click.
+// only the list transformations, no React: used by the chips, the sort
+// panel and the header menu.
 import { OrderBy } from "./ipc";
 
 /// Only this column.
@@ -24,19 +24,6 @@ export function sortRemove(order: OrderBy[], column: string): OrderBy[] {
 /// Reverses the direction of a column already in the sort.
 export function sortFlip(order: OrderBy[], column: string): OrderBy[] {
   return order.map((o) => (o.column === column ? { column, desc: !o.desc } : o));
-}
-
-/// Header click, like DBeaver. Without Shift: only this column,
-/// ↑ → ↓ → no sort. With Shift: the column is appended (↑), then goes
-/// to ↓, then leaves the sort; the others stay.
-export function sortHeaderClick(order: OrderBy[], column: string, additive: boolean): OrderBy[] {
-  const cur = order.find((o) => o.column === column);
-  if (additive) {
-    if (!cur) return [...order, { column, desc: false }];
-    return cur.desc ? sortRemove(order, column) : sortFlip(order, column);
-  }
-  if (order.length === 1 && cur) return cur.desc ? [] : sortOnly(column, true);
-  return sortOnly(column, false);
 }
 
 /// Moves the column at position `from` to position `to` (priority

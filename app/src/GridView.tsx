@@ -105,13 +105,13 @@ type Props = {
   /// Paste (Cmd+V): rectangle of values from the clipboard anchored at the
   /// cell `[col, row]`. Raw strings: '' stays an empty string, never NULL.
   onPasteCells?: (row: number, col: number, values: string[][]) => void;
-  /// The scroll got near the last row (table tab: loads the next page).
+  /// The scroll got near the last row (loads the next page).
   /// Does not fire with the local sort active: the new rows would mix with
   /// the ones under the user's eyes.
   onNearEnd?: () => void;
-  /// Table tab: the header click sorts on the server (like DBeaver), the
-  /// local sort stays in the menu. Absent = SQL tab, where the click is the
-  /// local sort (the user's SQL is not rewritten, §5.2).
+  /// Table tab: the sort is only on the server, chosen from the header menu
+  /// (the sort zone opens it, like DBeaver). Absent = SQL tab, where the
+  /// click is the local sort (the user's SQL is not rewritten, §5.2).
   serverSort?: ServerSortProps;
   /// New rows not yet saved (table tab, "+ Row"), on a "new" background:
   /// the i-th right below view row `after[i]` (`rowLayout`), `cell(i, col)`
@@ -157,15 +157,6 @@ export type SortSpec = { col: number; desc: boolean };
 export type ServerSortProps = {
   /// Current server-side sort: arrows (and priority) in the headers.
   order: OrderBy[];
-  /// Header click; `additive` = ⌘/Ctrl or Shift (adds the column).
-  onHeaderSort: (col: number, additive: boolean) => void;
-  /// Local sort requested from the header menu: every request has a new
-  /// `nonce`; `desc: null` removes it.
-  /// Valid only for the given result set: an old request is not reapplied
-  /// to a new result (remount, reload).
-  localRequest: { resultId: number; col: number; desc: boolean | null; nonce: number } | null;
-  /// The local sort changed (also reset by a new result).
-  onLocalSortChange: (s: SortSpec | null) => void;
 };
 
 /// Rows from the end within which the next page is requested: early enough
@@ -436,38 +427,23 @@ export default function GridView({
 
   // Header click, like DBeaver: on the name the column is selected (Glide's
   // selection, ⌘/Ctrl adds, Shift extends); on the sort zone at the right
-  // end it sorts (decision 10). Table tab: server-side sort, ⌘/Ctrl+click or
-  // Shift+click adds the column. SQL tab: local sort, ascending → descending →
-  // natural.
+  // end (decision 10). Table tab: it opens the header menu, where the sort
+  // is chosen (a click never re-queries by itself). SQL tab: local sort,
+  // ascending → descending → natural.
   const onHeaderClicked = useCallback(
     (col: number, e: HeaderClickedEventArgs) => {
       if (e.localEventX < e.bounds.width - SORT_ZONE) return;
       e.preventDefault();
       if (serverSort) {
-        serverSort.onHeaderSort(col, e.shiftKey || e.metaKey || e.ctrlKey);
+        onHeaderContext?.(col, e.bounds.x, e.bounds.y + e.bounds.height);
         return;
       }
       if (sort?.col !== col) void applySort({ col, desc: false });
       else if (!sort.desc) void applySort({ col, desc: true });
       else void applySort(null);
     },
-    [sort, applySort, serverSort]
+    [sort, applySort, serverSort, onHeaderContext]
   );
-
-  // Local sort requested from the header menu (table tab).
-  const localNonce = serverSort?.localRequest?.nonce;
-  useEffect(() => {
-    const r = serverSort?.localRequest;
-    if (!r || r.resultId !== resultId) return;
-    void applySort(r.desc === null ? null : { col: r.col, desc: r.desc });
-    // Only on a new request (nonce), not at every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localNonce]);
-  const onLocalSortChange = serverSort?.onLocalSortChange;
-  useEffect(() => {
-    onLocalSortChange?.(sort);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sort]);
 
   // Stream grown with the view active: the permutation covers only the rows
   // of that time, it is recomputed on the current ones.
@@ -1828,14 +1804,11 @@ function fitColumns(
   return added;
 }
 
-/// Mark in the header. Local sort: ↑/↓ in the SQL tabs; in the table tab
-/// ⇡/⇣, so as not to confuse it with the server's. Server: ↑/↓ with the
-/// priority when there is more than one column (`date ↓1`, `id ↑2`).
+/// Mark in the header: ↑/↓ of the local sort (SQL tabs) or of the server's
+/// (table tab), with the priority when there is more than one column
+/// (`date ↓1`, `id ↑2`).
 function headerMark(name: string, i: number, local: SortSpec | null, server: OrderBy[] | undefined): string {
-  if (local?.col === i) {
-    if (server === undefined) return local.desc ? " ↓" : " ↑";
-    return local.desc ? " ⇣" : " ⇡";
-  }
+  if (local?.col === i) return local.desc ? " ↓" : " ↑";
   const k = server?.findIndex((o) => o.column === name) ?? -1;
   if (k < 0 || !server) return "";
   return (server[k].desc ? " ↓" : " ↑") + (server.length > 1 ? String(k + 1) : "");
