@@ -146,6 +146,181 @@ fn neutralize_formula(v: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// One result set rendered piece by piece: what opens it, each row, what
+/// closes it. `render` drives it over rows already loaded; the direct export
+/// of a query drives it over the chunks as they arrive, so header, JSON
+/// brackets and INSERT batches come out the same however the rows are cut.
+pub(crate) struct RowRenderer {
+    form: Form,
+    nl: &'static str,
+    written: u64,
+}
+
+/// What each format keeps between one row and the next.
+enum Form {
+    Delimited {
+        delim: char,
+        neutralize: bool,
+        quote_all: bool,
+    },
+    /// The column names as JSON keys, already escaped.
+    Json { keys: Vec<String> },
+    Insert {
+        /// `INSERT INTO t (a, b) VALUES`, the same in front of every batch.
+        head: String,
+        batch: usize,
+        in_batch: usize,
+    },
+}
+
+impl RowRenderer {
+    /// Writes what comes before the rows (the header row, the opening
+    /// bracket).
+    pub(crate) fn begin(
+        dialect: &dyn Dialect,
+        opts: &ExportOptions,
+        col_names: &[&str],
+        out: &mut dyn Write,
+    ) -> std::io::Result<RowRenderer> {
+        let nl = opts.line_ending.as_str();
+        let form = match opts.format {
+            ExportFormat::Tsv | ExportFormat::Csv => {
+                let delim = opts.delimiter();
+                let neutralize = opts.neutralize_formulas;
+                if opts.headers {
+                    let names: Vec<_> = col_names
+                        .iter()
+                        .map(|n| delimited_field(n, neutralize))
+                        .collect();
+                    let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
+                    write_delimited_row(out, &names, delim, opts.quote_all, nl)?;
+                }
+                Form::Delimited {
+                    delim,
+                    neutralize,
+                    quote_all: opts.quote_all,
+                }
+            }
+            ExportFormat::Json => {
+                out.write_all(b"[")?;
+                Form::Json {
+                    // serde_json escapes the keys.
+                    keys: col_names
+                        .iter()
+                        .map(|n| serde_json::to_string(n).expect("string"))
+                        .collect(),
+                }
+            }
+            ExportFormat::Insert => {
+                let table = quote_table(dialect, &opts.table_name);
+                let cols_sql = col_names
+                    .iter()
+                    .map(|n| dialect.quote_identifier(n))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Form::Insert {
+                    head: format!("INSERT INTO {table} ({cols_sql}) VALUES"),
+                    batch: opts.insert_batch.max(1),
+                    in_batch: 0,
+                }
+            }
+        };
+        Ok(RowRenderer {
+            form,
+            nl,
+            written: 0,
+        })
+    }
+
+    /// One row; `None` = NULL.
+    pub(crate) fn row(
+        &mut self,
+        dialect: &dyn Dialect,
+        cells: &[Option<String>],
+        out: &mut dyn Write,
+    ) -> std::io::Result<()> {
+        let nl = self.nl;
+        match &mut self.form {
+            Form::Delimited {
+                delim,
+                neutralize,
+                quote_all,
+            } => {
+                let fields: Vec<_> = cells
+                    .iter()
+                    .map(|c| delimited_field(c.as_deref().unwrap_or(""), *neutralize))
+                    .collect();
+                let fields: Vec<&str> = fields.iter().map(AsRef::as_ref).collect();
+                write_delimited_row(out, &fields, *delim, *quote_all, nl)?;
+            }
+            Form::Json { keys } => {
+                write!(out, "{}{nl}  {{", if self.written == 0 { "" } else { "," })?;
+                for (i, (key, v)) in keys.iter().zip(cells).enumerate() {
+                    if i > 0 {
+                        out.write_all(b", ")?;
+                    }
+                    out.write_all(key.as_bytes())?;
+                    out.write_all(b": ")?;
+                    match v {
+                        Some(s) => {
+                            let val = serde_json::to_string(s.as_str()).expect("string");
+                            out.write_all(val.as_bytes())?;
+                        }
+                        None => out.write_all(b"null")?,
+                    }
+                }
+                out.write_all(b"}")?;
+            }
+            Form::Insert {
+                head,
+                batch,
+                in_batch,
+            } => {
+                if *in_batch == 0 {
+                    out.write_all(head.as_bytes())?;
+                } else {
+                    out.write_all(b",")?;
+                }
+                write!(out, "{nl}  (")?;
+                for (i, v) in cells.iter().enumerate() {
+                    if i > 0 {
+                        out.write_all(b", ")?;
+                    }
+                    match v {
+                        Some(s) => out.write_all(dialect.quote_string_literal(s).as_bytes())?,
+                        None => out.write_all(b"NULL")?,
+                    }
+                }
+                out.write_all(b")")?;
+                *in_batch += 1;
+                if in_batch == batch {
+                    write!(out, ";{nl}")?;
+                    *in_batch = 0;
+                }
+            }
+        }
+        self.written += 1;
+        Ok(())
+    }
+
+    /// Writes what closes the result set and returns the rows written.
+    pub(crate) fn end(self, out: &mut dyn Write) -> std::io::Result<u64> {
+        let nl = self.nl;
+        match self.form {
+            Form::Delimited { .. } => {}
+            Form::Json { .. } => {
+                write!(out, "{}]{nl}", if self.written == 0 { "" } else { nl })?;
+            }
+            Form::Insert { in_batch, .. } => {
+                if in_batch > 0 {
+                    write!(out, ";{nl}")?;
+                }
+            }
+        }
+        Ok(self.written)
+    }
+}
+
 /// Exports the range `[row_start, row_end)` (columns `[col_start,
 /// col_end)`) of the result set to `out`. Returns the rows written.
 ///
@@ -165,105 +340,12 @@ pub fn render(
         .map(|m| m.name.as_str())
         .collect();
     let io = |e: std::io::Error| Box::new(DbError::internal(format!("write failed: {e}")));
-    let nl = opts.line_ending.as_str();
-
-    match opts.format {
-        ExportFormat::Tsv | ExportFormat::Csv => {
-            let delim = opts.delimiter();
-            let neutralize = opts.neutralize_formulas;
-            if opts.headers {
-                let names: Vec<_> = col_names
-                    .iter()
-                    .map(|n| delimited_field(n, neutralize))
-                    .collect();
-                let names: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
-                write_delimited_row(out, &names, delim, opts.quote_all, nl).map_err(io)?;
-            }
-            let mut written = 0u64;
-            for_each_row(live, &rows, &cols, |cells| {
-                let fields: Vec<_> = cells
-                    .iter()
-                    .map(|c| delimited_field(c.as_deref().unwrap_or(""), neutralize))
-                    .collect();
-                let fields: Vec<&str> = fields.iter().map(AsRef::as_ref).collect();
-                write_delimited_row(out, &fields, delim, opts.quote_all, nl)?;
-                written += 1;
-                Ok(())
-            })
-            .map_err(io)?;
-            Ok(written)
-        }
-        ExportFormat::Json => {
-            out.write_all(b"[").map_err(io)?;
-            let mut written = 0u64;
-            for_each_row(live, &rows, &cols, |cells| {
-                write!(out, "{}{nl}  {{", if written == 0 { "" } else { "," })?;
-                for (i, (name, v)) in col_names.iter().zip(cells).enumerate() {
-                    if i > 0 {
-                        out.write_all(b", ")?;
-                    }
-                    // serde_json escapes keys and values.
-                    let key = serde_json::to_string(name).expect("string");
-                    out.write_all(key.as_bytes())?;
-                    out.write_all(b": ")?;
-                    match v {
-                        Some(s) => {
-                            let val = serde_json::to_string(s.as_str()).expect("string");
-                            out.write_all(val.as_bytes())?;
-                        }
-                        None => out.write_all(b"null")?,
-                    }
-                }
-                out.write_all(b"}")?;
-                written += 1;
-                Ok(())
-            })
-            .map_err(io)?;
-            write!(out, "{}]{nl}", if written == 0 { "" } else { nl }).map_err(io)?;
-            Ok(written)
-        }
-        ExportFormat::Insert => {
-            let table = quote_table(dialect, &opts.table_name);
-            let cols_sql = col_names
-                .iter()
-                .map(|n| dialect.quote_identifier(n))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let batch = opts.insert_batch.max(1);
-            let mut written = 0u64;
-            let mut in_batch = 0usize;
-            for_each_row(live, &rows, &cols, |cells| {
-                if in_batch == 0 {
-                    write!(out, "INSERT INTO {table} ({cols_sql}) VALUES")?;
-                } else {
-                    out.write_all(b",")?;
-                }
-                write!(out, "{nl}  (")?;
-                for (i, v) in cells.iter().enumerate() {
-                    if i > 0 {
-                        out.write_all(b", ")?;
-                    }
-                    match v {
-                        Some(s) => out.write_all(dialect.quote_string_literal(s).as_bytes())?,
-                        None => out.write_all(b"NULL")?,
-                    }
-                }
-                out.write_all(b")")?;
-                written += 1;
-                in_batch += 1;
-                if in_batch == batch {
-                    write!(out, ";{nl}")?;
-                    in_batch = 0;
-                }
-                Ok(())
-            })
-            .map_err(io)?;
-            if in_batch > 0 {
-                write!(out, ";{nl}").map_err(io)?;
-            }
-            Ok(written)
-        }
-    }
+    let mut renderer = RowRenderer::begin(dialect, opts, &col_names, out).map_err(io)?;
+    for_each_row(live, &rows, &cols, |cells| {
+        renderer.row(dialect, cells, out)
+    })
+    .map_err(io)?;
+    renderer.end(out).map_err(io)
 }
 
 /// One result of a script export (§6.4: every statement keeps its own
@@ -569,6 +651,46 @@ mod tests {
         let n = render(&live, &dialect, opts, 0..live.rows(), 0..2, &mut out).unwrap();
         assert_eq!(n, 3);
         String::from_utf8(out).unwrap()
+    }
+
+    /// The direct export of a query hands the renderer one chunk at a time:
+    /// wherever the rows are cut, the bytes are the ones of a single pass
+    /// (one header, one pair of JSON brackets, INSERT batches across the cut).
+    #[test]
+    fn rows_fed_in_pieces_render_like_one_pass() {
+        let live = fixture();
+        let dialect = alamo_driver_postgres::PgDialect::default();
+        for format in [
+            ExportFormat::Csv,
+            ExportFormat::Tsv,
+            ExportFormat::Json,
+            ExportFormat::Insert,
+        ] {
+            let opts = ExportOptions {
+                format,
+                headers: true,
+                insert_batch: 2,
+                table_name: "t".into(),
+                ..ExportOptions::default()
+            };
+            let whole = render_str(&opts);
+            for cut in 0..=3 {
+                let mut out = Vec::new();
+                let mut r = RowRenderer::begin(&dialect, &opts, &["id", "note"], &mut out).unwrap();
+                for piece in [0..cut, cut..3] {
+                    for_each_row(&live, &piece, &(0..2), |cells| {
+                        r.row(&dialect, cells, &mut out)
+                    })
+                    .unwrap();
+                }
+                assert_eq!(r.end(&mut out).unwrap(), 3);
+                assert_eq!(
+                    String::from_utf8(out).unwrap(),
+                    whole,
+                    "{format:?} cut at {cut}"
+                );
+            }
+        }
     }
 
     #[test]
