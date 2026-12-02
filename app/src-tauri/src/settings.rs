@@ -299,7 +299,7 @@ settings! {
     }
     execution: Execution ("Execution", true) {
         sql_pause_rows: u32 [50..=100_000] = 200, "Rows fetched before the SQL tab pauses",
-            "Scrolling to the bottom brings another page; \"Load all\" removes the pause. The SQL is never rewritten.";
+            "Scrolling to the bottom brings another page; \"Load all\" removes the pause. In a script only the last statement pauses: the ones before it load in full. The SQL is never rewritten.";
         table_page_rows: u32 [100..=10_000] = 500, "Rows per page of a table tab";
         memory_budget_mb: u32 [64..=8192] = 384, "Memory per result set (MB)",
             "The fetch pauses when a result set reaches this size; the rows already loaded stay.";

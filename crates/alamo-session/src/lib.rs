@@ -57,7 +57,8 @@ pub use txn::TxnStateOut;
 pub struct LimitsIn {
     /// SQL tab (like DBeaver): after this many rows the fetch stops;
     /// scrolling to the bottom brings another page, "Load all" removes the
-    /// pause. The SQL is not rewritten (§5.2): no `LIMIT` added.
+    /// pause. In a script only the last statement pauses (§5.1). The SQL is
+    /// not rewritten (§5.2): no `LIMIT` added.
     pub pause_rows: u64,
     /// Page of the table tab (§9.5): the first page arrives with
     /// `fetch_table`, the following ones are appended with

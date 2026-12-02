@@ -908,7 +908,7 @@ const IT: Record<string, string> = {
   "Query history entries": "Voci della cronologia query",
   "Execution": "Esecuzione",
   "Rows fetched before the SQL tab pauses": "Righe scaricate prima che la tab SQL si fermi",
-  "Scrolling to the bottom brings another page; \"Load all\" removes the pause. The SQL is never rewritten.": "Scorrendo in fondo arriva un'altra pagina; \"Carica tutto\" toglie la pausa. L'SQL non viene mai riscritto.",
+  "Scrolling to the bottom brings another page; \"Load all\" removes the pause. In a script only the last statement pauses: the ones before it load in full. The SQL is never rewritten.": "Scorrendo in fondo arriva un'altra pagina; \"Carica tutto\" toglie la pausa. In uno script si ferma solo l'ultima istruzione: quelle prima vengono caricate per intero. L'SQL non viene mai riscritto.",
   "Rows per page of a table tab": "Righe per pagina di una tab tabella",
   "Memory per result set (MB)": "Memoria per result set (MB)",
   "The fetch pauses when a result set reaches this size; the rows already loaded stay.": "Il fetch si ferma quando un result set raggiunge questa dimensione; le righe già caricate restano.",
