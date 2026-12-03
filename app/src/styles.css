@@ -2262,6 +2262,31 @@ body,
   color: var(--ui-danger);
 }
 
+/* Results kept from earlier runs (§9.5.7): the pin in place of the number,
+   a × to let them go. */
+.stmt-tab.pinned .stmt-tab-n {
+  color: var(--cell-selection-border);
+  align-self: center;
+  display: inline-flex;
+}
+
+.stmt-tab-n svg {
+  vertical-align: -1px;
+}
+
+.stmt-tab-close {
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  border-radius: 3px;
+  color: var(--cell-muted-fg);
+}
+
+.stmt-tab-close:hover {
+  color: var(--cell-fg);
+  background: var(--chrome-hover);
+}
+
 .crash-screen {
   max-width: 640px;
   margin: 12vh auto 0;
@@ -2891,6 +2916,42 @@ ul.transfer-hint {
 
 .small-dialog .dialog-body {
   font-size: 13px;
+}
+
+/* Query parameters (§9.5.4): name, kind, value per row. */
+.params-grid {
+  display: grid;
+  gap: 6px;
+  max-height: 50vh;
+  overflow: auto;
+}
+
+.params-row {
+  display: grid;
+  grid-template-columns: minmax(72px, max-content) 140px 1fr;
+  gap: 8px;
+  align-items: center;
+}
+
+.params-row select,
+.params-row input {
+  font: inherit;
+  font-size: 13px;
+  padding: 5px 8px;
+  border: 1px solid var(--cell-divider);
+  border-radius: 6px;
+  background: var(--state-normal);
+  color: var(--cell-fg);
+  min-width: 0;
+}
+
+.params-row input:disabled {
+  opacity: 0.6;
+}
+
+.params-help {
+  margin-top: 10px;
+  font-size: 12px;
 }
 
 .small-dialog .quit-pending .muted {
@@ -5019,6 +5080,41 @@ button.profile-pill:hover {
   background: var(--cell-muted-fg);
 }
 
+/* Pin of the result (§9.5.7), at the right end of the handle. */
+.results-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-right: 6px;
+  cursor: default;
+}
+
+.results-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--cell-muted-fg);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.results-pin:hover {
+  color: var(--cell-fg);
+  border-color: var(--cell-border);
+}
+
+.results-pin.on {
+  color: var(--cell-selection-border);
+  border-color: color-mix(in oklab, var(--cell-selection-border) 45%, transparent);
+}
+
 .query-bar {
   display: flex;
   align-items: center;
@@ -5885,4 +5981,190 @@ button.profile-pill:hover {
   .welcome > * {
     animation-name: overlay-in; /* only the fade, no movement */
   }
+}
+
+/* SQL file of the tab (§9.5.2): name, unsaved mark and the File menu. */
+.file-group {
+  position: relative;
+  margin-left: auto;
+}
+
+.file-group .run-menu {
+  left: auto;
+  right: 0;
+}
+
+.file-chip {
+  max-width: 260px;
+}
+
+.file-chip .file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-dirty {
+  color: var(--type-structured);
+}
+
+/* Files dragged onto the window (§9.5.2). */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  background: color-mix(in oklab, var(--cell-panel-bg) 70%, transparent);
+  border: 2px dashed var(--cell-selection-border);
+}
+
+.drop-overlay > div {
+  padding: 10px 16px;
+  border-radius: 6px;
+  background: var(--cell-panel-bg);
+  box-shadow: var(--shadow-pop);
+  font-weight: 600;
+}
+
+.file-recent {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.file-recent-dir {
+  max-width: 320px;
+  color: var(--cell-muted-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+/* ------------------------------------------------- execution plan (§9.5.5) */
+
+.plan-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--cell-border);
+}
+
+.plan-bar .plan-kind {
+  font-weight: 600;
+  color: var(--cell-fg);
+}
+
+.plan-view {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+
+.plan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--cell-fg);
+}
+
+.plan-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  font-weight: 600;
+  padding: 5px 10px;
+  background: var(--state-alt);
+  border-bottom: 1px solid var(--cell-divider);
+  white-space: nowrap;
+}
+
+.plan-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--cell-border);
+  vertical-align: top;
+}
+
+.plan-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.plan-table tr.plan-warm td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in oklab, var(--ui-danger) 45%, transparent);
+}
+
+.plan-table tr.plan-hot td:first-child {
+  box-shadow: inset 3px 0 0 var(--ui-danger);
+}
+
+.plan-table tr.plan-never {
+  opacity: 0.55;
+}
+
+.plan-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.plan-arrow {
+  color: var(--cell-muted-fg);
+  font-weight: normal;
+}
+
+.plan-detail {
+  color: var(--cell-muted-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.plan-badge {
+  font-size: 11px;
+  font-weight: normal;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--state-alt);
+  color: var(--cell-muted-fg);
+}
+
+.plan-badge.warn {
+  color: var(--ui-danger);
+}
+
+.plan-share {
+  position: relative;
+  display: inline-block;
+  width: 72px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--state-alt);
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.plan-share-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--cell-selection-border);
+  opacity: 0.35;
+}
+
+.plan-hot .plan-share-bar {
+  background: var(--ui-danger);
+  opacity: 0.45;
+}
+
+.plan-share-text {
+  position: relative;
+  padding: 0 4px;
+  font-size: 11px;
 }

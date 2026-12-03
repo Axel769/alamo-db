@@ -110,7 +110,9 @@ export async function savePendingEdits(tabId: string): Promise<ErrorOut | null> 
 
 // ------------------------------------------------ Save / Discard / Cancel
 
-type UnsavedRequest = { tabIds: string[]; resolve: (proceed: boolean) => void };
+/// `files`: the tabs are about to close, so an unsaved SQL file counts too
+/// (anything else keeps the tab, and its text is in the autosave).
+type UnsavedRequest = { tabIds: string[]; files: boolean; resolve: (proceed: boolean) => void };
 
 /// Request in progress: `UnsavedDialog` (mounted in Studio) shows it.
 export const useUnsaved = create<{ req: UnsavedRequest | null }>(() => ({ req: null }));
@@ -118,16 +120,16 @@ export const useUnsaved = create<{ req: UnsavedRequest | null }>(() => ({ req: n
 /// Before an action that would lose the pending edits of these tabs: if
 /// there are any, asks Save / Discard / Cancel. `true` = one can proceed
 /// (saved or discarded), `false` = the user cancelled.
-export function guardUnsaved(tabIds: string[]): Promise<boolean> {
+export function guardUnsaved(tabIds: string[], files = false): Promise<boolean> {
   const s = useStore.getState();
   const dirty = tabIds.filter((id) => {
     const tab = s.tabs.find((t) => t.id === id);
-    return tab !== undefined && unsavedCount(tab) > 0;
+    return tab !== undefined && (unsavedCount(tab) > 0 || (files && !!tab.file?.dirty));
   });
   if (dirty.length === 0) return Promise.resolve(true);
   // One question at a time: a second action in the meantime does not start.
   if (useUnsaved.getState().req) return Promise.resolve(false);
-  return new Promise((resolve) => useUnsaved.setState({ req: { tabIds: dirty, resolve } }));
+  return new Promise((resolve) => useUnsaved.setState({ req: { tabIds: dirty, files, resolve } }));
 }
 
 /// Tabs with pending edits among the given ones (all if omitted).

@@ -8,7 +8,7 @@ import { EditorState } from "@codemirror/state";
 import { guardUnsaved } from "./pending";
 import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
-import { ipc, normalizeTableQuery, TableQuery } from "./ipc";
+import { ipc, normalizeTableQuery, ParamValue, TableQuery } from "./ipc";
 import { dropCache } from "./rowCache";
 import { connForDatabase, openDatabasePageOn } from "./databases";
 import {
@@ -23,6 +23,7 @@ import {
   rememberOpenedDb,
   tabGroup,
   TableRef,
+  TabFile,
   TabUi,
   useStore,
 } from "./store";
@@ -45,6 +46,10 @@ type PersistedTab = {
   /// Database of the SQL tab (MySQL). Absent in earlier workspaces: null,
   /// the tab takes the connection's at the first execution.
   db?: string | null;
+  /// SQL file of the tab (§9.5.2). Its text is the autosave's, saved or not.
+  file?: TabFile | null;
+  /// Last query parameter values (§9.5.4). Absent in earlier workspaces.
+  params?: Record<string, ParamValue>;
 };
 type Workspace = { tabs: PersistedTab[]; active: string; next: number };
 
@@ -92,13 +97,27 @@ export function tabSql(id: string): string {
 const AUTOSAVE_DEBOUNCE_MS = 800;
 let saveTimer: number | undefined;
 
+/// Edits per tab since the start: a file save compares the count before
+/// and after writing, so typing meanwhile leaves the tab modified.
+const edits = new Map<string, number>();
+
+export function editCount(id: string): number {
+  return edits.get(id) ?? 0;
+}
+
+/// On every change of the active tab's text.
 export function scheduleAutosave(): void {
   const s = useStore.getState();
   const id = s.activeTabId;
   if (!id) return;
+  edits.set(id, editCount(id) + 1);
   // Editing a preview makes it permanent (§9.5): there is work inside.
   const tab = s.tabs.find((t) => t.id === id);
   if (tab?.preview) makePermanent(id);
+  if (tab?.file && !tab.file.dirty) {
+    s.setFile(id, { ...tab.file, dirty: true });
+    persistWorkspace();
+  }
   window.clearTimeout(saveTimer);
   saveTimer = window.setTimeout(() => flushAutosave(id), AUTOSAVE_DEBOUNCE_MS);
 }
@@ -135,6 +154,8 @@ export function persistWorkspace(): void {
         tableQuery: t.tableQuery,
         profileId: t.profileId,
         db: t.db,
+        file: t.file,
+        params: t.params,
       })),
       active: s.activeTabId,
       next: s.nextTabId,
@@ -191,7 +212,7 @@ export async function loadWorkspace(): Promise<void> {
         );
         // Workspaces saved before the WHERE bar or the multi-column sort.
         const tableQuery = t.tableQuery ? normalizeTableQuery(t.tableQuery) : tab.tableQuery;
-        return { ...tab, pinned: t.pinned ?? false, tableQuery };
+        return { ...tab, pinned: t.pinned ?? false, tableQuery, file: t.file ?? null, params: t.params ?? {} };
       }),
       active,
       ws.tabs.length === 0 ? 0 : ws.next
@@ -297,6 +318,17 @@ export function newSqlTabFromContext(): string {
   return newSqlTab();
 }
 
+/// The text of a SQL tab replaced from outside the editor (its file read
+/// again, §9.5.2): a fresh state, so undo does not go back to the old text
+/// and no edit is counted.
+export function replaceTabText(id: string, text: string): void {
+  if (!editor) return;
+  const st = editor.newState(text, onRun, onDocChanged);
+  states.set(id, st);
+  if (useStore.getState().activeTabId === id) editor.setState(st);
+  void ipc.autosaveSet(id, text);
+}
+
 export function activateTab(id: string): void {
   const s = useStore.getState();
   if (!s.tabs.some((t) => t.id === id)) return;
@@ -328,6 +360,7 @@ export function closeTab(id: string): void {
   if (!tab || tab.running) return;
   releaseTabResults(tab);
   states.delete(id);
+  edits.delete(id);
   void ipc.autosaveDelete(id);
   s.closeTab(id);
   const cur = useStore.getState();
@@ -348,7 +381,7 @@ export function releaseTabResults(tab: TabUi): void {
   // Disconnected tab (connId null): the session is already dead and the
   // result sets with it — nothing to release.
   if (tab.connId === null) return;
-  for (const stmt of tab.statements) {
+  for (const stmt of [...tab.statements, ...tab.pins.map((p) => p.st)]) {
     if (stmt.resultId !== null) {
       void ipc.releaseResult(tab.connId, stmt.resultId);
       dropCache(tab.connId, stmt.resultId);
@@ -482,9 +515,9 @@ export function closeOthers(id: string): void {
 }
 
 /// Closes the tabs after the Save / Discard / Cancel question, if any has
-/// unsaved grid edits. Cancel = none of them closes.
+/// unsaved grid edits or an unsaved file. Cancel = none of them closes.
 export async function closeTabsGuarded(ids: string[]): Promise<void> {
-  if (ids.length === 0 || !(await guardUnsaved(ids))) return;
+  if (ids.length === 0 || !(await guardUnsaved(ids, true))) return;
   for (const id of ids) closeTab(id);
 }
 

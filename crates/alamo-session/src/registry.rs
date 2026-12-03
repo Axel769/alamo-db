@@ -13,10 +13,11 @@ use alamo_core::meta::{ColumnMeta, StatsAccumulator};
 use alamo_core::result_set::{ResultSet, ResultSetBuilder, ResultSetState};
 use alamo_core::window::{Window, WINDOW_CELL_TRUNCATE};
 use alamo_driver_postgres::{StopReason, StreamControl};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::AbortHandle;
 
 use crate::driver::Canceller;
+use crate::ErrorDecision;
 
 /// A result set readable **during** streaming.
 ///
@@ -563,6 +564,8 @@ struct ExecEntry {
     /// so the watchdog of an old pause does not stop the new one.
     paused: bool,
     pause_gen: u64,
+    /// A failed statement waits for the user (§6.4, `OnError::Ask`).
+    decision: Option<oneshot::Sender<ErrorDecision>>,
 }
 
 #[derive(Default)]
@@ -611,6 +614,7 @@ impl Registry {
                 live: None,
                 paused: false,
                 pause_gen: 0,
+                decision: None,
             },
         );
         Some(id)
@@ -707,6 +711,11 @@ impl Registry {
                 ExecState::Pending | ExecState::Running => {
                     e.state = ExecState::Cancelling;
                     e.paused = false;
+                    // Waiting on a failed statement: nothing runs on the
+                    // server, the script just stops.
+                    if let Some(tx) = e.decision.take() {
+                        let _ = tx.send(ErrorDecision::Stop);
+                    }
                     (Some(Arc::clone(&e.cancel)), e.control.clone())
                 }
                 _ => return,
@@ -729,6 +738,30 @@ impl Registry {
         });
     }
 
+    /// The execution waits for the user's answer to a failed statement
+    /// (§6.4); the receiver gets it, or `Stop` from a cancel.
+    pub(crate) fn wait_decision(&self, exec_id: u64) -> oneshot::Receiver<ErrorDecision> {
+        let (tx, rx) = oneshot::channel();
+        if let Some(e) = self.execs.lock().unwrap().get_mut(&exec_id) {
+            e.decision = Some(tx);
+        }
+        rx
+    }
+
+    /// The answer to `ExecEvent::ErrorPaused`. Once: a second click finds
+    /// nothing waiting and does nothing.
+    pub fn decide_on_error(&self, exec_id: u64, decision: ErrorDecision) {
+        let tx = self
+            .execs
+            .lock()
+            .unwrap()
+            .get_mut(&exec_id)
+            .and_then(|e| e.decision.take());
+        if let Some(tx) = tx {
+            let _ = tx.send(decision);
+        }
+    }
+
     /// Answer to the banner of §5.
     pub fn budget_resume(&self, exec_id: u64) {
         self.clear_paused(exec_id);
@@ -748,8 +781,11 @@ impl Registry {
         }
     }
 
+    /// Also the Stop of a script waiting on a failed statement (§6.4): the
+    /// app frees a paused sticky with this, whichever pause it is.
     pub fn budget_stop(&self, exec_id: u64) {
         self.clear_paused(exec_id);
+        self.decide_on_error(exec_id, ErrorDecision::Stop);
         self.send_control(exec_id, StreamControl::Stop(StopReason::UserStopped));
     }
 

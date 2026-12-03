@@ -70,6 +70,7 @@ impl Dialect for MyDialect {
             supports_default_values: false,
             insert_returning: false,
             read_only_txn: false,
+            error_aborts_txn: false,
             supports_copy: false,
             editable_without_pk: false,
             can_cancel: self.can_cancel,

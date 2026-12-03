@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { ProdTag } from "./ProdTag";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ipc, AutocompleteOut, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
+import { ipc, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
 import { keyHint, useAction, withKey } from "./keymap";
@@ -23,14 +23,20 @@ import {
   savedOpenedDb,
   unsavedCount,
   stickyRunningTab,
+  isPaused,
+  statementText,
   tableMayHaveMore,
   ConnUi,
+  PinnedResult,
   StatementUi,
   TabUi,
   TxnUi,
 } from "./store";
 import ConnectDialog from "./ConnectDialog";
 import ExplainEstimate from "./ExplainEstimate";
+import FileMenu from "./FileMenu";
+import { formatNoteText } from "./formatNote";
+import { checkActiveFile, installFileWatch, openSqlFile, reloadTabFile, saveActiveFile, saveTabFile, useFileNote } from "./sqlFiles";
 import SettingsDialog from "./SettingsDialog";
 import SshProfilesDialog, { SshPick } from "./SshProfilesDialog";
 import ConnectionsPanel from "./ConnectionsPanel";
@@ -42,7 +48,7 @@ import { recordHistory } from "./history";
 import TabBar from "./TabBar";
 import TableTab from "./TableTab";
 import { freeSticky, stopExecution } from "./sticky";
-import { ErrorPanel, resultIncomplete, singleSourceTable } from "./ResultPane";
+import { ErrorPanel, resultIncomplete, singleSourceTable, StatementPane } from "./ResultPane";
 import SqlResultPane from "./SqlResultPane";
 import { ExportDialog } from "./ExportDialog";
 import { dropCache } from "./rowCache";
@@ -57,18 +63,22 @@ import {
   disconnectConn,
   flushAutosave,
   loadWorkspace,
+  makePermanent,
   newSqlTab,
   newSqlTabFromContext,
+  openTablePreview,
   persistWorkspace,
   registerEditor,
   scheduleAutosave,
   unregisterEditor,
 } from "./tabs";
-import { IconChevronDown, IconChevronUp, IconDatabase, IconExport, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
+import { IconChevronDown, IconChevronUp, IconDatabase, IconExport, IconFormat, IconPin, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
 import { connColor } from "./connColor";
 import logoUrl from "../src-tauri/icons/icon.png";
 import DbPicker from "./DbPicker";
 import UnsavedDialog from "./UnsavedDialog";
+import ParamsDialog from "./ParamsDialog";
+import { bindForRun, toWritten } from "./queryParams";
 import UpdateDialog from "./UpdateDialog";
 import TxnLogDialog from "./TxnLogDialog";
 import { dirtyTabIds, guardUnsaved } from "./pending";
@@ -377,10 +387,10 @@ function StudioInner() {
   const anyRunning = stickyTab !== undefined;
   // Execution stopped on the pause (Continue / Stop): Run stays enabled and
   // stops it itself (see `run`).
-  const stickyPaused = stickyTab?.statements.some((x) => x.budgetPaused) ?? false;
+  const stickyPaused = stickyTab?.statements.some(isPaused) ?? false;
   // The active tab is paused (row pages or memory budget): it is not
   // working — no spinner, timer or progress thread.
-  const tabPaused = tab?.statements.find((x) => x.budgetPaused);
+  const tabPaused = tab?.statements.find(isPaused);
   const tabWorking = !!tab?.running && !tabPaused;
   // Stop or Cancel sent, the server has not let go yet.
   const tabStopping = !!tab?.running && !!tab.stoppingSince;
@@ -655,20 +665,38 @@ function StudioInner() {
   /// Real execution: releases the previous results and fires the execute.
   /// Separate from `run` because on prod profiles the confirmation sits in
   /// between. With `toFile`, the direct export (§5): the rows go to disk.
-  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions) => {
+  /// `explain`: "Explain plan" instead (§9.5.5), with ANALYZE when true.
+  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions, bound?: Bound, explain?: boolean) => {
     const s = useStore.getState();
     const tab = s.tabs.find((t) => t.id === tabId);
     if (!tab || tab.connId !== connId || stickyRunningTab(s, connId)) return;
     if (unsavedCount(tab) > 0) return;
     const release = () => {
       for (const st of tab.statements) {
-        if (st.resultId !== null) {
+        // A pinned result stays (§9.5.7): startExecution keeps it.
+        if (st.resultId !== null && !st.pinned) {
           void ipc.releaseResult(connId, st.resultId);
           dropCache(connId, st.resultId);
         }
       }
     };
-    const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
+    // A DDL changes what the editor's catalog should hold (suggestions,
+    // unknown names, §9.5.6): it is read again when the run ends.
+    const ddl =
+      explain === undefined
+        ? ipc
+            .classifySql(connId, sql)
+            .then((cs) => cs.some((c) => c.class === "ddl"))
+            .catch(() => false)
+        : Promise.resolve(false);
+    const onEvent = (ev: ExecEvent) => {
+      useStore.getState().handleEvent(connId, ev);
+      if (ev.type === "finished") {
+        void ddl.then((yes) => {
+          if (yes) void queryClient.invalidateQueries({ queryKey: ["autocomplete", connId] });
+        });
+      }
+    };
     try {
       setExecError(null);
       let execId: number;
@@ -681,13 +709,14 @@ function StudioInner() {
         execId = started;
       } else {
         release();
-        execId = await ipc.execute(connId, sql, onEvent);
+        execId = explain === undefined ? await ipc.execute(connId, sql, onEvent) : await ipc.explain(connId, sql, explain, onEvent);
       }
-      useStore.getState().startExecution(tabId, execId, "sticky", sql, base);
+      useStore.getState().startExecution(tabId, execId, "sticky", sql, base, bound?.spans);
       setResultsCollapsed((c) => (c[tabId] ? { ...c, [tabId]: false } : c));
       // Only executions that really started go into the history: a rejected
       // execute (or one blocked by the prod gate) is not history.
-      recordHistory(connId, sql);
+      // With parameters, the text as written: it runs again with new values.
+      if (explain === undefined) recordHistory(connId, bound?.written ?? sql);
     } catch (e) {
       setExecError(asErrorOut(e));
     }
@@ -708,23 +737,51 @@ function StudioInner() {
   /// "selection" = selection or everything, "all" = the whole text (⇧⌘↩ /
   /// "Run all"). Without one, what the setting says ⌘↵ does. `toFile`: the
   /// same run, same checks and confirmations, ending in the export dialog.
-  const run = useCallback(async (mode: RunMode = setting("editor.run_shortcut"), toFile = false) => {
-    const s = useStore.getState();
-    const tab = activeTab(s);
+  /// What a run and an explain share before they start: the active SQL
+  /// tab ready on its connection (sticky free, alive, its database), and
+  /// the text to send. `null` = nothing to do, or a banner says why.
+  const prepareRun = useCallback(async (mode: RunMode) => {
+    const tab = activeTab(useStore.getState());
     // One editor execution at a time PER connection (§3). Table tabs do not
     // execute from the editor; neither does a disconnected tab.
-    if (!tab || tab.kind !== "sql" || tab.connId === null) return;
+    if (!tab || tab.kind !== "sql" || tab.connId === null) return null;
     const connId = tab.connId;
     // §9.5.1: a run releases the results the pending edits belong to.
-    if (!(await guardUnsaved([tab.id]))) return;
-    if (!(await stickyReady(connId))) return;
-    if (!(await ensureLive(connId))) return;
-    if (!(await syncDb(connId, tab.id))) return;
+    if (!(await guardUnsaved([tab.id]))) return null;
+    if (!(await stickyReady(connId))) return null;
+    if (!(await ensureLive(connId))) return null;
+    if (!(await syncDb(connId, tab.id))) return null;
     editorRef.current?.clearError();
     flushAutosave();
     const toRun = await editorRef.current?.sqlToRun(mode);
-    if (!toRun || !toRun.sql.trim()) return;
-    const { sql, offset: base } = toRun;
+    if (!toRun || !toRun.sql.trim()) return null;
+    // §9.5.4: the parameters get their values before any check, so the
+    // gates judge the text that will run.
+    let sent: BoundSql | null;
+    try {
+      sent = await bindForRun(connId, tab.id, toRun.sql);
+    } catch (e) {
+      setExecError(asErrorOut(e));
+      return null;
+    }
+    if (!sent) return null;
+    const bound: Bound | undefined = sent.spans.length > 0 ? { written: toRun.sql, spans: sent.spans } : undefined;
+    return { tab, connId, sql: sent.sql, base: toRun.offset, bound };
+  }, [ensureLive, stickyReady, syncDb]);
+
+  /// "Explain plan" (§9.5.5) of the statement at the cursor, or the
+  /// selection. Nothing is written: ANALYZE is refused for a write.
+  const explainPlan = useCallback(async (analyze: boolean) => {
+    const ready = await prepareRun("current");
+    if (!ready) return;
+    await doExecute(ready.connId, ready.tab.id, ready.sql, ready.base, undefined, ready.bound, analyze);
+  }, [doExecute, prepareRun]);
+
+  const run = useCallback(async (mode: RunMode = setting("editor.run_shortcut"), toFile = false) => {
+    const ready = await prepareRun(mode);
+    if (!ready) return;
+    const { tab, connId, sql, base, bound } = ready;
+    const s = useStore.getState();
 
     // §9.7: on a prod profile, confirmation at the first write of the
     // transaction (decision 8) and ALWAYS on irreversible operations — even
@@ -745,6 +802,7 @@ function StudioInner() {
             tabId: tab.id,
             sql,
             base,
+            bound,
             toFile,
             firstWrite: false,
             irreversible: [],
@@ -774,6 +832,7 @@ function StudioInner() {
               tabId: tab.id,
               sql,
               base,
+              bound,
               toFile,
               firstWrite: false,
               irreversible: [],
@@ -798,6 +857,7 @@ function StudioInner() {
               tabId: tab.id,
               sql,
               base,
+              bound,
               toFile,
               firstWrite,
               irreversible: irreversible.map((c) => statementSnippet(sql, classes, c)),
@@ -815,9 +875,9 @@ function StudioInner() {
         console.error(e);
       }
     }
-    if (toFile) await askExport({ connId, tabId: tab.id, sql, base });
-    else await doExecute(connId, tab.id, sql, base);
-  }, [askExport, doExecute, ensureLive, stickyReady, syncDb]);
+    if (toFile) await askExport({ connId, tabId: tab.id, sql, base, bound });
+    else await doExecute(connId, tab.id, sql, base, undefined, bound);
+  }, [askExport, doExecute, prepareRun]);
 
   // §9.7: explicit commit/rollback on the active connection's sticky.
   const txnAction = useCallback(async (action: "commit" | "rollback") => {
@@ -846,10 +906,10 @@ function StudioInner() {
   useEffect(() => {
     if (!editorHost.current || editorRef.current) return;
     const editor = new SqlEditor(editorHost.current, (mode) => void run(mode), "", scheduleAutosave);
-    // Statement boundaries from the Rust splitter, on the active tab's
-    // connection: without a connection they are not computed (everything
-    // will be executed).
-    editor.splitter = async (sql) => {
+    // Statement boundaries from the Rust splitter and the query parameters,
+    // on the active tab's connection: without a connection they are not
+    // computed (everything will be executed).
+    editor.outline = async (sql) => {
       const s = useStore.getState();
       const tab = activeTab(s);
       if (!tab || tab.kind !== "sql" || tab.connId === null) return null;
@@ -861,13 +921,22 @@ function StudioInner() {
         u16 += ch.length;
       }
       cps.push(u16);
-      const ranges = await ipc.splitSql(tab.connId, sql);
-      return ranges.map((r) => ({ from: cps[r.char_offset], to: cps[r.char_offset + r.char_len] }));
+      const out = await ipc.editorOutline(tab.connId, sql, setting("editor.query_parameters"));
+      const toRange = (r: { char_offset: number; char_len: number }) => ({ from: cps[r.char_offset], to: cps[r.char_offset + r.char_len] });
+      return { ranges: out.statements.map(toRange), params: out.params.map(toRange) };
     };
     editor.onContext = setRunCtx;
     editorRef.current = editor;
+    editor.onFormat = () => void formatSqlRef.current();
+    editor.onOpenTable = (schema, table) => {
+      const tab = activeTab(useStore.getState());
+      if (tab?.connId != null) makePermanent(openTablePreview(tab.connId, schema, table));
+    };
     registerEditor(editor, (mode) => void run(mode), scheduleAutosave);
-    void loadWorkspace().then(() => setWorkspaceReady(true));
+    void loadWorkspace().then(() => {
+      setWorkspaceReady(true);
+      void checkActiveFile();
+    });
     return () => {
       unregisterEditor();
       editor.destroy();
@@ -927,6 +996,26 @@ function StudioInner() {
   // Search in the text of the active SQL tab. Inside CodeMirror its keymap
   // handles it; here the case where the focus is elsewhere (grid, buttons)
   // but the tab is a query.
+  // "Format SQL" (⇧⌘F): the editor's shortcut, the button and the palette.
+  // What was left as written is said in a banner.
+  const [formatNote, setFormatNote] = useState<string | null>(null);
+  const formatSql = async () => {
+    const ed = editorRef.current;
+    const s = useStore.getState();
+    if (!ed || s.connPage !== null || activeTab(s)?.kind !== "sql") return;
+    const out = await ed.format();
+    if (out) setFormatNote(formatNoteText(out));
+    ed.focus();
+  };
+  const formatSqlRef = useRef(formatSql);
+  formatSqlRef.current = formatSql;
+  useEffect(() => setFormatNote(null), [tab?.id]);
+  useAction("editor.format", () => {
+    const s = useStore.getState();
+    if (s.connPage !== null || activeTab(s)?.kind !== "sql" || document.querySelector(".dialog-overlay, .cmdk-overlay")) return false;
+    void formatSql();
+    return true;
+  });
   useAction("editor.search", () => {
     const s = useStore.getState();
     if (s.connPage !== null || activeTab(s)?.kind !== "sql" || !editorRef.current) return false;
@@ -950,6 +1039,8 @@ function StudioInner() {
   // Cancel, Commit and Rollback as the buttons of the query bar allow them.
   useAction("run.cancel", () => tabWorking && (cancelRun(), true));
   useAction("run.export", () => (void run(undefined, true), true));
+  useAction("run.explain", () => (void explainPlan(false), true));
+  useAction("run.explain_analyze", () => (void explainPlan(true), true));
   useAction("txn.commit", () => {
     if (!activeConn?.txn?.hasWrites || (anyRunning && !stickyPaused)) return false;
     if (activeConn.profile.is_production) setTxnLogFor(activeConn.connId);
@@ -961,6 +1052,14 @@ function StudioInner() {
     void txnAction("rollback");
     return true;
   });
+  // SQL files (§9.5.2). Not while a dialog or the palette is open.
+  const fileKeysFree = () => !document.querySelector(".dialog-overlay, .cmdk-overlay");
+  useAction("file.open", () => fileKeysFree() && (void openSqlFile(), true));
+  useAction("file.save", () => fileKeysFree() && saveActiveFile());
+  useAction("file.save_as", () => fileKeysFree() && saveActiveFile(true));
+  const fileNote = useFileNote((s) => s.note);
+  const filesDragging = useFileNote((s) => s.dragging);
+  useEffect(() => installFileWatch(), []);
 
   // macOS: the native menu has no Undo/Redo (the Cmd+Z fix for CodeMirror,
   // see main.rs) — but input/textarea fields relied on exactly that. Here
@@ -1016,14 +1115,24 @@ function StudioInner() {
         ns[e.schema][e.table].push(e.column);
       }
     };
-    add(catalog.data ?? []);
+    // Schemas the catalog holds whole (the unknown names are judged only
+    // there): all of the general one, but the last when the cap cut it.
+    const whole = new Set<string>();
+    if (catalog.data) {
+      add(catalog.data.entries);
+      const { entries, truncated } = catalog.data;
+      const last = truncated ? entries[entries.length - 1]?.schema : undefined;
+      for (const sch of Object.keys(ns)) if (sch !== last) whole.add(sch);
+    }
     if (dbCatalogData && currentDb !== null) {
       // The current database counts in full from its own query: the one
       // in the general catalogue may be truncated by the cap.
       delete ns[currentDb];
-      add(dbCatalogData);
+      add(dbCatalogData.entries);
+      if (dbCatalogData.truncated) whole.delete(currentDb);
+      else whole.add(currentDb);
     }
-    editorRef.current.setSchema(ns);
+    editorRef.current.setSchema(ns, { schemas: whole, whole: catalog.data !== undefined && !catalog.data.truncated });
   }, [catalog.data, dbCatalogData, currentDb, activeConnId]);
 
   // Dialect and current database to the autocomplete: on MySQL unqualified
@@ -1150,8 +1259,14 @@ function StudioInner() {
         offset: number;
         pos: number | null;
       };
-      const base = activeTab(useStore.getState())?.execBase ?? 0;
-      editorRef.current?.showError(base + offset, pos);
+      const tab = activeTab(useStore.getState());
+      const base = tab?.execBase ?? 0;
+      // Positions in the text sent; with parameter values in it, back to
+      // the text written (§9.5.4).
+      const spans = tab?.execSpans ?? [];
+      const start = toWritten(spans, offset);
+      const at = pos === null ? null : toWritten(spans, offset + pos) - start;
+      editorRef.current?.showError(base + start, at);
     };
     window.addEventListener("alamo:show-error", onShow);
     return () => window.removeEventListener("alamo:show-error", onShow);
@@ -1167,7 +1282,9 @@ function StudioInner() {
     return () => ro.disconnect();
   });
 
-  const sel: StatementUi | undefined = tab?.statements[tab.selected];
+  // A pinned result shown in place of the selected statement (§9.5.7).
+  const shownPin = tab && tab.pinShown !== null ? (tab.pins.find((p) => p.id === tab.pinShown) ?? null) : null;
+  const sel: StatementUi | undefined = shownPin ? shownPin.st : tab?.statements[tab.selected];
   const profile = activeConn?.profile ?? null;
 
   // The selected per-statement tab stays in view when the strip scrolls
@@ -1355,6 +1472,57 @@ function StudioInner() {
           <button className="btn small" onClick={() => setConnNote(null)}>
             <IconX />
           </button>
+        </div>
+      )}
+
+      {fileNote && (
+        <div className="banner warn" role="alert">
+          <span>
+            {tMsg(fileNote.error.message)}
+            {fileNote.reload !== undefined && (
+              <span className="banner-note">
+                {t("Reload drops this tab's changes; closing this message keeps them, and Save will ask before overwriting.")}
+              </span>
+            )}
+            {fileNote.conflict !== undefined && (
+              <span className="banner-note">
+                {t("Overwrite replaces the other program's version with this tab's text; Save as keeps both.")}
+              </span>
+            )}
+          </span>
+          {fileNote.reload !== undefined && (
+            <button className="btn small danger" onClick={() => void reloadTabFile(fileNote.reload!)}>
+              {t("Reload from the file")}
+            </button>
+          )}
+          {fileNote.conflict !== undefined && (
+            <>
+              <button className="btn small danger" onClick={() => void saveTabFile(fileNote.conflict!, false, true)}>
+                {t("Overwrite")}
+              </button>
+              <button className="btn small" onClick={() => void saveTabFile(fileNote.conflict!, true)}>
+                {t("Save as…")}
+              </button>
+            </>
+          )}
+          <button className="btn small" onClick={() => useFileNote.setState({ note: null })}>
+            <IconX />
+          </button>
+        </div>
+      )}
+
+      {formatNote && (
+        <div className="banner warn" role="status">
+          <span>{formatNote}</span>
+          <button className="btn small" onClick={() => setFormatNote(null)}>
+            <IconX />
+          </button>
+        </div>
+      )}
+
+      {filesDragging && (
+        <div className="drop-overlay" aria-hidden>
+          <div>{t("Drop .sql files to open them")}</div>
         </div>
       )}
 
@@ -1619,6 +1787,27 @@ function StudioInner() {
                   >
                     {t("Run all and export to file…")}
                   </button>
+                  <div className="tab-menu-sep" />
+                  <button
+                    className="tab-menu-item"
+                    title={t("Shows how the server would run the statement at the cursor, without running it")}
+                    onClick={() => {
+                      setRunMenu(false);
+                      void explainPlan(false);
+                    }}
+                  >
+                    {t("Explain plan")} {keyHint("run.explain") && <kbd>{keyHint("run.explain")}</kbd>}
+                  </button>
+                  <button
+                    className="tab-menu-item"
+                    title={t("Runs the statement at the cursor and measures every step; only for reads")}
+                    onClick={() => {
+                      setRunMenu(false);
+                      void explainPlan(true);
+                    }}
+                  >
+                    {t("Explain analyze")} {keyHint("run.explain_analyze") && <kbd>{keyHint("run.explain_analyze")}</kbd>}
+                  </button>
                 </div>
               )}
             </span>
@@ -1629,6 +1818,15 @@ function StudioInner() {
             >
               <IconStop /> {t("Cancel")}
             </button>
+            <button
+              className="btn"
+              disabled={!tab || tab.kind !== "sql"}
+              title={withKey(t("Formats the selection, or every statement of the script"), "editor.format")}
+              onClick={() => void formatSql()}
+            >
+              <IconFormat /> {t("Format SQL")}
+            </button>
+            <FileMenu tab={tab} />
           </div>
           {/* Thread running under the bars while the active tab works (query
               or table load): visible at a glance too. */}
@@ -1695,6 +1893,7 @@ function StudioInner() {
                   onToggle={toggleResults}
                   onPointerDown={startResultsDrag}
                   onDoubleClick={results.reset}
+                  actions={<PinButton tab={sqlTab} shown={shownPin} />}
                 />
               )}
               <div className="results-pane">
@@ -1712,7 +1911,7 @@ function StudioInner() {
                   </div>
                 )}
                 {store.connectError && <ErrorPanel error={store.connectError} />}
-                {tab && stmtTabsVisible(tab.statements) && (
+                {tab && (stmtTabsVisible(tab.statements) || tab.pins.length > 0) && (
                   <div className="stmt-bar">
                   <div
                     className="stmt-tabs"
@@ -1722,9 +1921,12 @@ function StudioInner() {
                       if (e.deltaY !== 0 && e.deltaX === 0) e.currentTarget.scrollLeft += e.deltaY;
                     }}
                   >
+                    {tab.pins.map((p) => (
+                      <PinTab key={p.id} tab={tab} pin={p} active={shownPin?.id === p.id} />
+                    ))}
                     {tab.statements.some((st) => !ownsTab(st)) && (
                       <button
-                        className={"stmt-tab" + (sel && !ownsTab(sel) ? " active" : "")}
+                        className={"stmt-tab" + (!shownPin && sel && !ownsTab(sel) ? " active" : "")}
                         onClick={() => store.select(tab.id, tab.statements.findIndex((st) => !ownsTab(st)))}
                         title={t(
                           "Outcome of every statement in the script. The tabs next to it are only the statements with a result set or an error."
@@ -1740,14 +1942,14 @@ function StudioInner() {
                           key={i}
                           className={
                             "stmt-tab" +
-                            (i === tab.selected ? " active" : "") +
+                            (i === tab.selected && !shownPin ? " active" : "") +
                             badgeClass(st) +
                             (tab.edit !== null && tab.edit.resultId === st.resultId ? " pending" : "")
                           }
                           onClick={() => store.select(tab.id, i)}
                           title={stmtSnippet(tab.execSql, tab.statements, i, 200)}
                         >
-                          <span className="stmt-tab-n">{i + 1}</span>
+                          <span className="stmt-tab-n">{st.pinned ? <IconPin aria-label={t("Pinned")} /> : i + 1}</span>
                           <span className="stmt-tab-sql">{stmtSnippet(tab.execSql, tab.statements, i, 36)}</span>
                           <span className="stmt-tab-badge">{stmtBadge(st)}</span>
                         </button>
@@ -1770,7 +1972,18 @@ function StudioInner() {
                 )}
                 {tab &&
                   sel &&
-                  (ownsTab(sel) || tab.statements.length === 1 ? (
+                  (shownPin ? (
+                    <>
+                      <div className="result-bar">
+                        <span className="writes-to" role="status">
+                          {t("Pinned result, run at {time}: read-only, it stays until you unpin it or close the tab.", {
+                            time: new Date(shownPin.ranAt).toLocaleTimeString(locale()),
+                          })}
+                        </span>
+                      </div>
+                      <StatementPane key={shownPin.id} tab={tab} st={shownPin.st} gridHost={gridHost} gridSize={gridSize} />
+                    </>
+                  ) : ownsTab(sel) || tab.statements.length === 1 ? (
                     <SqlResultPane tab={tab} st={sel} gridHost={gridHost} gridSize={gridSize} />
                   ) : (
                     <ScriptPane tab={tab} onSelect={(i) => store.select(tab.id, i)} />
@@ -1803,7 +2016,9 @@ function StudioInner() {
             : tabStopping
             ? t("stopping on the server…")
             : tabPaused
-              ? tabPaused.budgetByRows
+              ? tabPaused.errorPaused
+                ? t("waiting — a statement failed")
+                : tabPaused.budgetByRows
                 ? t("paused — scroll for more rows")
                 : t("paused")
               : sel?.exporting
@@ -1870,6 +2085,7 @@ function StudioInner() {
         })()}
 
       <UnsavedDialog />
+      <ParamsDialog />
 
       {quitBlocked && (
         <QuitDialog
@@ -1904,7 +2120,7 @@ function StudioInner() {
             const g = writeGate;
             setWriteGate(null);
             if (g.toFile) void askExport(g);
-            else void doExecute(g.connId, g.tabId, g.sql, g.base);
+            else void doExecute(g.connId, g.tabId, g.sql, g.base, undefined, g.bound);
           }}
           onClose={() => setWriteGate(null)}
         />
@@ -1922,7 +2138,7 @@ function StudioInner() {
           script={false}
           onExport={async (opts) => {
             const a = exportAsk;
-            await doExecute(a.connId, a.tabId, a.sql, a.base, opts);
+            await doExecute(a.connId, a.tabId, a.sql, a.base, opts, a.bound);
             return null;
           }}
           onClose={() => setExportAsk(null)}
@@ -1939,6 +2155,8 @@ function StudioInner() {
             setActivePanel(id);
           }}
           onSettings={() => setSettingsOpen(true)}
+          onFormat={() => void formatSql()}
+          onExplain={(analyze) => void explainPlan(analyze)}
           onTransfer={setTransfer}
           onSshProfiles={() => setSshManager({ id: null })}
         />
@@ -2115,12 +2333,12 @@ function QuitDialog({
 /// code points, as the backend gives it) to the next one's, without leading
 /// comments and with whitespace collapsed.
 function stmtSnippet(sql: string, sts: StatementUi[], i: number, max: number): string {
-  const cps = Array.from(sql);
-  const from = sts[i]?.charOffset ?? null;
-  if (from === null) return "";
-  const next = sts[i + 1]?.charOffset ?? null;
-  let text = cps.slice(from, next ?? cps.length).join("");
-  text = text.replace(/^(\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)+/, "").replace(/\s+/g, " ").trim();
+  return condense(statementText(sql, sts, i), max);
+}
+
+/// A statement on one line, without its leading comments and final `;`.
+function condense(sql: string, max: number): string {
+  let text = sql.replace(/^(\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)+/, "").replace(/\s+/g, " ").trim();
   if (text.endsWith(";")) text = text.slice(0, -1).trim();
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
 }
@@ -2156,6 +2374,7 @@ function scriptBadge(sts: StatementUi[]): string {
 function stmtOutcome(st: StatementUi): string {
   const n = st.rows.toLocaleString(locale());
   if (st.budgetPaused) return t("paused at {n} rows", { n });
+  if (st.errorPaused) return t("Error — waiting");
   if (st.exporting) return t("{n} rows written…", { n });
   if (st.running) return st.rows > 0 ? t("{n} rows…", { n }) : t("running…");
   switch (st.outcome?.kind) {
@@ -2290,12 +2509,15 @@ function ResultsHandle({
   onToggle,
   onPointerDown,
   onDoubleClick,
+  actions,
 }: {
   open: boolean;
   summary: string;
   onToggle: () => void;
   onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onDoubleClick?: () => void;
+  /// Buttons at the right end (Pin): they neither drag nor reset the height.
+  actions?: React.ReactNode;
 }) {
   return (
     <div
@@ -2316,7 +2538,72 @@ function ResultsHandle({
         {summary && <span className="results-summary">· {summary}</span>}
       </button>
       {open && <span className="results-grip" aria-hidden />}
+      {actions && (
+        <div className="results-actions" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+          {actions}
+        </div>
+      )}
     </div>
+  );
+}
+
+/// Pin of the result on screen (§9.5.7), as DBeaver's "Pin tab": a pinned
+/// result stays when the tab runs again, and the new one comes next to it.
+function PinButton({ tab, shown }: { tab: TabUi; shown: PinnedResult | null }) {
+  const unpin = useStore((s) => s.unpin);
+  const togglePin = useStore((s) => s.togglePin);
+  if (shown) {
+    return (
+      <button className="results-pin" onClick={() => unpin(tab.id, shown.id)} title={t("Frees the result: its rows are no longer kept")}>
+        <IconPin />
+        {t("Unpin result")}
+      </button>
+    );
+  }
+  const st = tab.statements[tab.selected];
+  if (!st || st.resultId === null) return null;
+  return (
+    <button
+      className={"results-pin" + (st.pinned ? " on" : "")}
+      aria-pressed={!!st.pinned}
+      onClick={() => togglePin(tab.id, tab.selected)}
+      title={st.pinned ? t("Pinned: the next run keeps this result and shows the new one next to it") : t("Keep this result when you run again, to compare it with the next one")}
+    >
+      <IconPin />
+      {st.pinned ? t("Pinned") : t("Pin result")}
+    </button>
+  );
+}
+
+/// A result kept from an earlier run, in the statements strip.
+function PinTab({ tab, pin, active }: { tab: TabUi; pin: PinnedResult; active: boolean }) {
+  const showPin = useStore((s) => s.showPin);
+  const unpin = useStore((s) => s.unpin);
+  const time = new Date(pin.ranAt).toLocaleTimeString(locale());
+  return (
+    <button
+      className={"stmt-tab pinned" + (active ? " active" : "")}
+      onClick={() => showPin(tab.id, pin.id)}
+      title={`${t("Pinned result, run at {time}", { time })}\n${condense(pin.sql, 400)}`}
+    >
+      <span className="stmt-tab-n">
+        <IconPin />
+      </span>
+      <span className="stmt-tab-sql">{condense(pin.sql, 30)}</span>
+      <span className="stmt-tab-badge">{stmtBadge(pin.st)}</span>
+      <span
+        className="stmt-tab-close"
+        role="button"
+        aria-label={t("Unpin result")}
+        title={t("Unpin result")}
+        onClick={(e) => {
+          e.stopPropagation();
+          unpin(tab.id, pin.id);
+        }}
+      >
+        <IconX />
+      </span>
+    </button>
   );
 }
 
@@ -2370,6 +2657,8 @@ type WriteGate = {
   sql: string;
   /// Offset of `sql` in the editor (see TabUi.execBase).
   base: number;
+  /// `sql` has query parameter values in it (§9.5.4).
+  bound?: Bound;
   /// The run asked for the direct export: once confirmed it goes on to the
   /// export dialog, not to the grid.
   toFile: boolean;
@@ -2393,11 +2682,16 @@ type WriteGate = {
 };
 
 /// A run that ends in a file (§5), waiting for the export dialog.
+/// A run whose text has query parameter values in it (§9.5.4): the text
+/// as written, for the history, and where the values are.
+type Bound = { written: string; spans: BoundSpan[] };
+
 type ExportAsk = {
   connId: number;
   tabId: string;
   sql: string;
   base: number;
+  bound?: Bound;
   /// How many statements `sql` holds: one = a file, more = a folder.
   statements: number;
 };

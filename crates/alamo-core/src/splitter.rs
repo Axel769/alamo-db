@@ -1,9 +1,14 @@
 //! Statement splitter — §6.5.
 //!
-//! It must handle **Postgres dollar-quoting `$$`** (MySQL's `DELIMITER` comes
-//! with M3): it is a classic breaking point. The lexical rules of each dialect
-//! live in `lexer`, shared with the classifier: a `;` splits only when it is a
-//! token of its own.
+//! It must handle **Postgres dollar-quoting `$$`** and MySQL's `DELIMITER`:
+//! a classic breaking point. The lexical rules of each dialect live in
+//! `lexer`, shared with the classifier: a `;` splits only when it is a token
+//! of its own.
+//!
+//! `DELIMITER x` (MySQL rules only) is the mysql client's command, not SQL:
+//! the line never reaches the server, and until the next `DELIMITER` a
+//! statement ends at `x` outside strings and comments, so the `;` inside a
+//! routine's BEGIN … END stay in it. `x` may touch a word (`END$$`).
 //!
 //! Every statement carries its start offset in the full buffer **both in
 //! bytes and in characters** (§6.1): PG reports error positions in 1-based
@@ -15,7 +20,7 @@
 //! things and this splitter must not try to cover both (§6.5).
 
 use crate::error::StatementOrigin;
-use crate::lexer::tokens;
+use crate::lexer::{tokens, Token, TokenKind};
 
 /// A statement found in the buffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,9 +37,10 @@ pub struct SplitStatement {
 /// statement does not require a `;`.
 ///
 /// `backslash_escapes` comes from `Capabilities` (§2.1): see `lexer::tokens`.
+/// It also turns on `DELIMITER`, like the other MySQL rules.
 pub fn split_statements(sql: &str, backslash_escapes: bool) -> Vec<SplitStatement> {
     let mut out = Vec::new();
-    // Start of the current statement (first byte after the last `;`).
+    // Start of the current statement (first byte after the last delimiter).
     let mut stmt_start = 0usize;
     // Characters up to `counted`, advanced as statements start: the starts
     // only grow, so the whole buffer is counted once.
@@ -50,17 +56,44 @@ pub fn split_statements(sql: &str, backslash_escapes: bool) -> Vec<SplitStatemen
     // server as a statement of its own (EmptyQueryResponse: harmless but noise
     // in the UI).
     let mut has_content = false;
-
-    for tok in tokens(sql, backslash_escapes) {
-        if tok.is_symbol(sql, b';') {
-            if has_content {
-                let start_char = char_at(stmt_start);
-                push_statement(sql, stmt_start, tok.start, start_char, &mut out);
+    // `DELIMITER` in force other than `;`.
+    let mut delimiter: Option<&str> = None;
+    let toks: Vec<Token> = tokens(sql, backslash_escapes).collect();
+    let mut i = 0;
+    while i < toks.len() {
+        let tok = toks[i];
+        if backslash_escapes && !has_content {
+            if let Some((line_end, new)) = delimiter_command(sql, &tok) {
+                delimiter = new.filter(|d| *d != ";");
+                stmt_start = line_end;
+                while i < toks.len() && toks[i].start < line_end {
+                    i += 1;
+                }
+                continue;
             }
-            stmt_start = tok.end;
-            has_content = false;
-        } else {
+        }
+        let end = match delimiter {
+            None => tok.is_symbol(sql, b';').then_some((tok.start, tok.end)),
+            Some(d) => find_delimiter(sql, &toks, i, d),
+        };
+        let Some((stmt_end, next_start)) = end else {
             has_content = true;
+            i += 1;
+            continue;
+        };
+        if has_content || stmt_end > tok.start {
+            let start_char = char_at(stmt_start);
+            push_statement(sql, stmt_start, stmt_end, start_char, &mut out);
+        }
+        stmt_start = next_start;
+        // A token the delimiter ends in the middle of (`$$x`): its tail
+        // belongs to the next statement.
+        while i < toks.len() && toks[i].end <= next_start {
+            i += 1;
+        }
+        has_content = i < toks.len() && toks[i].start < next_start;
+        if has_content {
+            i += 1;
         }
     }
     if has_content {
@@ -68,6 +101,46 @@ pub fn split_statements(sql: &str, backslash_escapes: bool) -> Vec<SplitStatemen
         push_statement(sql, stmt_start, sql.len(), start_char, &mut out);
     }
     out
+}
+
+/// A `DELIMITER x` line starting at this token: the end of the line and the
+/// new delimiter (`None` = the line has none, the old one stays).
+fn delimiter_command<'a>(sql: &'a str, tok: &Token) -> Option<(usize, Option<&'a str>)> {
+    if !tok.is_word(sql, "delimiter") {
+        return None;
+    }
+    let rest = &sql[tok.end..];
+    // `DELIMITER;` or `delimiter_x` are not the command.
+    if !rest.is_empty() && !rest.starts_with([' ', '\t', '\r', '\n']) {
+        return None;
+    }
+    let line_end = rest.find('\n').map_or(sql.len(), |p| tok.end + p);
+    let arg = sql[tok.end..line_end].split_whitespace().next();
+    Some((line_end, arg))
+}
+
+/// Where the custom delimiter `d` ends the statement, looking from token
+/// `i`: inside a run of adjacent code tokens (words and symbols, no string,
+/// comment or space in between), so a `$$` in a string or a comment does not
+/// count. `(end of the statement, start of the next)`.
+fn find_delimiter(sql: &str, toks: &[Token], i: usize, d: &str) -> Option<(usize, usize)> {
+    let code = |t: &Token| matches!(t.kind, TokenKind::Word | TokenKind::Symbol);
+    let tok = &toks[i];
+    if !code(tok) {
+        return None;
+    }
+    let mut run_end = tok.end;
+    for t in &toks[i + 1..] {
+        if !code(t) || t.start != run_end || run_end - tok.start >= tok.end - tok.start + d.len() {
+            break;
+        }
+        run_end = t.end;
+    }
+    // Only matches starting in this token: later ones are found from theirs.
+    (tok.start..tok.end)
+        .filter(|&p| sql.is_char_boundary(p))
+        .find(|&p| sql[p..run_end].starts_with(d))
+        .map(|p| (p, p + d.len()))
 }
 
 fn push_statement(
@@ -112,6 +185,48 @@ mod tests {
             .into_iter()
             .map(|s| s.sql)
             .collect()
+    }
+
+    #[test]
+    fn delimiter_keeps_a_routine_body_whole() {
+        let script = "SELECT 1;\nDELIMITER $$\nCREATE PROCEDURE p() BEGIN\n  SELECT ';$$';\n  IF 1 THEN SELECT 2; END IF;\nEND$$\nDELIMITER ;\nSELECT 3;";
+        assert_eq!(
+            sqls_my(script),
+            vec![
+                "SELECT 1",
+                "CREATE PROCEDURE p() BEGIN\n  SELECT ';$$';\n  IF 1 THEN SELECT 2; END IF;\nEND",
+                "SELECT 3",
+            ]
+        );
+        // The offsets still point into the editor's text.
+        let st = &split_statements(script, true)[1];
+        let at: String = script
+            .chars()
+            .skip(st.origin.char_offset as usize)
+            .take(6)
+            .collect();
+        assert_eq!(at, "CREATE");
+    }
+
+    #[test]
+    fn delimiter_of_several_characters_and_in_comments() {
+        assert_eq!(
+            sqls_my("delimiter //\nSELECT 1; SELECT 2 // -- not // here\nSELECT '//' //\nDELIMITER ;\nSELECT 4"),
+            vec!["SELECT 1; SELECT 2", "-- not // here\nSELECT '//'", "SELECT 4"]
+        );
+        // Not the command: a column named delimiter, or no space after it.
+        assert_eq!(
+            sqls_my("SELECT delimiter FROM t; SELECT 1"),
+            vec!["SELECT delimiter FROM t", "SELECT 1"]
+        );
+    }
+
+    #[test]
+    fn delimiter_is_mysql_only() {
+        assert_eq!(
+            sqls("DELIMITER //\nSELECT 1; SELECT 2"),
+            vec!["DELIMITER //\nSELECT 1", "SELECT 2"]
+        );
     }
 
     #[test]

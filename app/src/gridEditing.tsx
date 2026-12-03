@@ -48,7 +48,7 @@ import { ProdTag } from "./ProdTag";
 import { tMsg } from "./i18n";
 import { IconDuplicate, IconLock, IconPlus, IconTrash, IconX } from "./icons";
 import { commitCellEditor } from "./GridView";
-import type { RowActions, RowsHandle, SortSpec } from "./GridView";
+import type { RowActions, RowsHandle } from "./GridView";
 
 /// Where the cells of a result set are written to, by position.
 export type EditSource = {
@@ -281,7 +281,6 @@ export function useGridEditing({
   active,
   afterSave,
   reload,
-  localSort,
   onSaved,
 }: {
   tab: TabUi;
@@ -301,7 +300,6 @@ export function useGridEditing({
   afterSave: "refresh" | "patch";
   /// When the grid cannot be updated in place.
   reload: () => void;
-  localSort: SortSpec | null;
   /// After a clean save that reached the grid.
   onSaved?: () => void;
 }): GridEditing {
@@ -528,14 +526,13 @@ export function useGridEditing({
 
   /// Where the backend appends the inserted rows: the open result set, with
   /// the PK to re-read them where there is no RETURNING, and `at`, the
-  /// screen row of each one (see `rowLayout`) so it stays there — not with
-  /// the local sort, which sorts them anyway.
+  /// screen row of each one (see `rowLayout`) so it stays there.
   const appendTo = (): AppendTo | null =>
     ready && st && resultId !== null
       ? {
           result_id: resultId,
           key_columns: source.key.map((k) => k.name),
-          at: localSort ? [] : newRows.map((r, i) => Math.min(Math.max(r.after, -1), st.rows - 1) + 1 + i),
+          at: newRows.map((r, i) => Math.min(Math.max(r.after, -1), st.rows - 1) + 1 + i),
         }
       : null;
 
@@ -593,9 +590,9 @@ export function useGridEditing({
 
   /// After a save that moved rows (deleted ones gone, new ones real): the
   /// cursor back on its row. `cursor` read before the save, while the rows
-  /// to delete were still on screen. With the local sort the grid re-sorts.
+  /// to delete were still on screen.
   const keepCursor = (cursor: readonly [number, number] | null, writes: TableWrite[]) => {
-    if (!cursor || localSort || writes.every((w) => w.kind === "update")) return;
+    if (!cursor || writes.every((w) => w.kind === "update")) return;
     setFocusCell({ col: cursor[0], row: cursor[1], nonce: Date.now() });
   };
 
@@ -641,6 +638,9 @@ export function useGridEditing({
   // close it discarding the text.
   useAction("table.save", () => {
     if (!active) return false;
+    // SQL tab (§9.5.2): ⌘S is the grid's only with changes to save or the
+    // focus in the grid (a cell editor open too); otherwise it saves the file.
+    if (tab.kind === "sql" && nUnsaved === 0 && !document.activeElement?.closest("[data-grid], #portal")) return false;
     const nextTask = () => new Promise((r) => window.setTimeout(r, 0));
     void (async () => {
       await nextTask();

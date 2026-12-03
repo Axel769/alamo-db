@@ -50,8 +50,9 @@ type Props = {
   incomplete?: boolean;
   /// Current cell changed (click or arrows) → inspection panel.
   onInspect?: (row: number, col: number) => void;
-  /// Right click on the header (decision 10): the server-side actions live
-  /// in the context menu, never on the local sort click. Table tab only.
+  /// Header menu (sort zone or right click, decision 10) shown by the
+  /// caller: the table tab, with the server-side sort. Absent = the grid's
+  /// own menu with the local sort.
   onHeaderContext?: (col: number, x: number, y: number) => void;
   /// Suggested name for export and INSERT: "schema.table" for the table
   /// tabs, a generic name for SQL result sets.
@@ -105,13 +106,13 @@ type Props = {
   /// Paste (Cmd+V): rectangle of values from the clipboard anchored at the
   /// cell `[col, row]`. Raw strings: '' stays an empty string, never NULL.
   onPasteCells?: (row: number, col: number, values: string[][]) => void;
-  /// The scroll got near the last row (table tab: loads the next page).
+  /// The scroll got near the last row (loads the next page).
   /// Does not fire with the local sort active: the new rows would mix with
   /// the ones under the user's eyes.
   onNearEnd?: () => void;
-  /// Table tab: the header click sorts on the server (like DBeaver), the
-  /// local sort stays in the menu. Absent = SQL tab, where the click is the
-  /// local sort (the user's SQL is not rewritten, §5.2).
+  /// Table tab: the sort is only on the server, chosen from the caller's
+  /// header menu. Absent = SQL tab, where the header menu sorts locally (the
+  /// user's SQL is not rewritten, §5.2).
   serverSort?: ServerSortProps;
   /// New rows not yet saved (table tab, "+ Row"), on a "new" background:
   /// the i-th right below view row `after[i]` (`rowLayout`), `cell(i, col)`
@@ -157,15 +158,6 @@ export type SortSpec = { col: number; desc: boolean };
 export type ServerSortProps = {
   /// Current server-side sort: arrows (and priority) in the headers.
   order: OrderBy[];
-  /// Header click; `additive` = ⌘/Ctrl or Shift (adds the column).
-  onHeaderSort: (col: number, additive: boolean) => void;
-  /// Local sort requested from the header menu: every request has a new
-  /// `nonce`; `desc: null` removes it.
-  /// Valid only for the given result set: an old request is not reapplied
-  /// to a new result (remount, reload).
-  localRequest: { resultId: number; col: number; desc: boolean | null; nonce: number } | null;
-  /// The local sort changed (also reset by a new result).
-  onLocalSortChange: (s: SortSpec | null) => void;
 };
 
 /// Rows from the end within which the next page is requested: early enough
@@ -434,40 +426,30 @@ export default function GridView({
     [connId, resultId, cache]
   );
 
-  // Header click, like DBeaver: on the name the column is selected (Glide's
-  // selection, ⌘/Ctrl adds, Shift extends); on the sort zone at the right
-  // end it sorts (decision 10). Table tab: server-side sort, ⌘/Ctrl+click or
-  // Shift+click adds the column. SQL tab: local sort, ascending → descending →
-  // natural.
+  // Header menu, like DBeaver: opened by the sort zone at the right end of
+  // the header and by the right click (decision 10); a click never sorts by
+  // itself. Table tab: the caller's menu (server-side sort, filter). SQL tab:
+  // ours, with the local sort.
+  const [headerMenu, setHeaderMenu] = useState<{ col: number; x: number; y: number } | null>(null);
+  const openHeaderMenu = useCallback(
+    (col: number, bounds: Rectangle) => {
+      const x = bounds.x;
+      const y = bounds.y + bounds.height;
+      if (onHeaderContext) onHeaderContext(col, x, y);
+      else setHeaderMenu({ col, x, y });
+    },
+    [onHeaderContext]
+  );
+  // On the name the column is selected (Glide's selection, ⌘/Ctrl adds,
+  // Shift extends); on the sort zone the menu opens.
   const onHeaderClicked = useCallback(
     (col: number, e: HeaderClickedEventArgs) => {
       if (e.localEventX < e.bounds.width - SORT_ZONE) return;
       e.preventDefault();
-      if (serverSort) {
-        serverSort.onHeaderSort(col, e.shiftKey || e.metaKey || e.ctrlKey);
-        return;
-      }
-      if (sort?.col !== col) void applySort({ col, desc: false });
-      else if (!sort.desc) void applySort({ col, desc: true });
-      else void applySort(null);
+      openHeaderMenu(col, e.bounds);
     },
-    [sort, applySort, serverSort]
+    [openHeaderMenu]
   );
-
-  // Local sort requested from the header menu (table tab).
-  const localNonce = serverSort?.localRequest?.nonce;
-  useEffect(() => {
-    const r = serverSort?.localRequest;
-    if (!r || r.resultId !== resultId) return;
-    void applySort(r.desc === null ? null : { col: r.col, desc: r.desc });
-    // Only on a new request (nonce), not at every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [localNonce]);
-  const onLocalSortChange = serverSort?.onLocalSortChange;
-  useEffect(() => {
-    onLocalSortChange?.(sort);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sort]);
 
   // Stream grown with the view active: the permutation covers only the rows
   // of that time, it is recomputed on the current ones.
@@ -1139,16 +1121,20 @@ export default function GridView({
   // and export to file. Closing with the TabBar/TableTab convention.
   const [cellMenu, setCellMenu] = useState<{ x: number; y: number } | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
+  const menuOpen = cellMenu !== null || headerMenu !== null;
   useEffect(() => {
-    if (!cellMenu) return;
-    const close = () => setCellMenu(null);
+    if (!menuOpen) return;
+    const close = () => {
+      setCellMenu(null);
+      setHeaderMenu(null);
+    };
     window.addEventListener("mousedown", close);
     window.addEventListener("blur", close);
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("blur", close);
     };
-  }, [cellMenu]);
+  }, [menuOpen]);
 
   const onCellContextMenu = useCallback(
     (cell: Item, e: { preventDefault: () => void; bounds: Rectangle; localEventX?: number; localEventY?: number }) => {
@@ -1346,7 +1332,11 @@ export default function GridView({
       e.preventDefault();
     };
     const canPaste = () =>
-      editable && onPasteCells !== undefined && focused() && selection.current !== undefined && selection.columns.length === 0;
+      editable &&
+      onPasteCells !== undefined &&
+      focused() &&
+      selection.current !== undefined &&
+      (selection.columns.length === 0 || onEditCells !== undefined);
     // WebKit (macOS) enables Paste on a non-editable element only if the page
     // takes `beforepaste`: without it ⌘V on a cell did nothing at all.
     const onBeforePaste = (e: Event) => {
@@ -1358,10 +1348,25 @@ export default function GridView({
       const text = e.clipboardData.getData("text/plain");
       // The value of a cell copied from here comes back as a single cell,
       // even with newlines or tabs inside (read as TSV it would become a rectangle).
-      const values =
-        text === lastSingleCopy ? [[text]] : pasteValues(text, cur.range.width * cur.range.height);
+      const targets =
+        selection.columns.length > 0 ? selection.columns.length * displayRows : cur.range.width * cur.range.height;
+      const values = text === lastSingleCopy ? [[text]] : pasteValues(text, targets);
       e.preventDefault();
-      if (values.length > 0) pasteAt(cur.range.y, cur.range.x, values);
+      if (values.length === 0) return;
+      // One value on several cells, like DBeaver and Excel: it goes into
+      // every selected cell (whole columns from the header included).
+      const one = values.length === 1 && values[0].length === 1 ? values[0][0] : undefined;
+      if (selection.columns.length > 0) {
+        if (one !== undefined) editColumns(selection.columns, one);
+        else pasteAt(0, selection.columns.first()!, values);
+        return;
+      }
+      const multi = cur.rangeStack.length > 0 || cur.range.width > 1 || cur.range.height > 1;
+      if (one !== undefined && multi && onEditCells) {
+        for (const r of selectedRects(cur)) editRect(r, one);
+        return;
+      }
+      pasteAt(cur.range.y, cur.range.x, values);
     };
     window.addEventListener("copy", onCopy);
     window.addEventListener("beforepaste", onBeforePaste);
@@ -1371,7 +1376,7 @@ export default function GridView({
       window.removeEventListener("beforepaste", onBeforePaste);
       window.removeEventListener("paste", onPaste);
     };
-  }, [selection, cellStrings, editable, onPasteCells, pasteAt, columns, displayRows, cuts, copy]);
+  }, [selection, cellStrings, editable, onPasteCells, onEditCells, pasteAt, editRect, editColumns, columns, displayRows, cuts, copy]);
 
   return (
     <>
@@ -1403,13 +1408,10 @@ export default function GridView({
         onColumnResize={onColumnResize}
         maxColumnWidth={2000}
         onHeaderClicked={onHeaderClicked}
-        onHeaderContextMenu={
-          onHeaderContext &&
-          ((col, e) => {
-            e.preventDefault();
-            onHeaderContext(col, e.bounds.x, e.bounds.y + e.bounds.height);
-          })
-        }
+        onHeaderContextMenu={(col, e) => {
+          e.preventDefault();
+          openHeaderMenu(col, e.bounds);
+        }}
         rowHeight={rowHeight}
         headerHeight={HEADER_HEIGHT}
         smoothScrollX
@@ -1712,6 +1714,35 @@ export default function GridView({
           </button>
         </div>
       )}
+      {headerMenu && (
+        <div
+          className="tab-menu"
+          style={{ position: "fixed", left: headerMenu.x, top: headerMenu.y }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="tab-menu-label mono">{columns[headerMenu.col]?.name}</div>
+          {(
+            [
+              [t("Sort ascending ↑"), { col: headerMenu.col, desc: false }, true],
+              [t("Sort descending ↓"), { col: headerMenu.col, desc: true }, true],
+              [t("Clear sort"), null, sort !== null],
+            ] as const
+          )
+            .filter(([, , show]) => show)
+            .map(([label, next]) => (
+              <button
+                key={label}
+                className="tab-menu-item"
+                onClick={() => {
+                  setHeaderMenu(null);
+                  void applySort(next);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+        </div>
+      )}
       {exportOpen && (
         <ExportDialog
           title={t("Export result set")}
@@ -1828,14 +1859,11 @@ function fitColumns(
   return added;
 }
 
-/// Mark in the header. Local sort: ↑/↓ in the SQL tabs; in the table tab
-/// ⇡/⇣, so as not to confuse it with the server's. Server: ↑/↓ with the
-/// priority when there is more than one column (`date ↓1`, `id ↑2`).
+/// Mark in the header: ↑/↓ of the local sort (SQL tabs) or of the server's
+/// (table tab), with the priority when there is more than one column
+/// (`date ↓1`, `id ↑2`).
 function headerMark(name: string, i: number, local: SortSpec | null, server: OrderBy[] | undefined): string {
-  if (local?.col === i) {
-    if (server === undefined) return local.desc ? " ↓" : " ↑";
-    return local.desc ? " ⇣" : " ⇡";
-  }
+  if (local?.col === i) return local.desc ? " ↓" : " ↑";
   const k = server?.findIndex((o) => o.column === name) ?? -1;
   if (k < 0 || !server) return "";
   return (server[k].desc ? " ↓" : " ↑") + (server.length > 1 ? String(k + 1) : "");

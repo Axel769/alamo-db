@@ -9,10 +9,11 @@
 // `running` flags, no global counter.
 import { create } from "zustand";
 import {
-  CellAssign, PendingValue, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
+  BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
+import { dropCache } from "./rowCache";
 
 export type StatementUi = {
   index: number;
@@ -28,6 +29,11 @@ export type StatementUi = {
   rows: number;
   layoutBytes: number;
   budgetPaused: boolean;
+  /// A statement of the script failed and the script waits for the user
+  /// (§6.4): Stop, Skip, Skip all or Retry.
+  errorPaused: boolean;
+  /// "Explain plan" (§9.5.5): the plan read from this statement's rows.
+  plan?: PlanOut;
   /// The pause is the precautionary one at N rows, not the memory budget.
   budgetByRows: boolean;
   /// State of the result set while it arrives (§5.2: unknown total → "N+").
@@ -38,7 +44,23 @@ export type StatementUi = {
   /// §9.5.1: the table the result can be written to, or why it cannot.
   /// `undefined` = not asked yet, `null` = the question failed.
   source?: ResultSourceOut | null;
+  /// Pinned (§9.5.7): at the next run it is kept, as a `PinnedResult`.
+  pinned?: boolean;
 };
+
+/// A result kept when its tab ran again (§9.5.7), as in DBeaver: its
+/// result set stays alive in the backend until it is unpinned or the tab
+/// closes. `sql`: its statement as it ran.
+export type PinnedResult = { id: number; st: StatementUi; sql: string; ranAt: number };
+
+/// The text of statement `i` of `sql` (an execution's text), from its
+/// offset to the next statement's.
+export function statementText(sql: string, sts: StatementUi[], i: number): string {
+  const from = sts[i]?.charOffset ?? null;
+  if (from === null) return "";
+  const next = sts[i + 1]?.charOffset ?? null;
+  return Array.from(sql).slice(from, next ?? undefined).join("");
+}
 
 function emptyStatement(index: number): StatementUi {
   return {
@@ -53,11 +75,16 @@ function emptyStatement(index: number): StatementUi {
     rows: 0,
     layoutBytes: 0,
     budgetPaused: false,
+    errorPaused: false,
     budgetByRows: false,
     streaming: false,
     exporting: false,
   };
 }
+
+/// The execution waits for the user, on a fetch pause or a failed
+/// statement: it holds the sticky but is not working.
+export const isPaused = (st: StatementUi): boolean => st.budgetPaused || st.errorPaused;
 
 /// Table a table tab points to (§9.5).
 export type TableRef = { schema: string; name: string };
@@ -212,6 +239,10 @@ export type TabUi = {
   statements: StatementUi[];
   /// Index of the statement selected in the results pane.
   selected: number;
+  /// Results kept from earlier runs (§9.5.7), oldest first.
+  pins: PinnedResult[];
+  /// The pin shown in place of the selected statement; null = the statement.
+  pinShown: number | null;
   /// SQL of the current or last execution: the labels of the statement
   /// strip come from here (the editor may have changed in the meantime).
   execSql: string;
@@ -232,7 +263,19 @@ export type TabUi = {
   deleted: Record<string, CellAssign[]>;
   /// Where the pending changes go, `null` without any.
   edit: EditTarget | null;
+  /// SQL file the tab is bound to (§9.5.2), `null` for a plain query tab.
+  file: TabFile | null;
+  /// Last values given to the query parameters (§9.5.4), by name: the
+  /// dialog starts from them at the next run.
+  params: Record<string, ParamValue>;
+  /// The parameter values in `execSql`: error positions, relative to the
+  /// text sent, go back to the editor's text through them.
+  execSpans: BoundSpan[];
 };
+
+/// A SQL tab's file (§9.5.2): where it is, how it was encoded (kept on
+/// save), the modification the tab last saw and whether the text differs.
+export type TabFile = { path: string; bom: boolean; crlf: boolean; mtime: number; dirty: boolean };
 
 /// Pending new row: one value per column (DEFAULT = the server decides).
 /// `id` only serves React and the selection, it does not go to the database.
@@ -298,12 +341,17 @@ export function emptyTab(
     startedAt: null,
     statements: [],
     selected: 0,
+    pins: [],
+    pinShown: null,
     execSql: "",
     execBase: 0,
     pending: {},
     newRows: [],
     deleted: {},
     edit: null,
+    file: null,
+    params: {},
+    execSpans: [],
   };
 }
 
@@ -364,6 +412,7 @@ type Store = {
   setNewRows: (id: string, newRows: NewRow[]) => void;
   setDeleted: (id: string, deleted: Record<string, CellAssign[]>) => void;
   setEdit: (id: string, edit: EditTarget | null) => void;
+  setFile: (id: string, file: TabFile | null) => void;
   setStatementSource: (tabId: string, resultId: number, source: ResultSourceOut | null) => void;
   /// Result set rows grown outside a load (inserted rows appended by the
   /// save): the grid gets longer without reloading.
@@ -394,13 +443,21 @@ type Store = {
     out: TableMoreOut | null,
     error: ErrorOut | null
   ) => void;
-  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number) => void;
+  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[]) => void;
+  setParams: (id: string, params: Record<string, ParamValue>) => void;
   /// Stop or Cancel sent for `execId`: see `TabUi.stoppingSince`. The
   /// pause is over (no more pages are asked for).
   markStopping: (connId: number, execId: number) => void;
   handleEvent: (connId: number, ev: ExecEvent) => void;
   select: (tabId: string, i: number) => void;
+  /// Pin or unpin statement `i`'s result for the next run (§9.5.7).
+  togglePin: (tabId: string, i: number) => void;
+  showPin: (tabId: string, id: number) => void;
+  /// Drops a kept result and frees its result set.
+  unpin: (tabId: string, id: number) => void;
 };
+
+let nextPinId = 1;
 
 /// Database (or schema) opened in each connection's page: the page unmounts
 /// when a tab is activated, but coming back one must find the table list
@@ -637,6 +694,8 @@ export const useStore = create<Store>((set, get) => ({
                 stoppingSince: null,
                 statements: [],
                 selected: 0,
+                pins: [],
+                pinShown: null,
               }
             : t
         ),
@@ -786,6 +845,12 @@ export const useStore = create<Store>((set, get) => ({
   setEdit: (id, edit) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, edit } : t)) })),
 
+  setFile: (id, file) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, file } : t)) })),
+
+  setParams: (id, params) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, params } : t)) })),
+
   setStatementSource: (tabId, resultId, source) =>
     set((s) => ({
       tabs: s.tabs.map((t) =>
@@ -902,7 +967,7 @@ export const useStore = create<Store>((set, get) => ({
       }),
     })),
 
-  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0) => {
+  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0, spans = []) => {
     set((s) => ({
       tabs: s.tabs.map((t) =>
         t.id === tabId
@@ -913,10 +978,21 @@ export const useStore = create<Store>((set, get) => ({
               running: true,
               startedAt: Date.now(),
               stoppingSince: null,
+              // The pinned results of the previous run are kept (§9.5.7).
+              pins: [
+                ...t.pins,
+                ...t.statements.flatMap((st, i) =>
+                  st.pinned && st.resultId !== null
+                    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: t.startedAt ?? Date.now() }]
+                    : []
+                ),
+              ],
+              pinShown: null,
               statements: [],
               selected: 0,
               execSql: sql,
               execBase: base,
+              execSpans: spans,
             }
           : t
       ),
@@ -937,7 +1013,9 @@ export const useStore = create<Store>((set, get) => ({
           ? {
               ...t,
               stoppingSince: t.stoppingSince ?? Date.now(),
-              statements: t.statements.map((st) => (st.budgetPaused ? { ...st, budgetPaused: false } : st)),
+              statements: t.statements.map((st) =>
+                isPaused(st) ? { ...st, budgetPaused: false, errorPaused: false } : st
+              ),
             }
           : t
       ),
@@ -945,8 +1023,37 @@ export const useStore = create<Store>((set, get) => ({
 
   select: (tabId, i) =>
     set((s) => ({
-      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, selected: i } : t)),
+      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, selected: i, pinShown: null } : t)),
     })),
+
+  togglePin: (tabId, i) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId && t.statements[i]?.resultId != null
+          ? { ...t, statements: t.statements.map((st, j) => (j === i ? { ...st, pinned: !st.pinned } : st)) }
+          : t
+      ),
+    })),
+
+  showPin: (tabId, id) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId && t.pins.some((p) => p.id === id) ? { ...t, pinShown: id } : t)),
+    })),
+
+  unpin: (tabId, id) => {
+    const tab = get().tabs.find((t) => t.id === tabId);
+    const pin = tab?.pins.find((p) => p.id === id);
+    if (!tab || !pin) return;
+    if (tab.connId !== null && pin.st.resultId !== null) {
+      void ipc.releaseResult(tab.connId, pin.st.resultId);
+      dropCache(tab.connId, pin.st.resultId);
+    }
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId ? { ...t, pins: t.pins.filter((p) => p.id !== id), pinShown: t.pinShown === id ? null : t.pinShown } : t
+      ),
+    }));
+  },
 
   handleEvent: (connId, ev) => {
     // §9.3: events of past executions or of closed tabs are ignored — but
@@ -994,8 +1101,29 @@ export const useStore = create<Store>((set, get) => ({
           break;
         }
         case "statement_started": {
+          // Retry (§6.4): the same statement again, from a clean state.
+          const prev = statements[ev.index];
+          if (prev?.outcome) {
+            if (prev.resultId !== null) {
+              void ipc.releaseResult(connId, prev.resultId);
+              dropCache(connId, prev.resultId);
+            }
+            statements[ev.index] = { ...emptyStatement(ev.index), charOffset: prev.charOffset };
+          }
+          statements.forEach((x, i) => {
+            if (x.errorPaused) at(i).errorPaused = false;
+          });
           const st = at(ev.index);
           st.running = true;
+          t.selected = ev.index;
+          break;
+        }
+        case "plan": {
+          at(ev.index).plan = ev.plan;
+          break;
+        }
+        case "error_paused": {
+          at(ev.index).errorPaused = !t.stoppingSince;
           t.selected = ev.index;
           break;
         }
@@ -1059,6 +1187,7 @@ export const useStore = create<Store>((set, get) => ({
           // Execution dropped by Reconnect or Disconnect (§7.2): its open
           // statement got no `statement_finished`. Its rows stay, cancelled.
           t.statements.forEach((st, i) => {
+            if (st.errorPaused) at(i).errorPaused = false;
             if (!st.running && !st.streaming && !st.budgetPaused) return;
             const open = at(i);
             open.running = false;

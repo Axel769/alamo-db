@@ -19,8 +19,8 @@ use futures_util::FutureExt;
 use tokio::sync::{Mutex, MutexGuard};
 
 use super::{
-    Canceller, ConnectTarget, Connection, DbConn, DbResult, Driver, EngineInfo, ServerConnId,
-    PING_TIMEOUT,
+    Canceller, ConnectTarget, Connection, DbConn, DbResult, Driver, EngineInfo, SavepointStep,
+    ServerConnId, PING_TIMEOUT,
 };
 
 pub(super) struct MyDriver;
@@ -322,6 +322,35 @@ impl Connection for MyConn {
         async { Ok(()) }.boxed()
     }
 
+    /// MySQL 8.0.16+ draws a tree, 8.0.18+ measures it with ANALYZE;
+    /// MariaDB and older MySQL give the classic table, MariaDB's `ANALYZE`
+    /// with the actual rows.
+    fn plan_format(&self, analyze: bool) -> Result<crate::plan::PlanFormat, String> {
+        use crate::plan::PlanFormat;
+        if self.mariadb {
+            return Ok(PlanFormat::MyTable { analyze });
+        }
+        let v = self
+            .server_version
+            .as_deref()
+            .map(version_triple)
+            .unwrap_or((0, 0, 0));
+        match (analyze, v >= (8, 0, 16), v >= (8, 0, 18)) {
+            (false, true, _) | (true, _, true) => Ok(PlanFormat::MyTree { analyze }),
+            (false, false, _) => Ok(PlanFormat::MyTable { analyze }),
+            (true, _, false) => Err(format!(
+                "EXPLAIN ANALYZE needs MySQL 8.0.18 or later; this server is {}",
+                self.server_version.as_deref().unwrap_or("older")
+            )),
+        }
+    }
+
+    /// A failed statement does not abort the transaction here
+    /// (`error_aborts_txn` off): never called.
+    fn statement_savepoint(&self, _step: SavepointStep) -> BoxFuture<'_, DbResult<()>> {
+        async { Ok(()) }.boxed()
+    }
+
     fn connection_budget(&self) -> BoxFuture<'_, DbResult<Option<ConnectionBudget>>> {
         async move {
             alamo_driver_mysql::connection_budget(&mut self.lock().await?.conn)
@@ -587,9 +616,21 @@ fn percent_encode(v: &str) -> String {
     out
 }
 
+/// `8.0.42-log` → (8, 0, 42); what does not parse counts as 0.
+fn version_triple(v: &str) -> (u32, u32, u32) {
+    let mut parts = v
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|p| p.parse().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{killable, ConnectTarget, Driver, MyDriver, ServerConnId};
+    use super::{killable, version_triple, ConnectTarget, Driver, MyDriver, ServerConnId};
     use alamo_core::tls::TlsMode;
 
     fn target() -> ConnectTarget<'static> {
@@ -650,6 +691,14 @@ mod tests {
             start,
             id,
         }
+    }
+
+    #[test]
+    fn version_triple_reads_the_server_string() {
+        assert_eq!(version_triple("8.0.42-log"), (8, 0, 42));
+        assert_eq!(version_triple("8.4.3"), (8, 4, 3));
+        assert_eq!(version_triple("5.7"), (5, 7, 0));
+        assert_eq!(version_triple("weird"), (0, 0, 0));
     }
 
     #[test]

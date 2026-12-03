@@ -17,6 +17,7 @@ mod dbfilter;
 mod e2e;
 mod secrets;
 mod settings;
+mod sqlfile;
 mod storage;
 mod transfer;
 
@@ -127,6 +128,33 @@ fn dom_event(app: &AppHandle, name: &str) {
 /// (§9.7.2) — otherwise the red button would stay mute.
 fn signal_quit_blocked(app: &AppHandle) {
     dom_event(app, "alamo:quit-blocked");
+}
+
+/// Files dragged onto the window (§9.5.2), as DOM events like the other
+/// signals: `alamo:files-drag` with `true` while they hover, `false` when
+/// they leave, and `alamo:files-dropped` with the paths.
+fn signal_files_dragged(app: &AppHandle, drop: &tauri::DragDropEvent) {
+    let script = match drop {
+        tauri::DragDropEvent::Enter { .. } => {
+            "window.dispatchEvent(new CustomEvent('alamo:files-drag', { detail: true }))"
+                .to_string()
+        }
+        tauri::DragDropEvent::Leave => {
+            "window.dispatchEvent(new CustomEvent('alamo:files-drag', { detail: false }))"
+                .to_string()
+        }
+        tauri::DragDropEvent::Drop { paths, .. } => {
+            let paths: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+            let Ok(json) = serde_json::to_string(&paths) else {
+                return;
+            };
+            format!("window.dispatchEvent(new CustomEvent('alamo:files-dropped', {{ detail: {json} }}))")
+        }
+        _ => return,
+    };
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.eval(script);
+    }
 }
 
 /// §9.7.2: every 15 s, ROLLBACK of the transactions idle for the session's
@@ -1517,6 +1545,89 @@ async fn pick_file_in(
     picked.into_path().map(Some).map_err(|e| e.to_string())
 }
 
+/// "Open SQL file…" (§9.5.2): native dialog, then the file as the tab holds
+/// it. `None` = cancelled.
+#[tauri::command]
+async fn sql_file_open(app: AppHandle) -> Result<Option<sqlfile::SqlFile>, String> {
+    let Some(path) = pick_file(&app, "SQL", &["sql", "ddl", "txt"]).await? else {
+        return Ok(None);
+    };
+    sqlfile::read(&path).map(Some)
+}
+
+/// A file opened by path: a recent one, one dropped on the window, or the
+/// tab's own file read again after another program changed it (§9.5.2).
+#[tauri::command]
+fn sql_file_read(path: String) -> Result<sqlfile::SqlFile, String> {
+    sqlfile::read(std::path::Path::new(&path))
+}
+
+/// Modification time of a tab's file, `None` if it is gone: the tab checks
+/// it when it comes back to the front (§9.5.2).
+#[tauri::command]
+fn sql_file_stat(path: String) -> Result<Option<i64>, String> {
+    sqlfile::mtime(std::path::Path::new(&path))
+}
+
+/// Saves a tab's text into its file (§9.5.2). `expected_mtime` = the last
+/// modification the tab saw; `None` overwrites whatever is there.
+#[tauri::command]
+fn sql_file_save(
+    path: String,
+    text: String,
+    bom: bool,
+    crlf: bool,
+    expected_mtime: Option<i64>,
+) -> Result<sqlfile::Saved, String> {
+    sqlfile::save(
+        std::path::Path::new(&path),
+        &text,
+        bom,
+        crlf,
+        expected_mtime,
+    )
+}
+
+#[derive(Serialize)]
+struct SqlFileSavedAs {
+    path: String,
+    name: String,
+    mtime: i64,
+}
+
+/// "Save as…" (§9.5.2): native save dialog, the system asks before
+/// replacing a file. `None` = cancelled.
+#[tauri::command]
+async fn sql_file_save_as(
+    app: AppHandle,
+    suggested_name: String,
+    text: String,
+    bom: bool,
+    crlf: bool,
+) -> Result<Option<SqlFileSavedAs>, String> {
+    let Some(path) = pick_export_path(&app, Some(suggested_name))
+        .await
+        .map_err(|e| e.message)?
+    else {
+        return Ok(None);
+    };
+    let mtime = sqlfile::write(&path, &text, bom, crlf)?;
+    Ok(Some(SqlFileSavedAs {
+        name: sqlfile::file_name(&path),
+        path: path.display().to_string(),
+        mtime,
+    }))
+}
+
+/// "Show in folder" of a tab bound to a file.
+#[tauri::command]
+fn sql_file_reveal(app: AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .reveal_item_in_dir(&path)
+        .map_err(|e| e.to_string())
+}
+
 /// "Browse…" of the profile's TLS files: root CA (§12.2), client
 /// certificate or its key (§12.3, `key`). `None` = cancelled.
 #[tauri::command]
@@ -1837,21 +1948,33 @@ async fn autocomplete_catalog(
     state: State<'_, AppState>,
     conn_id: u64,
     schema: Option<String>,
-) -> Result<Vec<alamo_session::introspect::AutocompleteOut>, ErrorOut> {
+) -> Result<AutocompleteCatalogOut, ErrorOut> {
     let session = state.session(conn_id).map_err(internal)?;
     let v = session
         .autocomplete_catalog(schema.as_deref())
         .await
         .map_err(|e| ErrorOut::from(&*e))?;
-    Ok(v.into_iter()
-        .map(
-            |(schema, table, column)| alamo_session::introspect::AutocompleteOut {
-                schema,
-                table,
-                column,
-            },
-        )
-        .collect())
+    Ok(AutocompleteCatalogOut {
+        truncated: v.len() >= alamo_core::schema_info::AUTOCOMPLETE_CAP,
+        entries: v
+            .into_iter()
+            .map(
+                |(schema, table, column)| alamo_session::introspect::AutocompleteOut {
+                    schema,
+                    table,
+                    column,
+                },
+            )
+            .collect(),
+    })
+}
+
+/// The autocomplete catalog and whether the cap may have cut it short: the
+/// editor marks a name as unknown only where the catalog is whole.
+#[derive(Serialize)]
+struct AutocompleteCatalogOut {
+    entries: Vec<alamo_session::introspect::AutocompleteOut>,
+    truncated: bool,
 }
 
 // ---------------------------------------------------------------- execution
@@ -1872,6 +1995,26 @@ async fn execute(
     session
         .execute(sql, session.editor_fetch_options(), move |ev| {
             // The channel may already be closed (tab closed, §9.3): ignored.
+            let _ = on_event.send(ev);
+        })
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
+/// "Explain plan" (§9.5.5) of one statement: the same events as `execute`,
+/// with `ExecEvent::Plan` before the statement ends.
+#[tauri::command]
+async fn explain(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    analyze: bool,
+    on_event: Channel<ExecEvent>,
+) -> Result<u64, ErrorOut> {
+    let session = state
+        .session(conn_id)
+        .map_err(|m| ErrorOut::from(&alamo_core::error::DbError::internal(m)))?;
+    session
+        .explain(sql, analyze, move |ev| {
             let _ = on_event.send(ev);
         })
         .map_err(|e| ErrorOut::from(&*e))
@@ -2260,24 +2403,152 @@ struct StatementRangeOut {
     char_len: u32,
 }
 
+fn statement_ranges(sql: &str, backslash_escapes: bool) -> Vec<StatementRangeOut> {
+    alamo_core::splitter::split_statements(sql, backslash_escapes)
+        .iter()
+        .map(|stmt| StatementRangeOut {
+            index: stmt.origin.index,
+            char_offset: stmt.origin.char_offset,
+            char_len: stmt.sql.chars().count() as u32,
+        })
+        .collect()
+}
+
 #[tauri::command]
 async fn split_sql(
     state: State<'_, AppState>,
     conn_id: u64,
     sql: String,
 ) -> Result<Vec<StatementRangeOut>, String> {
+    let caps = state.session(conn_id)?.capabilities();
+    Ok(statement_ranges(&sql, caps.backslash_escapes))
+}
+
+/// A stretch of the editor text, in characters (code points).
+#[derive(Serialize)]
+struct CharSpanOut {
+    char_offset: u32,
+    char_len: u32,
+}
+
+#[derive(Serialize)]
+struct EditorOutlineOut {
+    statements: Vec<StatementRangeOut>,
+    params: Vec<CharSpanOut>,
+}
+
+/// What the editor marks while the user types: the statements (§6.5) and
+/// the query parameters (§9.5.4), found by the same code that runs and
+/// binds them. `params`: "off" | "named" | "all", as the setting.
+#[tauri::command]
+async fn editor_outline(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    params: String,
+) -> Result<EditorOutlineOut, String> {
+    let caps = state.session(conn_id)?.capabilities();
+    let refs = match params.as_str() {
+        "off" => Vec::new(),
+        p => alamo_core::params::find_params(&sql, caps.backslash_escapes, p == "all"),
+    };
+    // The refs are byte ranges in text order: one pass turns them into
+    // characters.
+    let mut spans = Vec::with_capacity(refs.len());
+    let (mut byte, mut chars) = (0usize, 0u32);
+    for r in &refs {
+        chars += sql[byte..r.start].chars().count() as u32;
+        let len = sql[r.start..r.end].chars().count() as u32;
+        spans.push(CharSpanOut {
+            char_offset: chars,
+            char_len: len,
+        });
+        chars += len;
+        byte = r.end;
+    }
+    Ok(EditorOutlineOut {
+        statements: statement_ranges(&sql, caps.backslash_escapes),
+        params: spans,
+    })
+}
+
+/// The query parameters of `sql` to ask for (§9.5.4), once each, in order.
+#[tauri::command]
+async fn sql_params(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    positional: bool,
+) -> Result<Vec<String>, String> {
+    let caps = state.session(conn_id)?.capabilities();
+    let refs = alamo_core::params::find_params(&sql, caps.backslash_escapes, positional);
+    Ok(alamo_core::params::param_names(&refs))
+}
+
+/// A parameter's value as the dialog sends it.
+#[derive(Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+enum ParamValueIn {
+    Null,
+    Text(String),
+    Number(String),
+    Sql(String),
+}
+
+#[derive(Serialize)]
+struct BoundSpanOut {
+    sent_start: u32,
+    sent_len: u32,
+    written_start: u32,
+    written_len: u32,
+}
+
+#[derive(Serialize)]
+struct BoundOut {
+    sql: String,
+    spans: Vec<BoundSpanOut>,
+}
+
+/// `sql` with its parameters replaced by their values (§9.5.4): the text
+/// that runs, and where each value sits, to bring error positions back to
+/// the editor.
+#[tauri::command]
+async fn bind_sql_params(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    positional: bool,
+    values: HashMap<String, ParamValueIn>,
+) -> Result<BoundOut, String> {
+    use alamo_core::params::{bind_params, find_params, ParamValue};
     let session = state.session(conn_id)?;
-    let caps = session.capabilities();
-    Ok(
-        alamo_core::splitter::split_statements(&sql, caps.backslash_escapes)
-            .iter()
-            .map(|stmt| StatementRangeOut {
-                index: stmt.origin.index,
-                char_offset: stmt.origin.char_offset,
-                char_len: stmt.sql.chars().count() as u32,
+    let refs = find_params(&sql, session.capabilities().backslash_escapes, positional);
+    let values = values
+        .into_iter()
+        .map(|(k, v)| {
+            let v = match v {
+                ParamValueIn::Null => ParamValue::Null,
+                ParamValueIn::Text(s) => ParamValue::Text(s),
+                ParamValueIn::Number(s) => ParamValue::Number(s),
+                ParamValueIn::Sql(s) => ParamValue::Sql(s),
+            };
+            (k, v)
+        })
+        .collect();
+    let bound = bind_params(&sql, &refs, &values, session.dialect().as_ref())?;
+    Ok(BoundOut {
+        sql: bound.sql,
+        spans: bound
+            .spans
+            .into_iter()
+            .map(|s| BoundSpanOut {
+                sent_start: s.sent_start,
+                sent_len: s.sent_len,
+                written_start: s.written_start,
+                written_len: s.written_len,
             })
             .collect(),
-    )
+    })
 }
 
 /// Conservative classification of the batch (§9.7.3), for the UI gates
@@ -2711,6 +2982,27 @@ async fn budget_more(state: State<'_, AppState>, conn_id: u64, exec_id: u64) -> 
 async fn budget_stop(state: State<'_, AppState>, conn_id: u64, exec_id: u64) -> Result<(), String> {
     if let Ok(s) = state.session(conn_id) {
         s.budget_stop(exec_id);
+    }
+    Ok(())
+}
+
+/// Answer to a script paused on a failed statement (§6.4).
+#[tauri::command]
+async fn exec_error_decision(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    exec_id: u64,
+    decision: String,
+) -> Result<(), String> {
+    let decision = match decision.as_str() {
+        "stop" => alamo_session::ErrorDecision::Stop,
+        "skip" => alamo_session::ErrorDecision::Skip,
+        "skip_all" => alamo_session::ErrorDecision::SkipAll,
+        "retry" => alamo_session::ErrorDecision::Retry,
+        other => return Err(format!("unknown decision: {other}")),
+    };
+    if let Ok(s) = state.session(conn_id) {
+        s.decide_on_error(exec_id, decision);
     }
     Ok(())
 }
@@ -3560,14 +3852,18 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
         // Red button / Cmd+W: with uncommitted writes the close
         // stops and the frontend shows the dialog (§9.7.2). Cmd+Q does not go
         // through here: its gate is ExitRequested, at the bottom.
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 if !state.quit_confirmed.load(Ordering::Relaxed) && writes_pending(&state) {
                     api.prevent_close();
                     signal_quit_blocked(window.app_handle());
                 }
             }
+            // Files dragged onto the window (§9.5.2): the webview does not
+            // get the paths, the frontend learns them from here.
+            tauri::WindowEvent::DragDrop(drop) => signal_files_dragged(window.app_handle(), drop),
+            _ => {}
         })
         // "Quit" menu item (Cmd+Q): requests the exit, which goes through the
         // ExitRequested gate like the red button. "Settings…" (Cmd+,) opens
@@ -3634,6 +3930,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             txn_rollback,
             classify_sql,
             split_sql,
+            editor_outline,
             server_databases,
             open_database,
             explain_estimate,
@@ -3662,6 +3959,10 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             ensure_connected,
             reconnect,
             budget_stop,
+            exec_error_decision,
+            explain,
+            sql_params,
+            bind_sql_params,
             fetch_window,
             sort_result,
             get_cell_full,
@@ -3672,6 +3973,12 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             report_error,
             app_quit,
             set_unsaved_edits,
+            sql_file_open,
+            sql_file_read,
+            sql_file_stat,
+            sql_file_save,
+            sql_file_save_as,
+            sql_file_reveal,
             window_start_drag,
             window_toggle_maximize,
             update_check,

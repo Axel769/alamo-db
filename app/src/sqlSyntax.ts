@@ -12,15 +12,54 @@ export type SqlSyntax = {
   bare: RegExp;
   /// Schema of unqualified names; null = the current database.
   defaultSchema: string | null;
+  /// Language of the SQL formatter (`sql-formatter`).
+  formatter: "postgresql" | "mysql" | "sql";
+  /// Where the server looks for an unqualified table: only in the current
+  /// database (MySQL), or along a search path that may hold any schema.
+  bareTables: "current" | "path";
+  /// Tables the server finds without them being in the catalog the app
+  /// reads (system catalogs, `DUAL`): never "unknown".
+  builtinTables: RegExp | null;
+  /// Columns every table has without declaring them.
+  systemColumns: RegExp | null;
 };
 
 const SYNTAXES: Record<string, SqlSyntax> = {
   // PG folds bare names to lowercase; MySQL keeps them as written.
-  postgres: { lang: PostgreSQL, quote: '"', bare: /^[a-z_][a-z0-9_$]*$/, defaultSchema: "public" },
-  mysql: { lang: MySQL, quote: "`", bare: /^[A-Za-z_][A-Za-z0-9_$]*$/, defaultSchema: null },
+  // PG: pg_catalog is always on the search path and every relation in it
+  // starts with pg_.
+  postgres: {
+    lang: PostgreSQL,
+    quote: '"',
+    bare: /^[a-z_][a-z0-9_$]*$/,
+    defaultSchema: "public",
+    formatter: "postgresql",
+    bareTables: "path",
+    builtinTables: /^pg_/i,
+    systemColumns: /^(?:ctid|xmin|xmax|cmin|cmax|tableoid|oid)$/i,
+  },
+  mysql: {
+    lang: MySQL,
+    quote: "`",
+    bare: /^[A-Za-z_][A-Za-z0-9_$]*$/,
+    defaultSchema: null,
+    formatter: "mysql",
+    bareTables: "current",
+    builtinTables: /^dual$/i,
+    systemColumns: /^_rowid$/i,
+  },
 };
 
-const STANDARD: SqlSyntax = { lang: StandardSQL, quote: '"', bare: /^[a-z_][a-z0-9_$]*$/, defaultSchema: null };
+const STANDARD: SqlSyntax = {
+  lang: StandardSQL,
+  quote: '"',
+  bare: /^[a-z_][a-z0-9_$]*$/,
+  defaultSchema: null,
+  formatter: "sql",
+  bareTables: "path",
+  builtinTables: null,
+  systemColumns: null,
+};
 
 /// The syntax of a profile's engine.
 export const sqlSyntax = (dialect: string): SqlSyntax => SYNTAXES[engineOf(dialect)?.sql_syntax ?? ""] ?? STANDARD;

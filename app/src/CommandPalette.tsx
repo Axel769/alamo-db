@@ -12,7 +12,8 @@ import { keyHint } from "./keymap";
 import { ipc } from "./ipc";
 import { activeTab, profileConns, useStore } from "./store";
 import { activateTab, makePermanent, newSqlTab, openTablePreview } from "./tabs";
-import { IconDatabase, IconExport, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSettings, IconSql, IconTable } from "./icons";
+import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconPlan, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable } from "./icons";
+import { openSqlFile, openSqlFilePath, recentFiles, saveActiveFile, splitPath } from "./sqlFiles";
 import type { TransferKind } from "./ConnectionsTransfer";
 import { canSwitchDb } from "./engines";
 
@@ -23,6 +24,8 @@ type Props = {
   onOpenDialog: (profileId?: number | null) => void;
   onPanel: (id: "schema" | "connections" | "history") => void;
   onSettings: () => void;
+  onFormat: () => void;
+  onExplain: (analyze: boolean) => void;
   onTransfer: (kind: TransferKind) => void;
   onSshProfiles: () => void;
 };
@@ -42,7 +45,7 @@ function score(text: string, words: string[]): number | null {
 
 const MAX_PER_GROUP = 40;
 
-export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSettings, onTransfer, onSshProfiles }: Props) {
+export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSettings, onFormat, onExplain, onTransfer, onSshProfiles }: Props) {
   const store = useStore();
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
@@ -79,7 +82,7 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
     const seen = new Set<string>();
     const out: { schema: string; table: string }[] = [];
     // Current database first: with equal score it stays on top.
-    for (const c of [...(dbCatalog.data ?? []), ...(catalog.data ?? [])]) {
+    for (const c of [...(dbCatalog.data?.entries ?? []), ...(catalog.data?.entries ?? [])]) {
       const k = c.schema + "\u0000" + c.table;
       if (seen.has(k)) continue;
       seen.add(k);
@@ -156,8 +159,24 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
           item: { group: "", icon: <IconPlug size={14} />, title: p.name, sub: t("connect…"), run: act(() => onOpenDialog(p.id)) },
         })),
     ]);
+    add(
+      t("Recent files"),
+      recentFiles().map((p) => {
+        const { name, dir } = splitPath(p);
+        return { key: p, item: { group: "", icon: <IconSql />, title: name, sub: dir, run: act(() => void openSqlFilePath(p)) } };
+      })
+    );
     add(t("Actions"), [
       { key: t("New query"), item: { group: "", icon: <IconPlus />, title: t("New query"), sub: [conn?.profile.name, keyHint("tab.new_query")].filter(Boolean).join(" · "), run: act(() => newSqlTab()) } },
+      { key: t("Open SQL file…"), item: { group: "", icon: <IconFolderOpen />, title: t("Open SQL file…"), sub: keyHint("file.open"), run: act(() => void openSqlFile()) } },
+      ...(activeTab(store)?.kind === "sql"
+        ? [
+            { key: t("Save as…"), item: { group: "", icon: <IconSave />, title: t("Save as…"), sub: keyHint("file.save_as"), run: act(() => saveActiveFile(true)) } },
+            { key: t("Format SQL"), item: { group: "", icon: <IconFormat />, title: t("Format SQL"), sub: keyHint("editor.format"), run: act(onFormat) } },
+            { key: t("Explain plan"), item: { group: "", icon: <IconPlan />, title: t("Explain plan"), sub: keyHint("run.explain"), run: act(() => onExplain(false)) } },
+            { key: t("Explain analyze"), item: { group: "", icon: <IconPlan />, title: t("Explain analyze"), sub: keyHint("run.explain_analyze"), run: act(() => onExplain(true)) } },
+          ]
+        : []),
       { key: t("Show schema"), item: { group: "", icon: <IconDatabase size={14} />, title: t("Show schema"), sub: keyHint("sidebar.toggle"), run: act(() => onPanel("schema")) } },
       { key: t("Query history"), item: { group: "", icon: <IconHistory size={14} />, title: t("Query history"), run: act(() => onPanel("history")) } },
       { key: t("New connection…"), item: { group: "", icon: <IconPlus />, title: t("New connection…"), run: act(() => onOpenDialog(null)) } },

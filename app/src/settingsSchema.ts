@@ -22,6 +22,8 @@ export type Settings = {
     line_wrap: boolean;
     run_shortcut: "current" | "selection" | "all";
     confirm_unfiltered_writes: boolean;
+    unknown_names: boolean;
+    query_parameters: "off" | "named" | "all";
     history_size: number;
   };
   execution: {
@@ -31,6 +33,7 @@ export type Settings = {
     manual_commit_default: boolean;
     idle_rollback_minutes: number;
     confirm_ddl_on_production: boolean;
+    on_error: "ask" | "stop" | "continue";
     query_timeout_s: number;
   };
   data: {
@@ -88,6 +91,8 @@ export type SettingValues = {
   "editor.line_wrap": boolean;
   "editor.run_shortcut": "current" | "selection" | "all";
   "editor.confirm_unfiltered_writes": boolean;
+  "editor.unknown_names": boolean;
+  "editor.query_parameters": "off" | "named" | "all";
   "editor.history_size": number;
   "execution.sql_pause_rows": number;
   "execution.table_page_rows": number;
@@ -95,6 +100,7 @@ export type SettingValues = {
   "execution.manual_commit_default": boolean;
   "execution.idle_rollback_minutes": number;
   "execution.confirm_ddl_on_production": boolean;
+  "execution.on_error": "ask" | "stop" | "continue";
   "execution.query_timeout_s": number;
   "data.null_text": string;
   "data.date_format": "iso" | "locale";
@@ -164,6 +170,8 @@ export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "editor.line_wrap", category: "editor", kind: { kind: "bool" }, label: "Wrap long lines", help: "" },
   { key: "editor.run_shortcut", category: "editor", kind: { kind: "enum", values: ["current", "selection", "all"], labels: ["Statement at the cursor, or the selection", "Selection, otherwise the whole script", "The whole script"] }, label: "Run executes", help: "\"Run the whole script\" has its own shortcut and always runs everything." },
   { key: "editor.confirm_unfiltered_writes", category: "editor", kind: { kind: "bool" }, label: "Confirm UPDATE and DELETE without WHERE", help: "On production profiles the confirmation is always asked, whatever this setting." },
+  { key: "editor.unknown_names", category: "editor", kind: { kind: "bool" }, label: "Underline unknown tables and columns", help: "Names the schema cache does not know, as table.column or after FROM, JOIN, UPDATE and INSERT INTO. Only what is already loaded is read: no query is added, and a database whose list is incomplete is never judged." },
+  { key: "editor.query_parameters", category: "editor", kind: { kind: "enum", values: ["off", "named", "all"], labels: ["Off", ":name and ${name}", ":name, ${name} and ?"] }, label: "Query parameters", help: "Before running, a dialog asks the value of each parameter and puts it in the text. Never inside strings or comments, never the :: of PostgreSQL. ? is off by default: on PostgreSQL it is also a JSON operator." },
   { key: "editor.history_size", category: "editor", kind: { kind: "int", min: 50, max: 2000 }, label: "Query history entries", help: "" },
   { key: "execution.sql_pause_rows", category: "execution", kind: { kind: "int", min: 50, max: 100000 }, label: "Rows fetched before the SQL tab pauses", help: "Scrolling to the bottom brings another page; \"Load all\" removes the pause. In a script only the last statement pauses: the ones before it load in full. The SQL is never rewritten." },
   { key: "execution.table_page_rows", category: "execution", kind: { kind: "int", min: 100, max: 10000 }, label: "Rows per page of a table tab", help: "" },
@@ -171,6 +179,7 @@ export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "execution.manual_commit_default", category: "execution", kind: { kind: "bool" }, label: "Manual commit on new connections", help: "Production profiles always use manual commit." },
   { key: "execution.idle_rollback_minutes", category: "execution", kind: { kind: "int", min: 1, max: 120 }, label: "Roll back a transaction idle for (minutes)", help: "An open transaction without statements for this long is rolled back, on every profile." },
   { key: "execution.confirm_ddl_on_production", category: "execution", kind: { kind: "bool" }, label: "Confirm schema changes (DDL) on production", help: "Irreversible operations are always confirmed; this adds the DDL that a Rollback could undo." },
+  { key: "execution.on_error", category: "execution", kind: { kind: "enum", values: ["ask", "stop", "continue"], labels: ["Ask what to do", "Stop the script", "Go on with the next statement"] }, label: "When a statement of a script fails", help: "Ask: the script waits with Stop, Skip, Skip all and Retry. On PostgreSQL inside a transaction each statement gets a savepoint, so a failed one is undone and the transaction stays usable." },
   { key: "execution.query_timeout_s", category: "execution", kind: { kind: "int", min: 0, max: 86400 }, label: "Query timeout (seconds, 0 = none)", help: "The server stops a statement past this time. On MySQL it bounds only SELECT; on PostgreSQL and MariaDB, every statement. Applies from the next query." },
   { key: "data.null_text", category: "data", kind: { kind: "str" }, label: "Text shown for NULL", help: "Grid and panels only: a NULL copies and exports as nothing. Empty = NULL." },
   { key: "data.date_format", category: "data", kind: { kind: "enum", values: ["iso", "locale"], labels: ["ISO (2024-03-05 10:00:00)", "Of the language (05/03/2024 10:00:00)"] }, label: "Date and time format", help: "" },
@@ -236,8 +245,10 @@ export const DEFAULTS: Settings = {
     "confirm_unfiltered_writes": true,
     "history_size": 200,
     "line_wrap": false,
+    "query_parameters": "named",
     "run_shortcut": "current",
     "tab_size": 2,
+    "unknown_names": true,
     "uppercase_keywords": false
   },
   "execution": {
@@ -245,6 +256,7 @@ export const DEFAULTS: Settings = {
     "idle_rollback_minutes": 15,
     "manual_commit_default": false,
     "memory_budget_mb": 384,
+    "on_error": "ask",
     "query_timeout_s": 0,
     "sql_pause_rows": 200,
     "table_page_rows": 500

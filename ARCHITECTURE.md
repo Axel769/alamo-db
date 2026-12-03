@@ -573,7 +573,9 @@ SELECT.
 - **No rewriting of the user's SQL** to inject `LIMIT`. It breaks edge cases
   and — above all — **shifts error positions** (§6). Use protocol-level limits
   (the portal's `max_rows` in PG, stopping the stream in MySQL). If an
-  auto-LIMIT is offered, it must be an explicit, visible option.
+  auto-LIMIT is offered, it must be an explicit, visible option. The one
+  exception is the query parameters (§9.5.4): the user writes the
+  placeholder and types the value, and the positions are mapped back.
 
 ### 5.3 Direct export (decided 2026-12-02)
 
@@ -663,7 +665,35 @@ serious tool from an amateur one.
 
 ### 6.4 Multi-statement
 
-Default: **stop at the first error**, with a "continue on error" option.
+A failed statement with others after it does what Settings → Execution →
+"When a statement of a script fails" says (`OnError`): **ask** (the app's
+default), **stop** (the rest is Skipped; the session's own default, for a
+session with nobody to answer: tests, bench) or **go on**. Ask pauses the
+script on `ExecEvent::ErrorPaused` and waits for `ErrorDecision`: Stop, Skip,
+Skip all (the next failures of this script go on without asking) or Retry
+(the same statement again, for a cause fixed elsewhere meanwhile). Nothing
+runs on the server while it waits; the Stop of a paused fetch and Cancel
+both answer Stop, so freeing the sticky works the same for both pauses. With
+a transaction open the wait has the same limit as a paused fetch (§5.1),
+then the script stops by itself with a notice: it holds the transaction.
+The last statement of a script, or a single one, just ends the execution.
+The execution ends `Failed` when any statement failed, even if it went on.
+
+On PostgreSQL a failed statement aborts the whole open transaction (every
+command after it gets `25P02` until a rollback), so going on would be
+useless. Where `Capabilities::error_aborts_txn` holds and the script may go
+on (policy not Stop, more than one statement), each statement that runs
+inside a transaction gets a savepoint first (`SAVEPOINT alamo_stmt`, the
+previous one released in the same round trip); a failure rolls back to it
+before the question is asked, so the transaction is usable whatever the
+answer, Stop included. The user's own transaction control (`BEGIN`,
+`COMMIT`, `SAVEPOINT x`, `ROLLBACK TO x`…) runs without ours around it, and
+ours is released at the end. Savepoints cost a round trip per statement,
+which is why a policy of Stop, a single statement and MySQL (where a failed
+statement undoes only itself) do without them. This is a statement of the
+app next to the user's SQL, like the implicit BEGIN (§9.7), never a rewrite
+of it (§5.2).
+
 Every statement has its own result or its own error — never a single aggregated outcome.
 The export of a script follows the same rule: one section (single file) or
 one file (new folder, never an existing one) per statement, introduced by
@@ -673,6 +703,12 @@ its SQL, never a merged table — the results have different columns.
 
 It must handle **Postgres dollar-quoting `$$`** and **MySQL `DELIMITER`**:
 a classic breaking point.
+
+`DELIMITER x` (2026-12-02) is the mysql client's command, honoured with the MySQL lexical
+rules only: the line is never sent, and until the next `DELIMITER` a statement ends at `x`
+found in a run of adjacent code tokens (so `END$$` ends, a `$$` in a string or a comment
+does not), with the `;` inside a routine body staying in it. The offsets still point into
+the editor's text, so errors land on the right line.
 
 Note: `sqlparser-rs` is a *strict* parser and fails on incomplete text → **it is not
 suitable for autocomplete while typing**. Two different things are needed: a tolerant
@@ -940,6 +976,156 @@ works for a disconnected tab too (the writes are by key).
   close, disconnect and quit already go through the same question.
 - §5.2 untouched: the user's SQL is never rewritten; the app's SQL is only the UPDATE /
   DELETE by key, and re-running is the user's SELECT verbatim.
+
+#### 9.5.2 SQL files (2026-12-02)
+
+A SQL tab can be bound to a `.sql` file (`TabUi.file`: path, BOM, CRLF, the
+modification time last seen, unsaved mark). Reading and writing are Rust's
+(`sqlfile.rs`); the editor only ever holds "\n" text, and the save gives the file
+back its BOM and line endings.
+
+- **The autosave stays the source of the text** (§9.4): a file tab is a query tab whose
+  text also has a home on disk. Quitting asks nothing ("hot exit"): the tab comes back
+  with its path and its unsaved mark. Only closing the tab asks Save / Discard / Cancel,
+  through the same `guardUnsaved` question as the grid edits (with `files`), since that
+  is the one action that drops the text.
+- **A save never overwrites someone else's change unseen**: it sends the modification
+  time the tab last saw; if the file has another one, nothing is written and the banner
+  offers Overwrite or Save as.
+- Written in place, not through a temporary file and a rename: the file keeps its
+  permissions, owner and links; the text is safe in the autosave meanwhile.
+- UTF-8 only (with or without BOM); another encoding is refused with what to do. Up to
+  10 MB: past that the editor and the per-tab autosave slow down.
+- **⌘S** (the user's choice, 2026-12-02, like DBeaver): it saves the grid when the grid
+  has changes to save or the focus, otherwise the file; a tab without a file asks where
+  (Save as).
+- A file already open comes to the front instead of opening twice: two tabs saving the
+  same file would overwrite each other.
+- **The file is checked when its tab comes to the front** (tab switch, window focus,
+  startup): changed and the tab has no edits = read again silently, the tab only mirrors
+  the file; changed under unsaved edits, or gone = a banner, once per change (Reload drops
+  the edits; Save would then ask before overwriting). No file watcher: a check on a
+  `stat` is enough and costs nothing while the tab is in the back.
+- Files dropped on the window come from Rust (`WindowEvent::DragDrop`, the webview never
+  sees the paths) as DOM events, like the other signals; recent files live in
+  localStorage like the query history.
+
+#### 9.5.3 Formatting SQL (2026-12-02)
+
+"Format SQL" (⇧⌘F) rewrites only the layout of the user's text, on request, so §5.2 is
+not touched: what runs is still exactly what the editor shows. `sql-formatter` (MIT),
+loaded on first use (its own chunk), in the language of the engine's `SqlSyntax`.
+
+- **Statement by statement**, with the boundaries of the Rust splitter (§6.5): what lies
+  between statements (`DELIMITER` lines, comments, blank lines) stays as written, and a
+  statement the formatter cannot read is left alone and named by its line. Without
+  boundaries (disconnected tab) the text goes as one piece, unless it has `DELIMITER`.
+- **MySQL routines with a BEGIN … END body are left as written**: the formatter takes
+  the `;` inside the body for statement ends and breaks it apart. Written without
+  `DELIMITER` the splitter cuts such a routine at its `;` too, so it is followed from its
+  head to the END closing the last BEGIN; `DELIMITER` lines on a disconnected tab (no
+  splitter) stay as written as well. PostgreSQL bodies are `$$` strings, which both leave
+  alone.
+- Keyword case follows "uppercase keywords" (upper, else preserved), indent the editor's
+  width. One change set, so one undo.
+
+#### 9.5.4 Query parameters (decided 2026-12-02)
+
+`:name`, `${name}` and, when the setting asks, `?` (off by default: a jsonb operator on
+PostgreSQL) are found by the dialect's lexer (`alamo_core::params`), so never inside
+strings, quoted names, comments or `$$` bodies; a `:` after `:`, `]` or a name is not
+one (the `::` cast, `a[1:n]` slices). Before a run a dialog asks each value once,
+remembered per tab: Text (a literal quoted by `Dialect::quote_string_literal`), Number
+(checked, bare), NULL, or SQL as written (a table name, a list).
+
+- **Textual substitution, like DBeaver, not bound parameters.** The MySQL driver reads
+  results with the text protocol only; bound parameters need prepared statements and
+  the binary protocol, a second decoding path, and still cannot stand for a table name
+  or appear in DDL, and some MySQL statements cannot be prepared. Substitution works on
+  every engine and statement. It is the one exception to §5.2: asked for by the user,
+  who wrote the placeholder and typed the value.
+- **Before every check**: `run` binds first, so the production gates, the read-only
+  check, the export and the classifier judge the text that will run (a value of kind
+  SQL can be anything). The history keeps the text as written, to run again with
+  other values.
+- **Positions**: the backend returns where each value sits (`BoundSpan`, code points);
+  error positions, relative to the text sent, go back to the editor through them, a
+  position inside a value landing on its placeholder. The Script tab shows the text
+  sent, values included: it is what ran.
+- **Highlighting**: the editor colours the placeholders as the user types. They come with
+  the statement boundaries in one call (`editor_outline`), from the same `find_params`
+  that binds them, so what is coloured is what the dialog will ask; between an edit and
+  the next outline they move with the text, and one edited away loses its colour at once.
+
+#### 9.5.5 Execution plan (decided 2026-12-03)
+
+"Explain plan" (⇧⌘E) takes the statement at the cursor (or the selection) through the
+ordinary execution path on the sticky (`Session::explain`): cancel, status, the tab's
+database, the read-only transaction of PG all as for a run. The connection picks the form
+its server understands (`Connection::plan_format`), the statement runs behind that prefix
+(an app statement in front, never a rewrite, §5.2) and `plan.rs` reads the answer into one
+shape for the UI: nodes in pre-order with their depth, estimated rows and cost, with
+ANALYZE actual rows, loops and time, and the share of the whole each node takes by itself
+(its measure minus its children's), so the UI draws a tree and tints the expensive steps
+without knowing the engine.
+
+- PostgreSQL: `EXPLAIN (FORMAT JSON)`, ANALYZE with BUFFERS. MySQL 8.0.16+: `FORMAT=TREE`,
+  `EXPLAIN ANALYZE` from 8.0.18 (the same tree, with actual figures). MariaDB and older
+  MySQL: the classic table, one node per table, the share by rows; MariaDB's `ANALYZE`
+  adds the actual rows. The tree format of MySQL is preferred to its JSON: it is the one
+  ANALYZE speaks, so one reader serves both.
+- **ANALYZE only for reads.** It executes the statement: a statement the classifier does
+  not see as a read is refused before anything runs, on every profile, with the advice to
+  measure it by hand inside a transaction. Plain EXPLAIN runs nothing, so it is allowed
+  on read-only profiles too and opens no transaction (no `TxnCtx`).
+- Error positions count from the statement again (the prefix is subtracted). An explain
+  does not go into the history: it is not a query the user ran.
+- Own cost is the node's total minus its children's. PostgreSQL gives the cost of the
+  inner side of a nested loop per loop and no planned loop count, so in an estimated
+  plan the loop itself looks more expensive than it is; ANALYZE (time × loops) does not
+  have this error.
+- The rows the server returned stay as the statement's result: "Rows" shows them, "Copy
+  plan" copies the engine's own text.
+
+#### 9.5.6 Names in the editor (decided 2026-12-03)
+
+The editor reads table and column names against the autocomplete catalog already loaded
+(§10), never with a query of its own: on the real server (tens of thousands of tables) a
+lookup per name would cost more than it gives.
+
+- **⌘-click (Ctrl-click) on a table opens its table tab**: qualified, or unqualified in
+  the default schema (current database, "public") first and then in a single schema.
+- **Unknown names are underlined** (`unknownNames.ts`): tables after FROM, JOIN, UPDATE and
+  INSERT/REPLACE INTO, columns written `qualifier.column` and the column list of an INSERT.
+  The names come from the syntax tree (never strings or comments) in brackets that hold a
+  query, not the arguments of a function (`EXTRACT(YEAR FROM d)`).
+- **Judged only where the catalog is whole.** The catalog is capped (`AUTOCOMPLETE_CAP`, in
+  `alamo-core` so the drivers and the app share it); the command says when it may be cut,
+  and the schema it was cut in is not judged, nor one it does not hold (system schemas).
+  An unqualified table is unknown on MySQL when the current database does not have it, on
+  PostgreSQL when no schema has it (search path) and the catalog holds every schema. What
+  the server finds outside the catalog comes from `SqlSyntax` (`pg_*`, `DUAL`, system
+  columns), not from `if dialect` (§2.1).
+- **Every doubt is silence**: CTEs and subquery aliases, a qualifier bound to two tables,
+  a table created, altered or renamed anywhere in the text (its columns may be new), a
+  `USE` in the text, statements whose FROM is not a table (`REVOKE`, `SHOW`, `COPY`). A
+  false alarm costs more trust than a missed one.
+- **When**: the marks are redone with the statement boundaries (§6.5), so a name half
+  typed is not flagged while the user types; an edit drops the marks it touches. Only the
+  statements on screen are read. After a run that contained DDL the catalog is read again.
+- Bare columns are not judged: a select alias, an outer reference or a function without
+  brackets would look the same, and telling them apart needs a real resolver.
+
+#### 9.5.7 Pinned results (decided 2026-12-03)
+
+As DBeaver's "Pin tab": "Pin result" (at the right of the Results handle, always in view)
+marks the result on screen; the next run of the tab keeps it, as a tab with a pin at the
+head of the statements strip, and the new results come next to it. A kept result is
+read-only (its statement, its source and its pending edits belong to a run that is
+over) and says when it ran. Its result set stays alive in the session until it is
+unpinned (× on its tab, "Unpin result") or the tab closes; a disconnect drops it with
+the others. It counts against memory like any result set, so nothing is pinned without
+the user asking, and pins are not saved in the workspace: the rows live in the session.
 
 ### 9.6 Colouring by data type
 
@@ -1888,7 +2074,7 @@ become unreachable**.
 | 9b | ~~Typography~~ | **CLOSED**: §9.6.2 — mono on all cells, Inter for the chrome, 26px, 13px. The choice of the specific monospace remains, to be validated in the mock | ✅ |
 | 9c | ~~Component library~~ | **CLOSED**: §9.9 — Radix + Tailwind + selective shadcn | ✅ |
 | 9d | ~~Visual validation~~ | **CLOSED** (2026-07-30): §9.10 executed, mocks A/B/D approved — iter. 4 tokens confirmed | ✅ |
-| 10 | ~~Sort and filter: local or re-query?~~ | **CLOSED** (2026-07-30): staged. **M2**: local only on a permutation (§4.8), header click; on a truncated result set an explicit badge "only the N downloaded rows are sorted" (§7.3). **M3+**: server re-query as a separate action in the context menu, never the same gesture as the local sort. **Revised 2026-10-15** (real use, as in DBeaver): in the **table tab** the header click sorts **on the server** (Shift+click adds the column: multi-column `ORDER BY`, priority shown in the header), the local sort stays in the header menu ("Sort only the downloaded rows", ⇡/⇣ mark). The local sort on click led to sorting 1,000 rows out of 17,000 without noticing. In **SQL tabs** the click remains the local sort (the user's SQL is not rewritten, §5.2). The two gestures stay distinct per tab | ✅ |
+| 10 | ~~Sort and filter: local or re-query?~~ | **CLOSED** (2026-07-30): staged. **M2**: local only on a permutation (§4.8), header click; on a truncated result set an explicit badge "only the N downloaded rows are sorted" (§7.3). **M3+**: server re-query as a separate action in the context menu, never the same gesture as the local sort. **Revised 2026-10-15** (real use, as in DBeaver): in the **table tab** the header click sorts **on the server** (Shift+click adds the column: multi-column `ORDER BY`, priority shown in the header), the local sort stays in the header menu ("Sort only the downloaded rows", ⇡/⇣ mark). The local sort on click led to sorting 1,000 rows out of 17,000 without noticing. In **SQL tabs** the click remains the local sort (the user's SQL is not rewritten, §5.2). The two gestures stay distinct per tab. **Revised 2026-12-02**: in both tabs the sort zone (and the right click) opens the header menu instead of sorting, as in DBeaver: a click must not re-query a large table by itself, and the gesture is the same everywhere, and the local sort is removed from the table tab: two sorts with different meanings on the same grid were confusing and the server one already covers it | ✅ |
 | 11 | **Copy formats** — TSV for Excel, CSV, JSON, `INSERT`; with or without header | Grid semantics | Medium |
 | 12 | **Selection model** — cells, rows, columns, multiple ranges | Grid semantics | Medium |
 | 13 | **Split panes in v1?** (side-by-side comparison of two tables) | The tab group model allows it, the implementation does not | Low |

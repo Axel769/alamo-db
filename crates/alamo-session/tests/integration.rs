@@ -2120,6 +2120,53 @@ async fn mysql_session_executes_batch_with_events() {
     )));
 }
 
+/// A script with `DELIMITER` (§6.5): the routine reaches the server whole,
+/// the DELIMITER lines never do, and the CALL after it finds the procedure.
+#[tokio::test]
+async fn mysql_delimiter_script_creates_and_calls_a_procedure() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("MySQL connection");
+    let (c, emit) = collector();
+    let script = "DROP PROCEDURE IF EXISTS alamo_delim_p;\n\
+                  DELIMITER $$\n\
+                  CREATE PROCEDURE alamo_delim_p() BEGIN\n\
+                  DECLARE x INT DEFAULT 1;\n\
+                  IF x = 1 THEN SET x = 2; END IF;\n\
+                  SELECT x AS risultato;\n\
+                  END$$\n\
+                  DELIMITER ;\n\
+                  CALL alamo_delim_p();\n\
+                  DROP PROCEDURE alamo_delim_p;";
+    session
+        .execute(script.into(), FetchOptions::default(), emit)
+        .expect("execute");
+    wait_done(&c).await;
+    let events = c.events.lock().unwrap();
+    let failed: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            ExecEvent::StatementFinished {
+                outcome: OutcomeOut::Failed { error },
+                ..
+            } => Some(error.message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(failed.is_empty(), "{failed:?}");
+    let started = events
+        .iter()
+        .filter(|e| matches!(e, ExecEvent::StatementStarted { .. }))
+        .count();
+    assert_eq!(started, 4, "DROP, CREATE, CALL, DROP");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        ExecEvent::StatementFinished {
+            outcome: OutcomeOut::RowSet { rows: 1, .. },
+            ..
+        }
+    )));
+}
+
 #[tokio::test]
 async fn mysql_warning_arrives_as_notice() {
     let url = require_mysql!();
@@ -6080,4 +6127,276 @@ async fn export_failing_mid_stream_keeps_the_part_pg() {
         _ => false,
     }));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------- errors in a script (§6.4)
+
+fn indexed_outcomes(c: &Collected) -> Vec<(u32, OutcomeOut)> {
+    c.events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            ExecEvent::StatementFinished { index, outcome, .. } => Some((*index, outcome.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn final_state(c: &Collected) -> &'static str {
+    c.events
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match e {
+            ExecEvent::Finished { state, .. } => Some(*state),
+            _ => None,
+        })
+        .expect("finished")
+}
+
+/// Waits for the script to pause on the failure of statement `index`.
+async fn wait_error_pause(c: &Collected, index: u32, nth: usize) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let n = c
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e, ExecEvent::ErrorPaused { index: i, .. } if *i == index))
+                .count();
+            if n >= nth {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the script did not pause on the failed statement");
+}
+
+fn with_on_error(session: &Session, on_error: alamo_session::OnError) {
+    session.set_limits(alamo_session::LimitsIn {
+        on_error,
+        ..session.limits()
+    });
+}
+
+/// Ask: the script waits on the failure; Skip goes on and the statements
+/// after it run; the execution still ends failed.
+async fn ask_then_skip(session: &Session) {
+    with_on_error(session, alamo_session::OnError::Ask);
+    let (c, emit) = collector();
+    let exec_id = session
+        .execute(
+            "SELECT 1; SELECT * FROM alamo_no_such_table; SELECT 2".into(),
+            FetchOptions::default(),
+            emit,
+        )
+        .expect("execute");
+    wait_error_pause(&c, 1, 1).await;
+    // Nothing after it has started while it waits.
+    assert!(!c
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(e, ExecEvent::StatementStarted { index: 2, .. })));
+    session.decide_on_error(exec_id, alamo_session::ErrorDecision::Skip);
+    wait_done(&c).await;
+    let out = indexed_outcomes(&c);
+    assert!(matches!(out[1], (1, OutcomeOut::Failed { .. })), "{out:?}");
+    assert!(matches!(out[2], (2, OutcomeOut::RowSet { .. })), "{out:?}");
+    assert_eq!(final_state(&c), "failed");
+}
+
+/// Retry: the cause is fixed from another connection while the script
+/// waits, and the same statement runs again and succeeds.
+async fn ask_then_retry(session: &Session, url: &str) {
+    let fixer = Session::connect(url).await.expect("second connection");
+    run_ok(&fixer, "DROP TABLE IF EXISTS alamo_onerr_fix").await;
+    with_on_error(session, alamo_session::OnError::Ask);
+    let (c, emit) = collector();
+    let exec_id = session
+        .execute(
+            "SELECT * FROM alamo_onerr_fix; SELECT 2".into(),
+            FetchOptions::default(),
+            emit,
+        )
+        .expect("execute");
+    wait_error_pause(&c, 0, 1).await;
+    run_ok(&fixer, "CREATE TABLE alamo_onerr_fix (n INT)").await;
+    session.decide_on_error(exec_id, alamo_session::ErrorDecision::Retry);
+    wait_done(&c).await;
+    let out = indexed_outcomes(&c);
+    run_ok(&fixer, "DROP TABLE alamo_onerr_fix").await;
+    assert!(matches!(out[0], (0, OutcomeOut::Failed { .. })), "{out:?}");
+    assert!(matches!(out[1], (0, OutcomeOut::RowSet { .. })), "{out:?}");
+    assert!(matches!(out[2], (1, OutcomeOut::RowSet { .. })), "{out:?}");
+    assert_eq!(final_state(&c), "completed");
+}
+
+/// Cancel while waiting: the script stops, the rest is Skipped.
+async fn ask_then_cancel(session: &Session) {
+    with_on_error(session, alamo_session::OnError::Ask);
+    let (c, emit) = collector();
+    let exec_id = session
+        .execute(
+            "SELECT * FROM alamo_no_such_table; SELECT 2".into(),
+            FetchOptions::default(),
+            emit,
+        )
+        .expect("execute");
+    wait_error_pause(&c, 0, 1).await;
+    session.cancel(exec_id);
+    wait_done(&c).await;
+    let out = indexed_outcomes(&c);
+    assert!(matches!(out[1], (1, OutcomeOut::Skipped)), "{out:?}");
+    assert_eq!(final_state(&c), "cancelled");
+    with_on_error(session, alamo_session::OnError::Stop);
+}
+
+#[tokio::test]
+async fn script_error_ask_skip_retry_cancel_pg() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    ask_then_skip(&session).await;
+    ask_then_retry(&session, &url).await;
+    ask_then_cancel(&session).await;
+}
+
+#[tokio::test]
+async fn script_error_ask_skip_retry_cancel_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    ask_then_skip(&session).await;
+    ask_then_retry(&session, &url).await;
+    ask_then_cancel(&session).await;
+}
+
+/// PG in manual commit: a failed statement aborts the transaction, so
+/// without the savepoint every statement after it would fail with 25P02.
+/// With it only the failed one fails, and the transaction keeps the rest.
+#[tokio::test]
+async fn script_error_savepoint_keeps_the_transaction_pg() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    session.set_manual_commit(true).expect("manual commit");
+    with_on_error(&session, alamo_session::OnError::Continue);
+    let (c, emit) = collector();
+    session
+        .execute(
+            "CREATE TEMP TABLE alamo_sp (n INT); \
+             INSERT INTO alamo_sp VALUES (1); \
+             SELECT 1/0; \
+             INSERT INTO alamo_sp VALUES (2); \
+             SELECT n FROM alamo_sp"
+                .into(),
+            FetchOptions::default(),
+            emit,
+        )
+        .expect("execute");
+    wait_done(&c).await;
+    let out = indexed_outcomes(&c);
+    let failed: Vec<u32> = out
+        .iter()
+        .filter(|(_, o)| matches!(o, OutcomeOut::Failed { .. }))
+        .map(|(i, _)| *i)
+        .collect();
+    assert_eq!(failed, vec![2], "{out:?}");
+    assert!(
+        matches!(out[4], (4, OutcomeOut::RowSet { rows: 2, .. })),
+        "{out:?}"
+    );
+    // The user's transaction is still open and usable.
+    let txn = session.rollback().await.expect("rollback");
+    assert!(!txn.open);
+}
+
+// ---------------------------------------------------------- explain plan (§9.5.5)
+
+fn plan_of(c: &Collected) -> Option<alamo_session::plan::PlanOut> {
+    c.events.lock().unwrap().iter().find_map(|e| match e {
+        ExecEvent::Plan { plan, .. } => Some(plan.clone()),
+        _ => None,
+    })
+}
+
+async fn explain_select(session: &Session, analyze: bool) -> alamo_session::plan::PlanOut {
+    let (c, emit) = collector();
+    session
+        .explain(
+            "SELECT a.x FROM (SELECT 1 AS x UNION ALL SELECT 2) a ORDER BY a.x".into(),
+            analyze,
+            emit,
+        )
+        .expect("explain");
+    wait_done(&c).await;
+    assert_eq!(final_state(&c), "completed", "{:?}", indexed_outcomes(&c));
+    let plan = plan_of(&c).expect("a plan event");
+    assert!(!plan.nodes.is_empty());
+    assert!(!plan.raw.is_empty());
+    assert_eq!(plan.analyzed, analyze);
+    plan
+}
+
+/// ANALYZE runs the statement: refused for a write, before anything runs.
+fn explain_analyze_refuses_a_write(session: &Session) {
+    let (_c, emit) = collector();
+    let err = session
+        .explain("DELETE FROM alamo_no_such_table".into(), true, emit)
+        .expect_err("ANALYZE of a write");
+    assert!(err.message.contains("may write"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn explain_plan_pg() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let plan = explain_select(&session, false).await;
+    assert_eq!(plan.share_of, "cost");
+    assert!(
+        plan.nodes[0].title.starts_with("Sort"),
+        "{:?}",
+        plan.nodes[0]
+    );
+    let plan = explain_select(&session, true).await;
+    assert!(plan.execution_ms.is_some());
+    assert!(plan.nodes.iter().all(|n| n.actual_rows.is_some()));
+    explain_analyze_refuses_a_write(&session);
+
+    // An error points into the statement, not into the EXPLAIN before it.
+    let (c, emit) = collector();
+    session
+        .explain("SELECT alamo_nope FROM pg_class".into(), false, emit)
+        .expect("explain");
+    wait_done(&c).await;
+    let pos = c.events.lock().unwrap().iter().find_map(|e| match e {
+        ExecEvent::StatementFinished {
+            outcome: OutcomeOut::Failed { error },
+            ..
+        } => error.position_char,
+        _ => None,
+    });
+    assert_eq!(pos, Some(8));
+}
+
+#[tokio::test]
+async fn explain_plan_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    let plan = explain_select(&session, false).await;
+    assert!(
+        plan.share_of == "cost" || plan.share_of == "rows",
+        "{}",
+        plan.share_of
+    );
+    // ANALYZE: MySQL 8.0.18+ and MariaDB; the matrix has no older server.
+    let plan = explain_select(&session, true).await;
+    assert!(
+        plan.nodes.iter().any(|n| n.actual_rows.is_some()),
+        "{plan:?}"
+    );
+    explain_analyze_refuses_a_write(&session);
 }

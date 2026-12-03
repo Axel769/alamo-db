@@ -39,8 +39,8 @@ import SqlPreview from "./SqlPreview";
 import SortChips from "./SortChips";
 import SortPanel from "./SortPanel";
 import SortMenu, { defaultSortKey } from "./SortMenu";
-import { sortAdd, sortHeaderClick, sortOnly, sortRemove } from "./tableSort";
-import type { ServerSortProps, SortSpec } from "./GridView";
+import { sortAdd, sortOnly, sortRemove } from "./tableSort";
+import type { ServerSortProps } from "./GridView";
 
 const SUBS: { key: TableSub; label: string }[] = [
   { key: "data", label: "Data" },
@@ -100,11 +100,6 @@ export default function TableTab({
   // Filter just added from the menu: stays a draft (no re-query) until the
   // user confirms a value or an operator without an operand.
   const [draft, setDraft] = useState<ColumnFilter | null>(null);
-  // Local sort (downloaded rows only): now requested from the header menu,
-  // the click sorts on the server. The real state lives in GridView; here
-  // the request and the mirror for the menu.
-  const [localSort, setLocalSort] = useState<SortSpec | null>(null);
-  const [localReq, setLocalReq] = useState<ServerSortProps["localRequest"]>(null);
   // WHERE bar: text being typed, applied only with Enter. Realigned when the
   // query changes from outside (Back/Forward, reset).
   const [whereDraft, setWhereDraft] = useState(tq.where_sql);
@@ -297,7 +292,6 @@ export default function TableTab({
     active: tab.sub === "data",
     afterSave: "refresh",
     reload: () => reload(),
-    localSort,
   });
   const { saving, nUnsaved } = e;
 
@@ -563,20 +557,7 @@ export default function TableTab({
   const sortProfile = tab.profileId ?? conn?.profile.id ?? null;
   // Header menu: is the column already in the sort? are there others?
   const inSort = menu !== null && tq.order_by.some((o) => o.column === menu.column);
-  const menuCol = menu !== null ? (st?.columns?.findIndex((c) => c.name === menu.column) ?? -1) : -1;
-  const requestLocal = (desc: boolean | null) => {
-    if (st?.resultId == null || menuCol < 0) return;
-    setLocalReq({ resultId: st.resultId, col: menuCol, desc, nonce: Date.now() });
-  };
-  const serverSort: ServerSortProps = {
-    order: tq.order_by,
-    onHeaderSort: (col, additive) => {
-      const name = st?.columns?.[col]?.name;
-      if (name && !tab.running) void applyQuery({ ...tq, order_by: sortHeaderClick(tq.order_by, name, additive) });
-    },
-    localRequest: localReq,
-    onLocalSortChange: setLocalSort,
-  };
+  const serverSort: ServerSortProps = { order: tq.order_by };
   const otherSorted = menu !== null && tq.order_by.some((o) => o.column !== menu.column);
   const filterColumns = st?.columns?.map((c) => c.name) ?? (cols.data ?? []).map((c) => c.name);
   // Suggestions of the WHERE bar: columns with their type, from
@@ -905,13 +886,13 @@ export default function TableTab({
           <div className="tab-menu-label mono">{menu.column}</div>
           {(
             [
-              [t("Sort on server ↑"), sortOnly(menu.column, false), true],
-              [t("Sort on server ↓"), sortOnly(menu.column, true), true],
+              [t("Sort ascending ↑"), sortOnly(menu.column, false), true],
+              [t("Sort descending ↓"), sortOnly(menu.column, true), true],
               // Adding makes sense only if there is already another column.
               [t("Add to sort ↑"), sortAdd(tq.order_by, menu.column, false), otherSorted],
               [t("Add to sort ↓"), sortAdd(tq.order_by, menu.column, true), otherSorted],
               [t("Remove from sort"), sortRemove(tq.order_by, menu.column), inSort && tq.order_by.length > 1],
-              [t("Clear server sort"), [], tq.order_by.length > 0],
+              [t("Clear sort"), [], tq.order_by.length > 0],
             ] as const
           )
             .filter(([, , show]) => show)
@@ -928,40 +909,6 @@ export default function TableTab({
                 {label}
               </button>
             ))}
-          <div className="tab-menu-sep" />
-          {/* Local sort: instant, but only on the rows already downloaded
-              (with more pages on the server the notice appears). */}
-          <button
-            className="tab-menu-item"
-            disabled={menuCol < 0}
-            onClick={() => {
-              requestLocal(false);
-              setMenu(null);
-            }}
-          >
-            {t("Sort only the fetched rows ⇡")}
-          </button>
-          <button
-            className="tab-menu-item"
-            disabled={menuCol < 0}
-            onClick={() => {
-              requestLocal(true);
-              setMenu(null);
-            }}
-          >
-            {t("Sort only the fetched rows ⇣")}
-          </button>
-          {localSort && (
-            <button
-              className="tab-menu-item"
-              onClick={() => {
-                requestLocal(null);
-                setMenu(null);
-              }}
-            >
-              {t("Remove the fetched-rows sort")}
-            </button>
-          )}
           <div className="tab-menu-sep" />
           <button
             className="tab-menu-item"

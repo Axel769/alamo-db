@@ -17,12 +17,13 @@ import { ensureSyntaxTree, getIndentUnit, HighlightStyle, indentUnit, syntaxHigh
 import { highlightTree, tags } from "@lezer/highlight";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { completionSpace } from "./completionSpace";
-import { sqlSyntax } from "./sqlSyntax";
-import { lang } from "./i18n";
+import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
+import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
+import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
 import { editorFont } from "./appearance";
-import { ActionId, bindings } from "./keymap";
+import { ActionId, bindings, isMac } from "./keymap";
 import {
   Compartment,
   countColumn,
@@ -30,6 +31,7 @@ import {
   EditorState,
   Extension,
   Prec,
+  RangeSet,
   StateEffect,
   StateField,
 } from "@codemirror/state";
@@ -38,9 +40,13 @@ import {
   Decoration,
   DecorationSet,
   EditorView,
+  gutter,
+  GutterMarker,
   KeyBinding,
   keymap,
   lineNumbers,
+  ViewPlugin,
+  ViewUpdate,
 } from "@codemirror/view";
 
 /// Tab as in DBeaver: spaces up to the next indent stop at the cursor; with a
@@ -139,6 +145,27 @@ const setErrorRange = StateEffect.define<{ from: number; to: number } | null>();
 /// everything. ⌘↵ follows the setting, ⇧⌘↵ is always "all".
 export type RunMode = SettingValues["editor.run_shortcut"];
 export type Range = { from: number; to: number };
+/// What "Format SQL" did: statements rewritten, those left as written (line
+/// where they start) and why; `needsSplitter`: nothing done, a DELIMITER
+/// script on a disconnected tab cannot be split.
+export type FormatOutcome = {
+  formatted: number;
+  skipped: { line: number; reason: "routine" | "delimiter" | "unreadable"; message?: string }[];
+  needsSplitter: boolean;
+};
+
+/// MySQL routines, triggers and events with a compound body: the formatter
+/// reads the `;` inside BEGIN … END as statement ends and breaks the body
+/// apart. (On PostgreSQL the body is a `$$` string, which it leaves alone.)
+/// Written without `DELIMITER` the splitter cuts such a routine at its `;`
+/// too, so it is followed from its head to the END that closes its last
+/// BEGIN; `DELIMITER` lines (in a text with no boundaries) stay as written.
+const ROUTINE_HEAD = /\bCREATE\b[\s\S]*?\b(?:PROCEDURE|FUNCTION|TRIGGER|EVENT)\b[\s\S]*\bBEGIN\b/i;
+const DELIMITER_LINE = /^\s*DELIMITER\s/im;
+/// BEGIN … END depth a piece of a routine adds: END IF, END LOOP and the
+/// like close something else.
+const blockDepth = (text: string) =>
+  (text.match(/\bBEGIN\b/gi)?.length ?? 0) - (text.match(/\bEND\b(?!\s+(?:IF|LOOP|WHILE|REPEAT|CASE)\b)/gi)?.length ?? 0);
 /// What ⌘↩ would do now: the Run button needs it to say so in its label.
 export type RunContext = { hasSelection: boolean; statements: number };
 
@@ -146,20 +173,32 @@ export type RunContext = { hasSelection: boolean; statements: number };
 /// the same one used for execution, so "the query under the cursor" is the
 /// one that actually runs. After an edit the boundaries move with the text
 /// (`stale`) until the recomputation arrives.
-const setRanges = StateEffect.define<Range[]>();
+/// The query parameters (§9.5.4) come with them, found by the same lexer
+/// that binds them.
+export type Outline = { ranges: Range[]; params: Range[] };
+const setRanges = StateEffect.define<Outline>();
 
-const rangesField = StateField.define<{ ranges: Range[]; stale: boolean }>({
-  create: () => ({ ranges: [], stale: true }),
+const rangesField = StateField.define<Outline & { stale: boolean }>({
+  create: () => ({ ranges: [], params: [], stale: true }),
   update(v, tr) {
     for (const e of tr.effects) {
-      if (e.is(setRanges)) return { ranges: e.value, stale: false };
+      if (e.is(setRanges)) return { ...e.value, stale: false };
     }
     if (!tr.docChanged) return v;
+    const map = (r: Range) => ({ from: tr.changes.mapPos(r.from, 1), to: tr.changes.mapPos(r.to, -1) });
     return {
-      ranges: v.ranges.map((r) => ({ from: tr.changes.mapPos(r.from, 1), to: tr.changes.mapPos(r.to, -1) })),
+      ranges: v.ranges.map(map),
+      // A parameter edited away disappears at once, not at the next outline.
+      params: v.params.map(map).filter((r) => r.to > r.from),
       stale: true,
     };
   },
+});
+
+/// Parameters in their own color: what the dialog will ask before the run.
+const paramHighlight = EditorView.decorations.compute([rangesField], (state) => {
+  const { params } = state.field(rangesField);
+  return Decoration.set(params.map((r) => Decoration.mark({ class: "cm-sql-param" }).range(r.from, r.to)));
 });
 
 /// The statement "under the cursor": the one containing it, or the one
@@ -193,6 +232,111 @@ const currentStatementHighlight = EditorView.decorations.compute([rangesField, "
   }
   return Decoration.set(decos);
 });
+
+/// ▶ in the margin on the first line of every statement: a click runs that
+/// one, whatever the selection and the Run setting. The current statement's
+/// stands out. Statements that start on the same line share the first's.
+class RunMarker extends GutterMarker {
+  constructor(readonly current: boolean) {
+    super();
+  }
+  eq(other: RunMarker) {
+    return other.current === this.current;
+  }
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = this.current ? "cm-run-marker current" : "cm-run-marker";
+    el.textContent = "▶";
+    el.title = t("Run this statement");
+    return el;
+  }
+}
+
+function runGutter(onRunAt: (at: number) => void): Extension {
+  return gutter({
+    class: "cm-run-gutter",
+    markers: (view) => {
+      const { state } = view;
+      const { ranges } = state.field(rangesField);
+      const cur = state.selection.main.empty ? currentStatement(state) : null;
+      const out = [];
+      let lastLine = -1;
+      for (const r of ranges) {
+        const line = state.doc.lineAt(r.from);
+        if (line.number === lastLine) continue;
+        lastLine = line.number;
+        out.push(new RunMarker(r === cur).range(line.from));
+      }
+      return RangeSet.of(out);
+    },
+    initialSpacer: () => new RunMarker(false),
+    domEventHandlers: {
+      mousedown(view, line) {
+        const r = view.state.field(rangesField).ranges.find((x) => x.from >= line.from && x.from <= line.to);
+        if (!r) return false;
+        onRunAt(r.from);
+        return true;
+      },
+    },
+  });
+}
+
+/// Unknown tables and columns (§9.5.6), wavy-underlined in the statements
+/// on screen. Redone when the outline arrives (not at every key: a name
+/// half typed is not an error yet), on scroll and on a new catalog; between
+/// them the marks move with the text.
+const MAX_JUDGED_STATEMENT = 100_000;
+
+const unknownNamesPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet = Decoration.none;
+    version = -1;
+    enabled = false;
+    constructor(view: EditorView) {
+      this.decorations = this.compute(view);
+    }
+    update(u: ViewUpdate) {
+      const enabled = setting("editor.unknown_names");
+      const outlined = u.transactions.some((tr) => tr.effects.some((e) => e.is(setRanges)));
+      const stale = u.state.field(rangesField).stale;
+      const parsed = !u.docChanged && syntaxTree(u.state) !== syntaxTree(u.startState);
+      if (outlined || enabled !== this.enabled || this.version !== catalogVersion || (!stale && (u.viewportChanged || parsed))) {
+        this.decorations = this.compute(u.view);
+      } else if (u.docChanged) {
+        // A mark the edit touched goes: the name is being rewritten.
+        const touched: Range[] = [];
+        u.changes.iterChangedRanges((from, to) => touched.push({ from, to }));
+        this.decorations = this.decorations
+          .map(u.changes)
+          .update({ filter: (from, to) => !touched.some((r) => r.from <= to && r.to >= from) });
+      }
+    }
+    compute(view: EditorView): DecorationSet {
+      this.version = catalogVersion;
+      this.enabled = setting("editor.unknown_names");
+      const { state } = view;
+      const { ranges, stale } = state.field(rangesField);
+      if (!this.enabled || !catalogNs || stale) return Decoration.none;
+      const facts: NameFacts = {
+        catalog: catalogNs,
+        cover: catalogCover,
+        defaultSchema: langDefaultSchema ?? null,
+        syntax: nameSyntax,
+      };
+      const marks = [];
+      for (const r of ranges) {
+        if (r.to - r.from > MAX_JUDGED_STATEMENT) continue;
+        if (!view.visibleRanges.some((v) => v.from <= r.to && v.to >= r.from)) continue;
+        for (const u of unknownNames(state, r.from, r.to, facts)) {
+          const title = u.kind === "table" ? t("Unknown table: not in the schema cache") : t("{table} has no such column in the schema cache", { table: u.table ?? "" });
+          marks.push(Decoration.mark({ class: "cm-unknown-name", attributes: { title } }).range(u.from, u.to));
+        }
+      }
+      return Decoration.set(marks, true);
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
 
 /// UTF-16 offset → code point (the backend counts in characters).
 function utf16ToCodePoint(text: string, u16: number): number {
@@ -245,6 +389,12 @@ let schemaNs: SQLNamespace | undefined;
 /// tables live under `<database>`, not under "public").
 let langDialect = PostgreSQL;
 let langDefaultSchema: string | undefined = "public";
+let formatLang: SqlSyntax["formatter"] = "postgresql";
+let nameSyntax: NameFacts["syntax"] = sqlSyntax("postgres");
+/// How much of the server the catalog covers (unknownNames.ts); bumped
+/// with every change of catalog or dialect, so the marks are redone.
+let catalogCover: CatalogCover = { schemas: new Set(), whole: false };
+let catalogVersion = 0;
 
 function langExt(): Extension {
   const s = sql({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema });
@@ -338,10 +488,142 @@ function refColumns(ref: TableRef): readonly string[] {
 }
 
 function pickKey<T>(obj: Record<string, T>, key: string): T | undefined {
-  if (key in obj) return obj[key];
-  const lower = key.toLowerCase();
-  const hit = Object.keys(obj).find((k) => k.toLowerCase() === lower);
+  const hit = findKey(obj, key);
   return hit !== undefined ? obj[hit] : undefined;
+}
+
+// ------------------------------------------------- table names as links
+// ⌘-click (Ctrl-click on Windows and Linux) on a table name opens its table
+// tab, as in DBeaver; with the key held, the name under the mouse is
+// underlined first. Only the catalog already loaded is read (§10): a name
+// it does not know is not a link.
+
+/// A name as written, with its qualifiers: `sch.tbl` clicked on `tbl` gives
+/// both parts and its range, clicked on `sch` only `sch`.
+const NAME_CHAIN = /(?:`[^`\n]+`|"[^"\n]+"|[\p{L}_$][\p{L}\p{N}_$]*)(?:\s*\.\s*(?:`[^`\n]+`|"[^"\n]+"|[\p{L}_$][\p{L}\p{N}_$]*))*/gu;
+const NAME_PART = /`[^`\n]+`|"[^"\n]+"|[\p{L}_$][\p{L}\p{N}_$]*/gu;
+
+function nameAt(state: EditorState, pos: number): { parts: string[]; from: number; to: number } | null {
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  if (/String|Comment/.test(node.name)) return null;
+  const line = state.doc.lineAt(pos);
+  const at = pos - line.from;
+  NAME_CHAIN.lastIndex = 0;
+  for (let m = NAME_CHAIN.exec(line.text); m; m = NAME_CHAIN.exec(line.text)) {
+    if (m.index > at) break;
+    if (m.index + m[0].length < at) continue;
+    const parts: string[] = [];
+    NAME_PART.lastIndex = 0;
+    for (let p = NAME_PART.exec(m[0]); p; p = NAME_PART.exec(m[0])) {
+      const from = m.index + p.index;
+      parts.push(unquote(p[0]));
+      if (at <= from + p[0].length) {
+        return at < from ? null : { parts, from: line.from + from, to: line.from + from + p[0].length };
+      }
+    }
+  }
+  return null;
+}
+
+/// Schema and table of the catalog a name points at. Unqualified: the
+/// current database (MySQL) or "public" (PostgreSQL) first, then a table of
+/// that name in a single schema.
+function resolveTable(parts: string[]): { schema: string; table: string } | null {
+  if (!catalogNs || parts.length === 0 || parts.length > 2) return null;
+  const inSchema = (schema: string, table: string) => {
+    const sch = findKey(catalogNs!, schema);
+    const tbl = sch !== undefined ? findKey(catalogNs![sch], table) : undefined;
+    return sch !== undefined && tbl !== undefined ? { schema: sch, table: tbl } : null;
+  };
+  if (parts.length === 2) return inSchema(parts[0], parts[1]);
+  const def = langDefaultSchema ? inSchema(langDefaultSchema, parts[0]) : null;
+  if (def) return def;
+  const hits = Object.keys(catalogNs).flatMap((sch) => inSchema(sch, parts[0]) ?? []);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+const isLinkKey = (e: MouseEvent | KeyboardEvent) => (isMac ? e.metaKey : e.ctrlKey);
+
+const setTableLink = StateEffect.define<Range | null>();
+
+const tableLinkField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    for (const e of tr.effects) {
+      if (e.is(setTableLink)) {
+        return e.value ? Decoration.set([Decoration.mark({ class: "cm-table-link" }).range(e.value.from, e.value.to)]) : Decoration.none;
+      }
+    }
+    return tr.docChanged ? Decoration.none : deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/// Follows the mouse and the link key, and opens the table on click.
+function tableLinks(open: (schema: string, table: string) => void): Extension {
+  const plugin = ViewPlugin.fromClass(
+    class {
+      x = 0;
+      y = 0;
+      shown: Range | null = null;
+      constructor(readonly view: EditorView) {
+        window.addEventListener("keydown", this.onKey);
+        window.addEventListener("keyup", this.onKey);
+        window.addEventListener("blur", this.clear);
+      }
+      update(u: ViewUpdate) {
+        if (u.docChanged) this.shown = null;
+      }
+      destroy() {
+        window.removeEventListener("keydown", this.onKey);
+        window.removeEventListener("keyup", this.onKey);
+        window.removeEventListener("blur", this.clear);
+      }
+      onKey = (e: KeyboardEvent) => this.refresh(isLinkKey(e));
+      clear = () => this.refresh(false);
+      move(e: MouseEvent) {
+        this.x = e.clientX;
+        this.y = e.clientY;
+        this.refresh(isLinkKey(e));
+      }
+      /// The table under the mouse, if the link key is held.
+      target(): { range: Range; schema: string; table: string } | null {
+        const pos = this.view.posAtCoords({ x: this.x, y: this.y });
+        if (pos === null) return null;
+        const name = nameAt(this.view.state, pos);
+        const hit = name && resolveTable(name.parts);
+        return hit ? { range: { from: name.from, to: name.to }, ...hit } : null;
+      }
+      refresh(held: boolean) {
+        const range = held ? (this.target()?.range ?? null) : null;
+        if (range?.from === this.shown?.from && range?.to === this.shown?.to) return;
+        this.shown = range;
+        this.view.dispatch({ effects: setTableLink.of(range) });
+      }
+    },
+    {
+      eventHandlers: {
+        mousemove(e) {
+          this.move(e);
+        },
+        mouseleave() {
+          this.refresh(false);
+        },
+        mousedown(e) {
+          if (!isLinkKey(e) || e.button !== 0) return false;
+          this.x = e.clientX;
+          this.y = e.clientY;
+          const hit = this.target();
+          if (!hit) return false;
+          e.preventDefault();
+          this.refresh(false);
+          open(hit.schema, hit.table);
+          return true;
+        },
+      },
+    }
+  );
+  return [tableLinkField, plugin];
 }
 
 function columnSource(context: CompletionContext): CompletionResult | null {
@@ -438,9 +720,10 @@ const shortcutsSection = (s: Settings) => JSON.stringify(s.shortcuts);
 /// Run follows the setting at the moment of the key, Run all is always
 /// "all". Highest precedence: a shortcut the user chose beats the built-in
 /// bindings. Rebuilt when the bindings change.
-function actionKeymap(onRun: (mode: RunMode) => void): Extension {
+function actionKeymap(onRun: (mode: RunMode) => void, onFormat: () => void): Extension {
   const commands: Partial<Record<ActionId, Command>> = {
     run: () => (onRun(setting("editor.run_shortcut")), true),
+    "editor.format": () => (onFormat(), true),
     "run.all": () => (onRun("all"), true),
     "editor.complete": startCompletion,
     "editor.search": openSearchPanel,
@@ -483,12 +766,17 @@ export class SqlEditor {
   private keymapCompartment = new Compartment();
   private onRun: (mode: RunMode) => void = () => {};
 
-  /// Who computes the statement boundaries (the Studio, via IPC on the
-  /// tab's connection); null = not available (disconnected tab).
-  splitter: ((sql: string) => Promise<Range[] | null>) | null = null;
+  /// Who computes the statement boundaries and the parameters (the Studio,
+  /// via IPC on the tab's connection); null = not available (disconnected tab).
+  outline: ((sql: string) => Promise<Outline | null>) | null = null;
   private splitTimer: number | undefined;
   /// Notification (only on changes) of selection and statement count.
   onContext: ((ctx: RunContext) => void) | null = null;
+  /// ⌘-click on a table name: the Studio opens its table tab.
+  onOpenTable: ((schema: string, table: string) => void) | null = null;
+  /// "Format SQL" from the editor's shortcut: the Studio runs `format` and
+  /// says what was left as written.
+  onFormat: (() => void) | null = null;
   private lastContext: RunContext = { hasSelection: false, statements: 0 };
 
   constructor(parent: HTMLElement, onRun: (mode: RunMode) => void, initialDoc = "", onDocChanged?: () => void) {
@@ -506,6 +794,8 @@ export class SqlEditor {
       }
       if (editorSection(s.settings) !== editorSection(prev.settings)) {
         this.view.dispatch({ effects: this.editorSettingsCompartment.reconfigure(editorSettingsExt()) });
+        // The parameter syntax may have changed.
+        this.scheduleSplit(0);
       }
       if (shortcutsSection(s.settings) !== shortcutsSection(prev.settings)) this.applyKeymap();
     });
@@ -519,6 +809,7 @@ export class SqlEditor {
       doc,
       extensions: [
         lineNumbers(),
+        runGutter((at) => this.runAt(at)),
         history(),
         // Autosave (§9.4): the notification fires on every change, the
         // debounce is in the caller — the editor knows nothing of persistence.
@@ -531,6 +822,9 @@ export class SqlEditor {
         }),
         rangesField,
         currentStatementHighlight,
+        paramHighlight,
+        tableLinks((schema, table) => this.onOpenTable?.(schema, table)),
+        unknownNamesPlugin,
         this.langCompartment.of(langExt()),
         syntaxHighlighting(sqlHighlight),
         // Cmd+F: search (and replace) panel above the editor; the other
@@ -549,7 +843,7 @@ export class SqlEditor {
         completionSpace(),
         Prec.highest(keymap.of(completionKeymap.filter((b) => !b.mac?.startsWith("Alt-")))),
         // Run, Run all, Autocomplete, Find, Comment: from the registry.
-        this.keymapCompartment.of(actionKeymap(onRun)),
+        this.keymapCompartment.of(actionKeymap(onRun, () => this.onFormat?.())),
         errorField,
         keymap.of([{ key: "Tab", run: insertIndent, shift: indentLess }, ...fixedKeymap(defaultKeymap, historyKeymap, searchKeymap)]),
         EditorView.theme({
@@ -566,6 +860,23 @@ export class SqlEditor {
           ".cm-activeLineGutter": { backgroundColor: "var(--state-alt)", color: "var(--cell-fg)" },
           ".cm-activeLine": { backgroundColor: "color-mix(in oklab, var(--state-alt) 55%, transparent)" },
           ".cm-cursor": { borderLeftColor: "var(--cell-fg)" },
+          ".cm-run-gutter .cm-gutterElement": {
+            width: "16px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          },
+          ".cm-run-marker": { fontSize: "9px", color: "var(--cell-muted-fg)", opacity: "0.55", cursor: "pointer" },
+          ".cm-run-marker.current": { color: "var(--cell-selection-border)", opacity: "1" },
+          ".cm-run-marker:hover": { color: "var(--cell-selection-border)", opacity: "1" },
+          ".cm-unknown-name": { textDecoration: "underline wavy var(--chrome-warn)", textDecorationSkipInk: "none", textUnderlineOffset: "2px" },
+          ".cm-table-link": { textDecoration: "underline", cursor: "pointer", color: "var(--cell-selection-border)" },
+          ".cm-sql-param": {
+            color: "var(--syn-quoted)",
+            fontWeight: "600",
+            backgroundColor: "color-mix(in oklab, var(--syn-quoted) 12%, transparent)",
+            borderRadius: "3px",
+          },
           ".cm-stmt-current": { backgroundColor: "color-mix(in oklab, var(--state-selection) 40%, transparent)" },
           ".cm-sql-error": {
             textDecoration: "underline wavy var(--cell-prod, #a02a83)",
@@ -660,18 +971,18 @@ export class SqlEditor {
   }
 
   private async refreshRanges(): Promise<void> {
-    if (!this.splitter) return;
+    if (!this.outline) return;
     const doc = this.view.state.doc;
     const text = doc.toString();
-    let ranges: Range[] | null = null;
+    let outline: Outline | null = null;
     try {
-      ranges = await this.splitter(text);
+      outline = await this.outline(text);
     } catch (e) {
       console.error(e);
       return;
     }
-    if (!ranges || this.view.state.doc !== doc) return;
-    this.view.dispatch({ effects: setRanges.of(ranges) });
+    if (!outline || this.view.state.doc !== doc) return;
+    this.view.dispatch({ effects: setRanges.of(outline) });
   }
 
   /// What to run (§6.5): everything, the selection if any, otherwise the
@@ -703,9 +1014,12 @@ export class SqlEditor {
   /// `undefined` = no catalog (disconnected tab, M3.5): keywords remain.
   /// The shape is the flat record schema → table → columns: it must be
   /// identical for both lang-sql (SQLNamespace) and columnSource (columns from FROM).
-  setSchema(ns: Record<string, Record<string, string[]>> | undefined): void {
+  /// `cover`: how much of the server it holds, for the unknown names.
+  setSchema(ns: Record<string, Record<string, string[]>> | undefined, cover?: CatalogCover): void {
     schemaNs = ns;
     catalogNs = ns;
+    catalogCover = cover ?? { schemas: new Set(), whole: false };
+    catalogVersion++;
     this.applySchema();
   }
 
@@ -714,7 +1028,10 @@ export class SqlEditor {
   setDialectContext(dialect: string, currentDb: string | null): void {
     const syntax = sqlSyntax(dialect);
     langDialect = syntax.lang;
+    formatLang = syntax.formatter;
+    nameSyntax = syntax;
     langDefaultSchema = syntax.defaultSchema ?? currentDb ?? undefined;
+    catalogVersion++;
     this.applySchema();
   }
 
@@ -730,7 +1047,7 @@ export class SqlEditor {
   /// section, and on a tab switch (the state may have been born under
   /// other bindings).
   private applyKeymap(): void {
-    this.view.dispatch({ effects: this.keymapCompartment.reconfigure(actionKeymap(this.onRun)) });
+    this.view.dispatch({ effects: this.keymapCompartment.reconfigure(actionKeymap(this.onRun, () => this.onFormat?.())) });
   }
 
   sql(): string {
@@ -771,8 +1088,65 @@ export class SqlEditor {
     this.view.focus();
   }
 
+  /// The ▶ of a statement: the cursor goes to its start and it runs, as
+  /// the statement under the cursor.
+  private runAt(at: number): void {
+    this.view.dispatch({ selection: { anchor: at } });
+    this.view.focus();
+    this.onRun("current");
+  }
+
   /// Cmd+F from outside the editor (e.g. focus on the grid): opens the
   /// search in the SQL tab's text anyway.
+  /// Formats the selection, otherwise every statement of the text one by
+  /// one with the splitter's boundaries (§6.5): what lies between them
+  /// (`DELIMITER` lines, comments, blank lines) stays as written, and so do
+  /// the statements the formatter cannot read and the MySQL routines with a
+  /// BEGIN … END body, which it would break apart. One undo step. `null` =
+  /// the text changed meanwhile, nothing done.
+  async format(): Promise<FormatOutcome | null> {
+    const { format } = await import("sql-formatter");
+    const state = this.view.state;
+    const sel = state.selection.main;
+    let targets: Range[];
+    if (!sel.empty) targets = [{ from: sel.from, to: sel.to }];
+    else {
+      if (state.field(rangesField).stale) {
+        window.clearTimeout(this.splitTimer);
+        await this.refreshRanges();
+      }
+      if (this.view.state.doc !== state.doc) return null;
+      const f = this.view.state.field(rangesField);
+      // No boundaries (disconnected tab): the whole text as one, unless a
+      // DELIMITER needs the splitter to be read right.
+      if (f.stale && /^\s*DELIMITER\s/im.test(state.doc.toString())) return { formatted: 0, skipped: [], needsSplitter: true };
+      targets = f.stale ? [{ from: 0, to: state.doc.length }] : f.ranges;
+    }
+    const e = useSettings.getState().settings.editor;
+    const opts = { language: formatLang, tabWidth: e.tab_size, keywordCase: e.uppercase_keywords ? "upper" : "preserve" } as const;
+    const changes: { from: number; to: number; insert: string }[] = [];
+    const skipped: FormatOutcome["skipped"] = [];
+    let depth = 0;
+    for (const r of targets) {
+      const text = state.doc.sliceString(r.from, r.to);
+      const line = state.doc.lineAt(r.from).number;
+      if (formatLang === "mysql" && (depth > 0 || DELIMITER_LINE.test(text) || ROUTINE_HEAD.test(text))) {
+        if (depth === 0) skipped.push({ line, reason: ROUTINE_HEAD.test(text) ? "routine" : "delimiter" });
+        depth = Math.max(0, depth + blockDepth(text));
+        continue;
+      }
+      try {
+        const out = format(text, opts);
+        if (out !== text) changes.push({ from: r.from, to: r.to, insert: out });
+      } catch (err) {
+        skipped.push({ line, reason: "unreadable", message: String(err instanceof Error ? err.message : err).split("\n")[0] });
+      }
+    }
+    if (this.view.state.doc !== state.doc) return null;
+    if (changes.length > 0) this.view.dispatch({ changes, userEvent: "input.format" });
+    return { formatted: changes.length, skipped, needsSplitter: false };
+  }
+
   openSearch(): void {
     openSearchPanel(this.view);
   }
