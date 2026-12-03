@@ -18,6 +18,7 @@ import { highlightTree, tags } from "@lezer/highlight";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { completionSpace } from "./completionSpace";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
+import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
 import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
@@ -280,6 +281,63 @@ function runGutter(onRunAt: (at: number) => void): Extension {
   });
 }
 
+/// Unknown tables and columns (§9.5.6), wavy-underlined in the statements
+/// on screen. Redone when the outline arrives (not at every key: a name
+/// half typed is not an error yet), on scroll and on a new catalog; between
+/// them the marks move with the text.
+const MAX_JUDGED_STATEMENT = 100_000;
+
+const unknownNamesPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet = Decoration.none;
+    version = -1;
+    enabled = false;
+    constructor(view: EditorView) {
+      this.decorations = this.compute(view);
+    }
+    update(u: ViewUpdate) {
+      const enabled = setting("editor.unknown_names");
+      const outlined = u.transactions.some((tr) => tr.effects.some((e) => e.is(setRanges)));
+      const stale = u.state.field(rangesField).stale;
+      const parsed = !u.docChanged && syntaxTree(u.state) !== syntaxTree(u.startState);
+      if (outlined || enabled !== this.enabled || this.version !== catalogVersion || (!stale && (u.viewportChanged || parsed))) {
+        this.decorations = this.compute(u.view);
+      } else if (u.docChanged) {
+        // A mark the edit touched goes: the name is being rewritten.
+        const touched: Range[] = [];
+        u.changes.iterChangedRanges((from, to) => touched.push({ from, to }));
+        this.decorations = this.decorations
+          .map(u.changes)
+          .update({ filter: (from, to) => !touched.some((r) => r.from <= to && r.to >= from) });
+      }
+    }
+    compute(view: EditorView): DecorationSet {
+      this.version = catalogVersion;
+      this.enabled = setting("editor.unknown_names");
+      const { state } = view;
+      const { ranges, stale } = state.field(rangesField);
+      if (!this.enabled || !catalogNs || stale) return Decoration.none;
+      const facts: NameFacts = {
+        catalog: catalogNs,
+        cover: catalogCover,
+        defaultSchema: langDefaultSchema ?? null,
+        syntax: nameSyntax,
+      };
+      const marks = [];
+      for (const r of ranges) {
+        if (r.to - r.from > MAX_JUDGED_STATEMENT) continue;
+        if (!view.visibleRanges.some((v) => v.from <= r.to && v.to >= r.from)) continue;
+        for (const u of unknownNames(state, r.from, r.to, facts)) {
+          const title = u.kind === "table" ? t("Unknown table: not in the schema cache") : t("{table} has no such column in the schema cache", { table: u.table ?? "" });
+          marks.push(Decoration.mark({ class: "cm-unknown-name", attributes: { title } }).range(u.from, u.to));
+        }
+      }
+      return Decoration.set(marks, true);
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
+
 /// UTF-16 offset → code point (the backend counts in characters).
 function utf16ToCodePoint(text: string, u16: number): number {
   return Array.from(text.slice(0, u16)).length;
@@ -332,6 +390,11 @@ let schemaNs: SQLNamespace | undefined;
 let langDialect = PostgreSQL;
 let langDefaultSchema: string | undefined = "public";
 let formatLang: SqlSyntax["formatter"] = "postgresql";
+let nameSyntax: NameFacts["syntax"] = sqlSyntax("postgres");
+/// How much of the server the catalog covers (unknownNames.ts); bumped
+/// with every change of catalog or dialect, so the marks are redone.
+let catalogCover: CatalogCover = { schemas: new Set(), whole: false };
+let catalogVersion = 0;
 
 function langExt(): Extension {
   const s = sql({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema });
@@ -422,13 +485,6 @@ function refColumns(ref: TableRef): readonly string[] {
   const out = new Set<string>();
   for (const s of hits) for (const c of lookup(s, table)) out.add(c);
   return [...out];
-}
-
-/// The catalog's own spelling of `key`: exact, otherwise ignoring case.
-function findKey(obj: Record<string, unknown>, key: string): string | undefined {
-  if (key in obj) return key;
-  const lower = key.toLowerCase();
-  return Object.keys(obj).find((k) => k.toLowerCase() === lower);
 }
 
 function pickKey<T>(obj: Record<string, T>, key: string): T | undefined {
@@ -768,6 +824,7 @@ export class SqlEditor {
         currentStatementHighlight,
         paramHighlight,
         tableLinks((schema, table) => this.onOpenTable?.(schema, table)),
+        unknownNamesPlugin,
         this.langCompartment.of(langExt()),
         syntaxHighlighting(sqlHighlight),
         // Cmd+F: search (and replace) panel above the editor; the other
@@ -812,6 +869,7 @@ export class SqlEditor {
           ".cm-run-marker": { fontSize: "9px", color: "var(--cell-muted-fg)", opacity: "0.55", cursor: "pointer" },
           ".cm-run-marker.current": { color: "var(--cell-selection-border)", opacity: "1" },
           ".cm-run-marker:hover": { color: "var(--cell-selection-border)", opacity: "1" },
+          ".cm-unknown-name": { textDecoration: "underline wavy var(--chrome-warn)", textDecorationSkipInk: "none", textUnderlineOffset: "2px" },
           ".cm-table-link": { textDecoration: "underline", cursor: "pointer", color: "var(--cell-selection-border)" },
           ".cm-sql-param": {
             color: "var(--syn-quoted)",
@@ -956,9 +1014,12 @@ export class SqlEditor {
   /// `undefined` = no catalog (disconnected tab, M3.5): keywords remain.
   /// The shape is the flat record schema → table → columns: it must be
   /// identical for both lang-sql (SQLNamespace) and columnSource (columns from FROM).
-  setSchema(ns: Record<string, Record<string, string[]>> | undefined): void {
+  /// `cover`: how much of the server it holds, for the unknown names.
+  setSchema(ns: Record<string, Record<string, string[]>> | undefined, cover?: CatalogCover): void {
     schemaNs = ns;
     catalogNs = ns;
+    catalogCover = cover ?? { schemas: new Set(), whole: false };
+    catalogVersion++;
     this.applySchema();
   }
 
@@ -968,7 +1029,9 @@ export class SqlEditor {
     const syntax = sqlSyntax(dialect);
     langDialect = syntax.lang;
     formatLang = syntax.formatter;
+    nameSyntax = syntax;
     langDefaultSchema = syntax.defaultSchema ?? currentDb ?? undefined;
+    catalogVersion++;
     this.applySchema();
   }
 

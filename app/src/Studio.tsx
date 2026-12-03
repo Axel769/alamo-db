@@ -677,7 +677,23 @@ function StudioInner() {
         }
       }
     };
-    const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
+    // A DDL changes what the editor's catalog should hold (suggestions,
+    // unknown names, §9.5.6): it is read again when the run ends.
+    const ddl =
+      explain === undefined
+        ? ipc
+            .classifySql(connId, sql)
+            .then((cs) => cs.some((c) => c.class === "ddl"))
+            .catch(() => false)
+        : Promise.resolve(false);
+    const onEvent = (ev: ExecEvent) => {
+      useStore.getState().handleEvent(connId, ev);
+      if (ev.type === "finished") {
+        void ddl.then((yes) => {
+          if (yes) void queryClient.invalidateQueries({ queryKey: ["autocomplete", connId] });
+        });
+      }
+    };
     try {
       setExecError(null);
       let execId: number;
@@ -1096,14 +1112,24 @@ function StudioInner() {
         ns[e.schema][e.table].push(e.column);
       }
     };
-    add(catalog.data ?? []);
+    // Schemas the catalog holds whole (the unknown names are judged only
+    // there): all of the general one, but the last when the cap cut it.
+    const whole = new Set<string>();
+    if (catalog.data) {
+      add(catalog.data.entries);
+      const { entries, truncated } = catalog.data;
+      const last = truncated ? entries[entries.length - 1]?.schema : undefined;
+      for (const sch of Object.keys(ns)) if (sch !== last) whole.add(sch);
+    }
     if (dbCatalogData && currentDb !== null) {
       // The current database counts in full from its own query: the one
       // in the general catalogue may be truncated by the cap.
       delete ns[currentDb];
-      add(dbCatalogData);
+      add(dbCatalogData.entries);
+      if (dbCatalogData.truncated) whole.delete(currentDb);
+      else whole.add(currentDb);
     }
-    editorRef.current.setSchema(ns);
+    editorRef.current.setSchema(ns, { schemas: whole, whole: catalog.data !== undefined && !catalog.data.truncated });
   }, [catalog.data, dbCatalogData, currentDb, activeConnId]);
 
   // Dialect and current database to the autocomplete: on MySQL unqualified

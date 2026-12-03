@@ -1948,21 +1948,33 @@ async fn autocomplete_catalog(
     state: State<'_, AppState>,
     conn_id: u64,
     schema: Option<String>,
-) -> Result<Vec<alamo_session::introspect::AutocompleteOut>, ErrorOut> {
+) -> Result<AutocompleteCatalogOut, ErrorOut> {
     let session = state.session(conn_id).map_err(internal)?;
     let v = session
         .autocomplete_catalog(schema.as_deref())
         .await
         .map_err(|e| ErrorOut::from(&*e))?;
-    Ok(v.into_iter()
-        .map(
-            |(schema, table, column)| alamo_session::introspect::AutocompleteOut {
-                schema,
-                table,
-                column,
-            },
-        )
-        .collect())
+    Ok(AutocompleteCatalogOut {
+        truncated: v.len() >= alamo_core::schema_info::AUTOCOMPLETE_CAP,
+        entries: v
+            .into_iter()
+            .map(
+                |(schema, table, column)| alamo_session::introspect::AutocompleteOut {
+                    schema,
+                    table,
+                    column,
+                },
+            )
+            .collect(),
+    })
+}
+
+/// The autocomplete catalog and whether the cap may have cut it short: the
+/// editor marks a name as unknown only where the catalog is whole.
+#[derive(Serialize)]
+struct AutocompleteCatalogOut {
+    entries: Vec<alamo_session::introspect::AutocompleteOut>,
+    truncated: bool,
 }
 
 // ---------------------------------------------------------------- execution

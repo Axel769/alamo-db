@@ -82,7 +82,7 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
     const seen = new Set<string>();
     const out: { schema: string; table: string }[] = [];
     // Current database first: with equal score it stays on top.
-    for (const c of [...(dbCatalog.data ?? []), ...(catalog.data ?? [])]) {
+    for (const c of [...(dbCatalog.data?.entries ?? []), ...(catalog.data?.entries ?? [])]) {
       const k = c.schema + "\u0000" + c.table;
       if (seen.has(k)) continue;
       seen.add(k);

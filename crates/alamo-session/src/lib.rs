@@ -1328,8 +1328,8 @@ impl Session {
     }
 
     /// Flat catalog for autocomplete (§10): (schema, table, column).
-    /// `schema` = only that schema/database (fast and never truncated by the
-    /// cap); `None` = the whole server, up to the cap. The whole server goes
+    /// `schema` = only that schema/database (fast, and the cap is per
+    /// database); `None` = the whole server. Both stop at `AUTOCOMPLETE_CAP`. The whole server goes
     /// on the statistics lane (§3): it runs at every connect and takes
     /// seconds on servers with thousands of tables, the tree and the
     /// connection page must not wait behind it.

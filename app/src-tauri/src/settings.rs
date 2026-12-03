@@ -309,6 +309,8 @@ settings! {
             "\"Run the whole script\" has its own shortcut and always runs everything.";
         confirm_unfiltered_writes: bool = true, "Confirm UPDATE and DELETE without WHERE",
             "On production profiles the confirmation is always asked, whatever this setting.";
+        unknown_names: bool = true, "Underline unknown tables and columns",
+            "Names the schema cache does not know, as table.column or after FROM, JOIN, UPDATE and INSERT INTO. Only what is already loaded is read: no query is added, and a database whose list is incomplete is never judged.";
         query_parameters: ParamSyntax = ParamSyntax::Named, "Query parameters",
             "Before running, a dialog asks the value of each parameter and puts it in the text. Never inside strings or comments, never the :: of PostgreSQL. ? is off by default: on PostgreSQL it is also a JSON operator.";
         history_size: u32 [50..=2000] = 200, "Query history entries";

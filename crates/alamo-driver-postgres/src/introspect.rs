@@ -4,7 +4,7 @@
 //! browsing the schema during an open transaction must not block.
 
 use alamo_core::schema_info::{
-    ColumnInfo, ForeignKey, RelKind, RelationInfo, SchemaInfo, SchemaStats,
+    ColumnInfo, ForeignKey, RelKind, RelationInfo, SchemaInfo, SchemaStats, AUTOCOMPLETE_CAP,
 };
 use tokio_postgres::Client;
 
@@ -433,8 +433,6 @@ pub struct AutocompleteEntry {
     pub column: String,
 }
 
-pub const AUTOCOMPLETE_CAP: i64 = 50_000;
-
 /// `schema` = only that schema (same contract as the MySQL driver).
 pub async fn autocomplete_catalog(
     client: &Client,
@@ -455,7 +453,7 @@ pub async fn autocomplete_catalog(
                AND ($2::text IS NULL OR n.nspname = $2)
              ORDER BY n.nspname, c.relname, a.attnum
              LIMIT $1",
-            &[&AUTOCOMPLETE_CAP, &schema],
+            &[&(AUTOCOMPLETE_CAP as i64), &schema],
         )
         .await
         .map_err(PgError::from)?;

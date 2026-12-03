@@ -1087,6 +1087,35 @@ without knowing the engine.
 - The rows the server returned stay as the statement's result: "Rows" shows them, "Copy
   plan" copies the engine's own text.
 
+#### 9.5.6 Names in the editor (decided 2026-12-03)
+
+The editor reads table and column names against the autocomplete catalog already loaded
+(§10), never with a query of its own: on the real server (tens of thousands of tables) a
+lookup per name would cost more than it gives.
+
+- **⌘-click (Ctrl-click) on a table opens its table tab**: qualified, or unqualified in
+  the default schema (current database, "public") first and then in a single schema.
+- **Unknown names are underlined** (`unknownNames.ts`): tables after FROM, JOIN, UPDATE and
+  INSERT/REPLACE INTO, columns written `qualifier.column` and the column list of an INSERT.
+  The names come from the syntax tree (never strings or comments) in brackets that hold a
+  query, not the arguments of a function (`EXTRACT(YEAR FROM d)`).
+- **Judged only where the catalog is whole.** The catalog is capped (`AUTOCOMPLETE_CAP`, in
+  `alamo-core` so the drivers and the app share it); the command says when it may be cut,
+  and the schema it was cut in is not judged, nor one it does not hold (system schemas).
+  An unqualified table is unknown on MySQL when the current database does not have it, on
+  PostgreSQL when no schema has it (search path) and the catalog holds every schema. What
+  the server finds outside the catalog comes from `SqlSyntax` (`pg_*`, `DUAL`, system
+  columns), not from `if dialect` (§2.1).
+- **Every doubt is silence**: CTEs and subquery aliases, a qualifier bound to two tables,
+  a table created, altered or renamed anywhere in the text (its columns may be new), a
+  `USE` in the text, statements whose FROM is not a table (`REVOKE`, `SHOW`, `COPY`). A
+  false alarm costs more trust than a missed one.
+- **When**: the marks are redone with the statement boundaries (§6.5), so a name half
+  typed is not flagged while the user types; an edit drops the marks it touches. Only the
+  statements on screen are read. After a run that contained DDL the catalog is read again.
+- Bare columns are not judged: a select alias, an outer reference or a function without
+  brackets would look the same, and telling them apart needs a real resolver.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.

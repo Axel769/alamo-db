@@ -6,7 +6,7 @@
 //! thing: the tree shows databases as schemas.
 
 use alamo_core::schema_info::{
-    ColumnInfo, ForeignKey, RelKind, RelationInfo, SchemaInfo, SchemaStats,
+    ColumnInfo, ForeignKey, RelKind, RelationInfo, SchemaInfo, SchemaStats, AUTOCOMPLETE_CAP,
 };
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row};
@@ -227,8 +227,6 @@ pub struct AutocompleteEntry {
     pub column: String,
 }
 
-pub const AUTOCOMPLETE_CAP: i64 = 50_000;
-
 /// `schema` = only that database: on a server with dozens of databases the
 /// whole catalog exceeds the cap (sorted by name, the last ones are left
 /// out) and is slow; the current database's arrives at once and whole.
@@ -244,7 +242,7 @@ pub async fn autocomplete_catalog(
                  WHERE table_schema = ?
                  ORDER BY table_name, ordinal_position
                  LIMIT ?",
-                (schema, AUTOCOMPLETE_CAP),
+                (schema, AUTOCOMPLETE_CAP as i64),
             )
             .await
         }
@@ -256,7 +254,7 @@ pub async fn autocomplete_catalog(
                                             'performance_schema', 'sys')
                  ORDER BY table_schema, table_name, ordinal_position
                  LIMIT ?",
-                (AUTOCOMPLETE_CAP,),
+                (AUTOCOMPLETE_CAP as i64,),
             )
             .await
         }

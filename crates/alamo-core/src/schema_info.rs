@@ -5,6 +5,11 @@
 //! cache and the invalidation live in the frontend (TanStack Query, §9.2).
 //! Here only the common shape, without dependencies — constraint of §2.
 
+/// Most rows of the flat autocomplete catalog (schema, table, column) a
+/// driver returns: the cap that keeps a pathological catalog from choking
+/// the editor. A catalog of exactly this size may be cut short.
+pub const AUTOCOMPLETE_CAP: usize = 50_000;
+
 /// A schema (namespace). In MySQL "schema" and "database" coincide: the
 /// distinction is made by `Capabilities::supports_schemas`, not by this type.
 #[derive(Debug, Clone, PartialEq, Eq)]

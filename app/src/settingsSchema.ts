@@ -22,6 +22,7 @@ export type Settings = {
     line_wrap: boolean;
     run_shortcut: "current" | "selection" | "all";
     confirm_unfiltered_writes: boolean;
+    unknown_names: boolean;
     query_parameters: "off" | "named" | "all";
     history_size: number;
   };
@@ -90,6 +91,7 @@ export type SettingValues = {
   "editor.line_wrap": boolean;
   "editor.run_shortcut": "current" | "selection" | "all";
   "editor.confirm_unfiltered_writes": boolean;
+  "editor.unknown_names": boolean;
   "editor.query_parameters": "off" | "named" | "all";
   "editor.history_size": number;
   "execution.sql_pause_rows": number;
@@ -168,6 +170,7 @@ export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "editor.line_wrap", category: "editor", kind: { kind: "bool" }, label: "Wrap long lines", help: "" },
   { key: "editor.run_shortcut", category: "editor", kind: { kind: "enum", values: ["current", "selection", "all"], labels: ["Statement at the cursor, or the selection", "Selection, otherwise the whole script", "The whole script"] }, label: "Run executes", help: "\"Run the whole script\" has its own shortcut and always runs everything." },
   { key: "editor.confirm_unfiltered_writes", category: "editor", kind: { kind: "bool" }, label: "Confirm UPDATE and DELETE without WHERE", help: "On production profiles the confirmation is always asked, whatever this setting." },
+  { key: "editor.unknown_names", category: "editor", kind: { kind: "bool" }, label: "Underline unknown tables and columns", help: "Names the schema cache does not know, as table.column or after FROM, JOIN, UPDATE and INSERT INTO. Only what is already loaded is read: no query is added, and a database whose list is incomplete is never judged." },
   { key: "editor.query_parameters", category: "editor", kind: { kind: "enum", values: ["off", "named", "all"], labels: ["Off", ":name and ${name}", ":name, ${name} and ?"] }, label: "Query parameters", help: "Before running, a dialog asks the value of each parameter and puts it in the text. Never inside strings or comments, never the :: of PostgreSQL. ? is off by default: on PostgreSQL it is also a JSON operator." },
   { key: "editor.history_size", category: "editor", kind: { kind: "int", min: 50, max: 2000 }, label: "Query history entries", help: "" },
   { key: "execution.sql_pause_rows", category: "execution", kind: { kind: "int", min: 50, max: 100000 }, label: "Rows fetched before the SQL tab pauses", help: "Scrolling to the bottom brings another page; \"Load all\" removes the pause. In a script only the last statement pauses: the ones before it load in full. The SQL is never rewritten." },
@@ -245,6 +248,7 @@ export const DEFAULTS: Settings = {
     "query_parameters": "named",
     "run_shortcut": "current",
     "tab_size": 2,
+    "unknown_names": true,
     "uppercase_keywords": false
   },
   "execution": {

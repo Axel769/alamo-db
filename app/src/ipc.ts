@@ -297,6 +297,8 @@ export type ForeignKeyOut = {
 };
 
 export type AutocompleteOut = { schema: string; table: string; column: string };
+/// The autocomplete catalog; `truncated`: the cap may have cut it short.
+export type AutocompleteCatalog = { entries: AutocompleteOut[]; truncated: boolean };
 
 // Server-side re-query of the table tab (decision 10, second half):
 // mirroring alamo-session/table.rs. snake_case keys: they cross serde.
@@ -672,7 +674,7 @@ export const ipc = {
   /// `schema` = only that database/schema (fast, never truncated); without,
   /// the whole server up to the cap.
   autocompleteCatalog: (connId: number, schema: string | null = null) =>
-    invoke<AutocompleteOut[]>("autocomplete_catalog", { connId, schema }),
+    invoke<AutocompleteCatalog>("autocomplete_catalog", { connId, schema }),
   terminateConnection: (connId: number) => invoke<boolean>("terminate_connection", { connId }),
   disconnect: (connId: number) => invoke<void>("disconnect", { connId }),
   execute(connId: number, sql: string, onEvent: (ev: ExecEvent) => void): Promise<number> {
