@@ -61,8 +61,10 @@ import {
   disconnectConn,
   flushAutosave,
   loadWorkspace,
+  makePermanent,
   newSqlTab,
   newSqlTabFromContext,
+  openTablePreview,
   persistWorkspace,
   registerEditor,
   scheduleAutosave,
@@ -907,6 +909,10 @@ function StudioInner() {
     editor.onContext = setRunCtx;
     editorRef.current = editor;
     editor.onFormat = () => void formatSqlRef.current();
+    editor.onOpenTable = (schema, table) => {
+      const tab = activeTab(useStore.getState());
+      if (tab?.connId != null) makePermanent(openTablePreview(tab.connId, schema, table));
+    };
     registerEditor(editor, (mode) => void run(mode), scheduleAutosave);
     void loadWorkspace().then(() => {
       setWorkspaceReady(true);

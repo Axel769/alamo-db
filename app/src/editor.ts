@@ -22,7 +22,7 @@ import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
 import { editorFont } from "./appearance";
-import { ActionId, bindings } from "./keymap";
+import { ActionId, bindings, isMac } from "./keymap";
 import {
   Compartment,
   countColumn,
@@ -44,6 +44,8 @@ import {
   KeyBinding,
   keymap,
   lineNumbers,
+  ViewPlugin,
+  ViewUpdate,
 } from "@codemirror/view";
 
 /// Tab as in DBeaver: spaces up to the next indent stop at the cursor; with a
@@ -422,11 +424,150 @@ function refColumns(ref: TableRef): readonly string[] {
   return [...out];
 }
 
-function pickKey<T>(obj: Record<string, T>, key: string): T | undefined {
-  if (key in obj) return obj[key];
+/// The catalog's own spelling of `key`: exact, otherwise ignoring case.
+function findKey(obj: Record<string, unknown>, key: string): string | undefined {
+  if (key in obj) return key;
   const lower = key.toLowerCase();
-  const hit = Object.keys(obj).find((k) => k.toLowerCase() === lower);
+  return Object.keys(obj).find((k) => k.toLowerCase() === lower);
+}
+
+function pickKey<T>(obj: Record<string, T>, key: string): T | undefined {
+  const hit = findKey(obj, key);
   return hit !== undefined ? obj[hit] : undefined;
+}
+
+// ------------------------------------------------- table names as links
+// ⌘-click (Ctrl-click on Windows and Linux) on a table name opens its table
+// tab, as in DBeaver; with the key held, the name under the mouse is
+// underlined first. Only the catalog already loaded is read (§10): a name
+// it does not know is not a link.
+
+/// A name as written, with its qualifiers: `sch.tbl` clicked on `tbl` gives
+/// both parts and its range, clicked on `sch` only `sch`.
+const NAME_CHAIN = /(?:`[^`\n]+`|"[^"\n]+"|[\p{L}_$][\p{L}\p{N}_$]*)(?:\s*\.\s*(?:`[^`\n]+`|"[^"\n]+"|[\p{L}_$][\p{L}\p{N}_$]*))*/gu;
+const NAME_PART = /`[^`\n]+`|"[^"\n]+"|[\p{L}_$][\p{L}\p{N}_$]*/gu;
+
+function nameAt(state: EditorState, pos: number): { parts: string[]; from: number; to: number } | null {
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  if (/String|Comment/.test(node.name)) return null;
+  const line = state.doc.lineAt(pos);
+  const at = pos - line.from;
+  NAME_CHAIN.lastIndex = 0;
+  for (let m = NAME_CHAIN.exec(line.text); m; m = NAME_CHAIN.exec(line.text)) {
+    if (m.index > at) break;
+    if (m.index + m[0].length < at) continue;
+    const parts: string[] = [];
+    NAME_PART.lastIndex = 0;
+    for (let p = NAME_PART.exec(m[0]); p; p = NAME_PART.exec(m[0])) {
+      const from = m.index + p.index;
+      parts.push(unquote(p[0]));
+      if (at <= from + p[0].length) {
+        return at < from ? null : { parts, from: line.from + from, to: line.from + from + p[0].length };
+      }
+    }
+  }
+  return null;
+}
+
+/// Schema and table of the catalog a name points at. Unqualified: the
+/// current database (MySQL) or "public" (PostgreSQL) first, then a table of
+/// that name in a single schema.
+function resolveTable(parts: string[]): { schema: string; table: string } | null {
+  if (!catalogNs || parts.length === 0 || parts.length > 2) return null;
+  const inSchema = (schema: string, table: string) => {
+    const sch = findKey(catalogNs!, schema);
+    const tbl = sch !== undefined ? findKey(catalogNs![sch], table) : undefined;
+    return sch !== undefined && tbl !== undefined ? { schema: sch, table: tbl } : null;
+  };
+  if (parts.length === 2) return inSchema(parts[0], parts[1]);
+  const def = langDefaultSchema ? inSchema(langDefaultSchema, parts[0]) : null;
+  if (def) return def;
+  const hits = Object.keys(catalogNs).flatMap((sch) => inSchema(sch, parts[0]) ?? []);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+const isLinkKey = (e: MouseEvent | KeyboardEvent) => (isMac ? e.metaKey : e.ctrlKey);
+
+const setTableLink = StateEffect.define<Range | null>();
+
+const tableLinkField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(deco, tr) {
+    for (const e of tr.effects) {
+      if (e.is(setTableLink)) {
+        return e.value ? Decoration.set([Decoration.mark({ class: "cm-table-link" }).range(e.value.from, e.value.to)]) : Decoration.none;
+      }
+    }
+    return tr.docChanged ? Decoration.none : deco;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/// Follows the mouse and the link key, and opens the table on click.
+function tableLinks(open: (schema: string, table: string) => void): Extension {
+  const plugin = ViewPlugin.fromClass(
+    class {
+      x = 0;
+      y = 0;
+      shown: Range | null = null;
+      constructor(readonly view: EditorView) {
+        window.addEventListener("keydown", this.onKey);
+        window.addEventListener("keyup", this.onKey);
+        window.addEventListener("blur", this.clear);
+      }
+      update(u: ViewUpdate) {
+        if (u.docChanged) this.shown = null;
+      }
+      destroy() {
+        window.removeEventListener("keydown", this.onKey);
+        window.removeEventListener("keyup", this.onKey);
+        window.removeEventListener("blur", this.clear);
+      }
+      onKey = (e: KeyboardEvent) => this.refresh(isLinkKey(e));
+      clear = () => this.refresh(false);
+      move(e: MouseEvent) {
+        this.x = e.clientX;
+        this.y = e.clientY;
+        this.refresh(isLinkKey(e));
+      }
+      /// The table under the mouse, if the link key is held.
+      target(): { range: Range; schema: string; table: string } | null {
+        const pos = this.view.posAtCoords({ x: this.x, y: this.y });
+        if (pos === null) return null;
+        const name = nameAt(this.view.state, pos);
+        const hit = name && resolveTable(name.parts);
+        return hit ? { range: { from: name.from, to: name.to }, ...hit } : null;
+      }
+      refresh(held: boolean) {
+        const range = held ? (this.target()?.range ?? null) : null;
+        if (range?.from === this.shown?.from && range?.to === this.shown?.to) return;
+        this.shown = range;
+        this.view.dispatch({ effects: setTableLink.of(range) });
+      }
+    },
+    {
+      eventHandlers: {
+        mousemove(e) {
+          this.move(e);
+        },
+        mouseleave() {
+          this.refresh(false);
+        },
+        mousedown(e) {
+          if (!isLinkKey(e) || e.button !== 0) return false;
+          this.x = e.clientX;
+          this.y = e.clientY;
+          const hit = this.target();
+          if (!hit) return false;
+          e.preventDefault();
+          this.refresh(false);
+          open(hit.schema, hit.table);
+          return true;
+        },
+      },
+    }
+  );
+  return [tableLinkField, plugin];
 }
 
 function columnSource(context: CompletionContext): CompletionResult | null {
@@ -575,6 +716,8 @@ export class SqlEditor {
   private splitTimer: number | undefined;
   /// Notification (only on changes) of selection and statement count.
   onContext: ((ctx: RunContext) => void) | null = null;
+  /// ⌘-click on a table name: the Studio opens its table tab.
+  onOpenTable: ((schema: string, table: string) => void) | null = null;
   /// "Format SQL" from the editor's shortcut: the Studio runs `format` and
   /// says what was left as written.
   onFormat: (() => void) | null = null;
@@ -624,6 +767,7 @@ export class SqlEditor {
         rangesField,
         currentStatementHighlight,
         paramHighlight,
+        tableLinks((schema, table) => this.onOpenTable?.(schema, table)),
         this.langCompartment.of(langExt()),
         syntaxHighlighting(sqlHighlight),
         // Cmd+F: search (and replace) panel above the editor; the other
@@ -668,6 +812,7 @@ export class SqlEditor {
           ".cm-run-marker": { fontSize: "9px", color: "var(--cell-muted-fg)", opacity: "0.55", cursor: "pointer" },
           ".cm-run-marker.current": { color: "var(--cell-selection-border)", opacity: "1" },
           ".cm-run-marker:hover": { color: "var(--cell-selection-border)", opacity: "1" },
+          ".cm-table-link": { textDecoration: "underline", cursor: "pointer", color: "var(--cell-selection-border)" },
           ".cm-sql-param": {
             color: "var(--syn-quoted)",
             fontWeight: "600",
