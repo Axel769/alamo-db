@@ -2262,6 +2262,31 @@ body,
   color: var(--ui-danger);
 }
 
+/* Results kept from earlier runs (§9.5.7): the pin in place of the number,
+   a × to let them go. */
+.stmt-tab.pinned .stmt-tab-n {
+  color: var(--cell-selection-border);
+  align-self: center;
+  display: inline-flex;
+}
+
+.stmt-tab-n svg {
+  vertical-align: -1px;
+}
+
+.stmt-tab-close {
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  border-radius: 3px;
+  color: var(--cell-muted-fg);
+}
+
+.stmt-tab-close:hover {
+  color: var(--cell-fg);
+  background: var(--chrome-hover);
+}
+
 .crash-screen {
   max-width: 640px;
   margin: 12vh auto 0;
@@ -5053,6 +5078,41 @@ button.profile-pill:hover {
 
 .results-handle.open:hover .results-grip {
   background: var(--cell-muted-fg);
+}
+
+/* Pin of the result (§9.5.7), at the right end of the handle. */
+.results-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-right: 6px;
+  cursor: default;
+}
+
+.results-pin {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px;
+  font: inherit;
+  font-size: 11.5px;
+  color: var(--cell-muted-fg);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.results-pin:hover {
+  color: var(--cell-fg);
+  border-color: var(--cell-border);
+}
+
+.results-pin.on {
+  color: var(--cell-selection-border);
+  border-color: color-mix(in oklab, var(--cell-selection-border) 45%, transparent);
 }
 
 .query-bar {

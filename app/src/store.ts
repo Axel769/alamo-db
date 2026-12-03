@@ -44,7 +44,23 @@ export type StatementUi = {
   /// §9.5.1: the table the result can be written to, or why it cannot.
   /// `undefined` = not asked yet, `null` = the question failed.
   source?: ResultSourceOut | null;
+  /// Pinned (§9.5.7): at the next run it is kept, as a `PinnedResult`.
+  pinned?: boolean;
 };
+
+/// A result kept when its tab ran again (§9.5.7), as in DBeaver: its
+/// result set stays alive in the backend until it is unpinned or the tab
+/// closes. `sql`: its statement as it ran.
+export type PinnedResult = { id: number; st: StatementUi; sql: string; ranAt: number };
+
+/// The text of statement `i` of `sql` (an execution's text), from its
+/// offset to the next statement's.
+export function statementText(sql: string, sts: StatementUi[], i: number): string {
+  const from = sts[i]?.charOffset ?? null;
+  if (from === null) return "";
+  const next = sts[i + 1]?.charOffset ?? null;
+  return Array.from(sql).slice(from, next ?? undefined).join("");
+}
 
 function emptyStatement(index: number): StatementUi {
   return {
@@ -223,6 +239,10 @@ export type TabUi = {
   statements: StatementUi[];
   /// Index of the statement selected in the results pane.
   selected: number;
+  /// Results kept from earlier runs (§9.5.7), oldest first.
+  pins: PinnedResult[];
+  /// The pin shown in place of the selected statement; null = the statement.
+  pinShown: number | null;
   /// SQL of the current or last execution: the labels of the statement
   /// strip come from here (the editor may have changed in the meantime).
   execSql: string;
@@ -321,6 +341,8 @@ export function emptyTab(
     startedAt: null,
     statements: [],
     selected: 0,
+    pins: [],
+    pinShown: null,
     execSql: "",
     execBase: 0,
     pending: {},
@@ -428,7 +450,14 @@ type Store = {
   markStopping: (connId: number, execId: number) => void;
   handleEvent: (connId: number, ev: ExecEvent) => void;
   select: (tabId: string, i: number) => void;
+  /// Pin or unpin statement `i`'s result for the next run (§9.5.7).
+  togglePin: (tabId: string, i: number) => void;
+  showPin: (tabId: string, id: number) => void;
+  /// Drops a kept result and frees its result set.
+  unpin: (tabId: string, id: number) => void;
 };
+
+let nextPinId = 1;
 
 /// Database (or schema) opened in each connection's page: the page unmounts
 /// when a tab is activated, but coming back one must find the table list
@@ -665,6 +694,8 @@ export const useStore = create<Store>((set, get) => ({
                 stoppingSince: null,
                 statements: [],
                 selected: 0,
+                pins: [],
+                pinShown: null,
               }
             : t
         ),
@@ -947,6 +978,16 @@ export const useStore = create<Store>((set, get) => ({
               running: true,
               startedAt: Date.now(),
               stoppingSince: null,
+              // The pinned results of the previous run are kept (§9.5.7).
+              pins: [
+                ...t.pins,
+                ...t.statements.flatMap((st, i) =>
+                  st.pinned && st.resultId !== null
+                    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: t.startedAt ?? Date.now() }]
+                    : []
+                ),
+              ],
+              pinShown: null,
               statements: [],
               selected: 0,
               execSql: sql,
@@ -982,8 +1023,37 @@ export const useStore = create<Store>((set, get) => ({
 
   select: (tabId, i) =>
     set((s) => ({
-      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, selected: i } : t)),
+      tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, selected: i, pinShown: null } : t)),
     })),
+
+  togglePin: (tabId, i) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId && t.statements[i]?.resultId != null
+          ? { ...t, statements: t.statements.map((st, j) => (j === i ? { ...st, pinned: !st.pinned } : st)) }
+          : t
+      ),
+    })),
+
+  showPin: (tabId, id) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === tabId && t.pins.some((p) => p.id === id) ? { ...t, pinShown: id } : t)),
+    })),
+
+  unpin: (tabId, id) => {
+    const tab = get().tabs.find((t) => t.id === tabId);
+    const pin = tab?.pins.find((p) => p.id === id);
+    if (!tab || !pin) return;
+    if (tab.connId !== null && pin.st.resultId !== null) {
+      void ipc.releaseResult(tab.connId, pin.st.resultId);
+      dropCache(tab.connId, pin.st.resultId);
+    }
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId ? { ...t, pins: t.pins.filter((p) => p.id !== id), pinShown: t.pinShown === id ? null : t.pinShown } : t
+      ),
+    }));
+  },
 
   handleEvent: (connId, ev) => {
     // §9.3: events of past executions or of closed tabs are ignored — but

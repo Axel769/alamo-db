@@ -24,8 +24,10 @@ import {
   unsavedCount,
   stickyRunningTab,
   isPaused,
+  statementText,
   tableMayHaveMore,
   ConnUi,
+  PinnedResult,
   StatementUi,
   TabUi,
   TxnUi,
@@ -46,7 +48,7 @@ import { recordHistory } from "./history";
 import TabBar from "./TabBar";
 import TableTab from "./TableTab";
 import { freeSticky, stopExecution } from "./sticky";
-import { ErrorPanel, resultIncomplete, singleSourceTable } from "./ResultPane";
+import { ErrorPanel, resultIncomplete, singleSourceTable, StatementPane } from "./ResultPane";
 import SqlResultPane from "./SqlResultPane";
 import { ExportDialog } from "./ExportDialog";
 import { dropCache } from "./rowCache";
@@ -70,7 +72,7 @@ import {
   scheduleAutosave,
   unregisterEditor,
 } from "./tabs";
-import { IconChevronDown, IconChevronUp, IconDatabase, IconExport, IconFormat, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
+import { IconChevronDown, IconChevronUp, IconDatabase, IconExport, IconFormat, IconPin, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
 import { connColor } from "./connColor";
 import logoUrl from "../src-tauri/icons/icon.png";
 import DbPicker from "./DbPicker";
@@ -671,7 +673,8 @@ function StudioInner() {
     if (unsavedCount(tab) > 0) return;
     const release = () => {
       for (const st of tab.statements) {
-        if (st.resultId !== null) {
+        // A pinned result stays (§9.5.7): startExecution keeps it.
+        if (st.resultId !== null && !st.pinned) {
           void ipc.releaseResult(connId, st.resultId);
           dropCache(connId, st.resultId);
         }
@@ -1279,7 +1282,9 @@ function StudioInner() {
     return () => ro.disconnect();
   });
 
-  const sel: StatementUi | undefined = tab?.statements[tab.selected];
+  // A pinned result shown in place of the selected statement (§9.5.7).
+  const shownPin = tab && tab.pinShown !== null ? (tab.pins.find((p) => p.id === tab.pinShown) ?? null) : null;
+  const sel: StatementUi | undefined = shownPin ? shownPin.st : tab?.statements[tab.selected];
   const profile = activeConn?.profile ?? null;
 
   // The selected per-statement tab stays in view when the strip scrolls
@@ -1888,6 +1893,7 @@ function StudioInner() {
                   onToggle={toggleResults}
                   onPointerDown={startResultsDrag}
                   onDoubleClick={results.reset}
+                  actions={<PinButton tab={sqlTab} shown={shownPin} />}
                 />
               )}
               <div className="results-pane">
@@ -1905,7 +1911,7 @@ function StudioInner() {
                   </div>
                 )}
                 {store.connectError && <ErrorPanel error={store.connectError} />}
-                {tab && stmtTabsVisible(tab.statements) && (
+                {tab && (stmtTabsVisible(tab.statements) || tab.pins.length > 0) && (
                   <div className="stmt-bar">
                   <div
                     className="stmt-tabs"
@@ -1915,9 +1921,12 @@ function StudioInner() {
                       if (e.deltaY !== 0 && e.deltaX === 0) e.currentTarget.scrollLeft += e.deltaY;
                     }}
                   >
+                    {tab.pins.map((p) => (
+                      <PinTab key={p.id} tab={tab} pin={p} active={shownPin?.id === p.id} />
+                    ))}
                     {tab.statements.some((st) => !ownsTab(st)) && (
                       <button
-                        className={"stmt-tab" + (sel && !ownsTab(sel) ? " active" : "")}
+                        className={"stmt-tab" + (!shownPin && sel && !ownsTab(sel) ? " active" : "")}
                         onClick={() => store.select(tab.id, tab.statements.findIndex((st) => !ownsTab(st)))}
                         title={t(
                           "Outcome of every statement in the script. The tabs next to it are only the statements with a result set or an error."
@@ -1933,14 +1942,14 @@ function StudioInner() {
                           key={i}
                           className={
                             "stmt-tab" +
-                            (i === tab.selected ? " active" : "") +
+                            (i === tab.selected && !shownPin ? " active" : "") +
                             badgeClass(st) +
                             (tab.edit !== null && tab.edit.resultId === st.resultId ? " pending" : "")
                           }
                           onClick={() => store.select(tab.id, i)}
                           title={stmtSnippet(tab.execSql, tab.statements, i, 200)}
                         >
-                          <span className="stmt-tab-n">{i + 1}</span>
+                          <span className="stmt-tab-n">{st.pinned ? <IconPin aria-label={t("Pinned")} /> : i + 1}</span>
                           <span className="stmt-tab-sql">{stmtSnippet(tab.execSql, tab.statements, i, 36)}</span>
                           <span className="stmt-tab-badge">{stmtBadge(st)}</span>
                         </button>
@@ -1963,7 +1972,18 @@ function StudioInner() {
                 )}
                 {tab &&
                   sel &&
-                  (ownsTab(sel) || tab.statements.length === 1 ? (
+                  (shownPin ? (
+                    <>
+                      <div className="result-bar">
+                        <span className="writes-to" role="status">
+                          {t("Pinned result, run at {time}: read-only, it stays until you unpin it or close the tab.", {
+                            time: new Date(shownPin.ranAt).toLocaleTimeString(locale()),
+                          })}
+                        </span>
+                      </div>
+                      <StatementPane key={shownPin.id} tab={tab} st={shownPin.st} gridHost={gridHost} gridSize={gridSize} />
+                    </>
+                  ) : ownsTab(sel) || tab.statements.length === 1 ? (
                     <SqlResultPane tab={tab} st={sel} gridHost={gridHost} gridSize={gridSize} />
                   ) : (
                     <ScriptPane tab={tab} onSelect={(i) => store.select(tab.id, i)} />
@@ -2313,12 +2333,12 @@ function QuitDialog({
 /// code points, as the backend gives it) to the next one's, without leading
 /// comments and with whitespace collapsed.
 function stmtSnippet(sql: string, sts: StatementUi[], i: number, max: number): string {
-  const cps = Array.from(sql);
-  const from = sts[i]?.charOffset ?? null;
-  if (from === null) return "";
-  const next = sts[i + 1]?.charOffset ?? null;
-  let text = cps.slice(from, next ?? cps.length).join("");
-  text = text.replace(/^(\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)+/, "").replace(/\s+/g, " ").trim();
+  return condense(statementText(sql, sts, i), max);
+}
+
+/// A statement on one line, without its leading comments and final `;`.
+function condense(sql: string, max: number): string {
+  let text = sql.replace(/^(\s|--[^\n]*\n|\/\*[\s\S]*?\*\/)+/, "").replace(/\s+/g, " ").trim();
   if (text.endsWith(";")) text = text.slice(0, -1).trim();
   return text.length > max ? text.slice(0, max - 1) + "…" : text;
 }
@@ -2489,12 +2509,15 @@ function ResultsHandle({
   onToggle,
   onPointerDown,
   onDoubleClick,
+  actions,
 }: {
   open: boolean;
   summary: string;
   onToggle: () => void;
   onPointerDown?: (e: React.PointerEvent<HTMLDivElement>) => void;
   onDoubleClick?: () => void;
+  /// Buttons at the right end (Pin): they neither drag nor reset the height.
+  actions?: React.ReactNode;
 }) {
   return (
     <div
@@ -2515,7 +2538,72 @@ function ResultsHandle({
         {summary && <span className="results-summary">· {summary}</span>}
       </button>
       {open && <span className="results-grip" aria-hidden />}
+      {actions && (
+        <div className="results-actions" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+          {actions}
+        </div>
+      )}
     </div>
+  );
+}
+
+/// Pin of the result on screen (§9.5.7), as DBeaver's "Pin tab": a pinned
+/// result stays when the tab runs again, and the new one comes next to it.
+function PinButton({ tab, shown }: { tab: TabUi; shown: PinnedResult | null }) {
+  const unpin = useStore((s) => s.unpin);
+  const togglePin = useStore((s) => s.togglePin);
+  if (shown) {
+    return (
+      <button className="results-pin" onClick={() => unpin(tab.id, shown.id)} title={t("Frees the result: its rows are no longer kept")}>
+        <IconPin />
+        {t("Unpin result")}
+      </button>
+    );
+  }
+  const st = tab.statements[tab.selected];
+  if (!st || st.resultId === null) return null;
+  return (
+    <button
+      className={"results-pin" + (st.pinned ? " on" : "")}
+      aria-pressed={!!st.pinned}
+      onClick={() => togglePin(tab.id, tab.selected)}
+      title={st.pinned ? t("Pinned: the next run keeps this result and shows the new one next to it") : t("Keep this result when you run again, to compare it with the next one")}
+    >
+      <IconPin />
+      {st.pinned ? t("Pinned") : t("Pin result")}
+    </button>
+  );
+}
+
+/// A result kept from an earlier run, in the statements strip.
+function PinTab({ tab, pin, active }: { tab: TabUi; pin: PinnedResult; active: boolean }) {
+  const showPin = useStore((s) => s.showPin);
+  const unpin = useStore((s) => s.unpin);
+  const time = new Date(pin.ranAt).toLocaleTimeString(locale());
+  return (
+    <button
+      className={"stmt-tab pinned" + (active ? " active" : "")}
+      onClick={() => showPin(tab.id, pin.id)}
+      title={`${t("Pinned result, run at {time}", { time })}\n${condense(pin.sql, 400)}`}
+    >
+      <span className="stmt-tab-n">
+        <IconPin />
+      </span>
+      <span className="stmt-tab-sql">{condense(pin.sql, 30)}</span>
+      <span className="stmt-tab-badge">{stmtBadge(pin.st)}</span>
+      <span
+        className="stmt-tab-close"
+        role="button"
+        aria-label={t("Unpin result")}
+        title={t("Unpin result")}
+        onClick={(e) => {
+          e.stopPropagation();
+          unpin(tab.id, pin.id);
+        }}
+      >
+        <IconX />
+      </span>
+    </button>
   );
 }
 

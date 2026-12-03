@@ -1116,6 +1116,17 @@ lookup per name would cost more than it gives.
 - Bare columns are not judged: a select alias, an outer reference or a function without
   brackets would look the same, and telling them apart needs a real resolver.
 
+#### 9.5.7 Pinned results (decided 2026-12-03)
+
+As DBeaver's "Pin tab": "Pin result" (at the right of the Results handle, always in view)
+marks the result on screen; the next run of the tab keeps it, as a tab with a pin at the
+head of the statements strip, and the new results come next to it. A kept result is
+read-only (its statement, its source and its pending edits belong to a run that is
+over) and says when it ran. Its result set stays alive in the session until it is
+unpinned (× on its tab, "Unpin result") or the tab closes; a disconnect drops it with
+the others. It counts against memory like any result set, so nothing is pinned without
+the user asking, and pins are not saved in the workspace: the rows live in the session.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.
