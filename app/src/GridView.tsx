@@ -1332,7 +1332,11 @@ export default function GridView({
       e.preventDefault();
     };
     const canPaste = () =>
-      editable && onPasteCells !== undefined && focused() && selection.current !== undefined && selection.columns.length === 0;
+      editable &&
+      onPasteCells !== undefined &&
+      focused() &&
+      selection.current !== undefined &&
+      (selection.columns.length === 0 || onEditCells !== undefined);
     // WebKit (macOS) enables Paste on a non-editable element only if the page
     // takes `beforepaste`: without it ⌘V on a cell did nothing at all.
     const onBeforePaste = (e: Event) => {
@@ -1344,10 +1348,25 @@ export default function GridView({
       const text = e.clipboardData.getData("text/plain");
       // The value of a cell copied from here comes back as a single cell,
       // even with newlines or tabs inside (read as TSV it would become a rectangle).
-      const values =
-        text === lastSingleCopy ? [[text]] : pasteValues(text, cur.range.width * cur.range.height);
+      const targets =
+        selection.columns.length > 0 ? selection.columns.length * displayRows : cur.range.width * cur.range.height;
+      const values = text === lastSingleCopy ? [[text]] : pasteValues(text, targets);
       e.preventDefault();
-      if (values.length > 0) pasteAt(cur.range.y, cur.range.x, values);
+      if (values.length === 0) return;
+      // One value on several cells, like DBeaver and Excel: it goes into
+      // every selected cell (whole columns from the header included).
+      const one = values.length === 1 && values[0].length === 1 ? values[0][0] : undefined;
+      if (selection.columns.length > 0) {
+        if (one !== undefined) editColumns(selection.columns, one);
+        else pasteAt(0, selection.columns.first()!, values);
+        return;
+      }
+      const multi = cur.rangeStack.length > 0 || cur.range.width > 1 || cur.range.height > 1;
+      if (one !== undefined && multi && onEditCells) {
+        for (const r of selectedRects(cur)) editRect(r, one);
+        return;
+      }
+      pasteAt(cur.range.y, cur.range.x, values);
     };
     window.addEventListener("copy", onCopy);
     window.addEventListener("beforepaste", onBeforePaste);
@@ -1357,7 +1376,7 @@ export default function GridView({
       window.removeEventListener("beforepaste", onBeforePaste);
       window.removeEventListener("paste", onPaste);
     };
-  }, [selection, cellStrings, editable, onPasteCells, pasteAt, columns, displayRows, cuts, copy]);
+  }, [selection, cellStrings, editable, onPasteCells, onEditCells, pasteAt, editRect, editColumns, columns, displayRows, cuts, copy]);
 
   return (
     <>
