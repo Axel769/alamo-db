@@ -18,6 +18,7 @@ pub mod events;
 pub mod exec;
 pub mod export;
 pub mod introspect;
+pub mod plan;
 pub mod registry;
 pub mod source;
 pub mod table;
@@ -1406,7 +1407,52 @@ impl Session {
         opts: FetchOptions,
         emit: impl Fn(ExecEvent) + Send + Sync + 'static,
     ) -> Result<u64, Box<DbError>> {
-        self.start_execution(sql, opts, None, Arc::new(emit))
+        self.start_execution(sql, opts, None, None, Arc::new(emit))
+    }
+
+    /// "Explain plan" (§9.5.5) of one statement, on the sticky like any
+    /// execution (cancel, status, USE of the tab): the statement runs behind
+    /// the EXPLAIN the server understands and `ExecEvent::Plan` brings the
+    /// tree. ANALYZE executes the statement, so it is refused for anything
+    /// but a read: nothing written, whatever the profile.
+    pub fn explain(
+        &self,
+        sql: String,
+        analyze: bool,
+        emit: impl Fn(ExecEvent) + Send + Sync + 'static,
+    ) -> Result<u64, Box<DbError>> {
+        use alamo_core::classify::{classify_statement, explainable, Rules, StatementClass};
+        let caps = self.capabilities();
+        let stmts = alamo_core::splitter::split_statements(&sql, caps.backslash_escapes);
+        let [stmt] = stmts.as_slice() else {
+            return Err(Box::new(DbError::internal(
+                "Explain takes one statement: put the cursor on it or select it",
+            )));
+        };
+        if !explainable(&stmt.sql) {
+            return Err(Box::new(DbError::internal(
+                "only SELECT, INSERT, UPDATE, DELETE, REPLACE, MERGE, WITH, VALUES and TABLE can be explained",
+            )));
+        }
+        if analyze
+            && classify_statement(&stmt.sql, Rules::from(&caps)).class != StatementClass::Read
+        {
+            return Err(Box::new(DbError::internal(
+                "Explain analyze runs the statement, and this one may write: use Explain plan, which does not run it. \
+                 To measure it, run EXPLAIN ANALYZE yourself inside a transaction and roll it back",
+            )));
+        }
+        let format = self
+            .sticky()
+            .plan_format(analyze)
+            .map_err(|m| Box::new(DbError::internal(m)))?;
+        self.start_execution(
+            sql,
+            self.editor_fetch_options(),
+            None,
+            Some(format),
+            Arc::new(emit),
+        )
     }
 
     /// Direct export (§5): the same execution as `execute` — same
@@ -1425,7 +1471,7 @@ impl Session {
                 "one file takes one statement: a script is exported to a folder",
             )));
         }
-        self.start_execution(sql, self.fetch_options(), Some(job), Arc::new(emit))
+        self.start_execution(sql, self.fetch_options(), Some(job), None, Arc::new(emit))
     }
 
     /// How many statements the session's dialect sees in `sql`.
@@ -1438,10 +1484,14 @@ impl Session {
         sql: String,
         opts: FetchOptions,
         export: Option<export::ExportJob>,
+        explain: Option<plan::PlanFormat>,
         emit: Emit,
     ) -> Result<u64, Box<DbError>> {
-        self.check_read_only(&sql)?;
-        self.forget_sources_on_ddl(&sql);
+        // An explained statement runs only as ANALYZE of a read (`explain`).
+        if explain.is_none() {
+            self.check_read_only(&sql)?;
+            self.forget_sources_on_ddl(&sql);
+        }
         self.touch();
         let exec_id = self
             .registry
@@ -1476,10 +1526,12 @@ impl Session {
             exec::ExecConfig {
                 opts,
                 pause_timeout: self.pause_timeout,
-                txn: Some(txn),
+                // An EXPLAIN writes nothing and opens nothing (§9.5.5).
+                txn: explain.is_none().then_some(txn),
                 read_only_txn: self.read_only && self.capabilities().read_only_txn,
                 export,
                 on_error: self.limits.on_error(),
+                explain,
             },
             emit,
         );
@@ -1541,6 +1593,7 @@ impl Session {
                 read_only_txn,
                 export: None,
                 on_error: OnError::Stop,
+                explain: None,
             },
             emit,
         );
@@ -1798,6 +1851,7 @@ impl Session {
                 read_only_txn: false,
                 export: None,
                 on_error: OnError::Stop,
+                explain: None,
             },
             emit,
         );

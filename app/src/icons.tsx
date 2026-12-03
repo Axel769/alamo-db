@@ -3,6 +3,7 @@
 // directly: changing set or stroke weight stays a single change.
 import {
   ArrowUpDown,
+  ListTree,
   Check,
   ChevronDown,
   Code,
@@ -79,6 +80,7 @@ export const IconFile = (p: LucideProps) => <FileText {...base} {...p} />;
 export const IconFolderOpen = (p: LucideProps) => <FolderOpen {...base} {...p} />;
 export const IconSave = (p: LucideProps) => <Save {...base} {...p} />;
 export const IconFormat = (p: LucideProps) => <TextAlignStart {...base} {...p} />;
+export const IconPlan = (p: LucideProps) => <ListTree {...base} {...p} />;
 export const IconCopy = (p: LucideProps) => <Copy {...base} {...p} />;
 export const IconKeyboard = (p: LucideProps) => <Keyboard {...base} {...p} />;
 export const IconAlert = (p: LucideProps) => <TriangleAlert {...base} size={11} {...p} />;

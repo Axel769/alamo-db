@@ -6313,3 +6313,90 @@ async fn script_error_savepoint_keeps_the_transaction_pg() {
     let txn = session.rollback().await.expect("rollback");
     assert!(!txn.open);
 }
+
+// ---------------------------------------------------------- explain plan (§9.5.5)
+
+fn plan_of(c: &Collected) -> Option<alamo_session::plan::PlanOut> {
+    c.events.lock().unwrap().iter().find_map(|e| match e {
+        ExecEvent::Plan { plan, .. } => Some(plan.clone()),
+        _ => None,
+    })
+}
+
+async fn explain_select(session: &Session, analyze: bool) -> alamo_session::plan::PlanOut {
+    let (c, emit) = collector();
+    session
+        .explain(
+            "SELECT a.x FROM (SELECT 1 AS x UNION ALL SELECT 2) a ORDER BY a.x".into(),
+            analyze,
+            emit,
+        )
+        .expect("explain");
+    wait_done(&c).await;
+    assert_eq!(final_state(&c), "completed", "{:?}", indexed_outcomes(&c));
+    let plan = plan_of(&c).expect("a plan event");
+    assert!(!plan.nodes.is_empty());
+    assert!(!plan.raw.is_empty());
+    assert_eq!(plan.analyzed, analyze);
+    plan
+}
+
+/// ANALYZE runs the statement: refused for a write, before anything runs.
+fn explain_analyze_refuses_a_write(session: &Session) {
+    let (_c, emit) = collector();
+    let err = session
+        .explain("DELETE FROM alamo_no_such_table".into(), true, emit)
+        .expect_err("ANALYZE of a write");
+    assert!(err.message.contains("may write"), "{}", err.message);
+}
+
+#[tokio::test]
+async fn explain_plan_pg() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let plan = explain_select(&session, false).await;
+    assert_eq!(plan.share_of, "cost");
+    assert!(
+        plan.nodes[0].title.starts_with("Sort"),
+        "{:?}",
+        plan.nodes[0]
+    );
+    let plan = explain_select(&session, true).await;
+    assert!(plan.execution_ms.is_some());
+    assert!(plan.nodes.iter().all(|n| n.actual_rows.is_some()));
+    explain_analyze_refuses_a_write(&session);
+
+    // An error points into the statement, not into the EXPLAIN before it.
+    let (c, emit) = collector();
+    session
+        .explain("SELECT alamo_nope FROM pg_class".into(), false, emit)
+        .expect("explain");
+    wait_done(&c).await;
+    let pos = c.events.lock().unwrap().iter().find_map(|e| match e {
+        ExecEvent::StatementFinished {
+            outcome: OutcomeOut::Failed { error },
+            ..
+        } => error.position_char,
+        _ => None,
+    });
+    assert_eq!(pos, Some(8));
+}
+
+#[tokio::test]
+async fn explain_plan_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    let plan = explain_select(&session, false).await;
+    assert!(
+        plan.share_of == "cost" || plan.share_of == "rows",
+        "{}",
+        plan.share_of
+    );
+    // ANALYZE: MySQL 8.0.18+ and MariaDB; the matrix has no older server.
+    let plan = explain_select(&session, true).await;
+    assert!(
+        plan.nodes.iter().any(|n| n.actual_rows.is_some()),
+        "{plan:?}"
+    );
+    explain_analyze_refuses_a_write(&session);
+}

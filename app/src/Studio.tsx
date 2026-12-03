@@ -661,7 +661,8 @@ function StudioInner() {
   /// Real execution: releases the previous results and fires the execute.
   /// Separate from `run` because on prod profiles the confirmation sits in
   /// between. With `toFile`, the direct export (§5): the rows go to disk.
-  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions, bound?: Bound) => {
+  /// `explain`: "Explain plan" instead (§9.5.5), with ANALYZE when true.
+  const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions, bound?: Bound, explain?: boolean) => {
     const s = useStore.getState();
     const tab = s.tabs.find((t) => t.id === tabId);
     if (!tab || tab.connId !== connId || stickyRunningTab(s, connId)) return;
@@ -687,14 +688,14 @@ function StudioInner() {
         execId = started;
       } else {
         release();
-        execId = await ipc.execute(connId, sql, onEvent);
+        execId = explain === undefined ? await ipc.execute(connId, sql, onEvent) : await ipc.explain(connId, sql, explain, onEvent);
       }
       useStore.getState().startExecution(tabId, execId, "sticky", sql, base, bound?.spans);
       setResultsCollapsed((c) => (c[tabId] ? { ...c, [tabId]: false } : c));
       // Only executions that really started go into the history: a rejected
       // execute (or one blocked by the prod gate) is not history.
       // With parameters, the text as written: it runs again with new values.
-      recordHistory(connId, bound?.written ?? sql);
+      if (explain === undefined) recordHistory(connId, bound?.written ?? sql);
     } catch (e) {
       setExecError(asErrorOut(e));
     }
@@ -715,35 +716,51 @@ function StudioInner() {
   /// "selection" = selection or everything, "all" = the whole text (⇧⌘↩ /
   /// "Run all"). Without one, what the setting says ⌘↵ does. `toFile`: the
   /// same run, same checks and confirmations, ending in the export dialog.
-  const run = useCallback(async (mode: RunMode = setting("editor.run_shortcut"), toFile = false) => {
-    const s = useStore.getState();
-    const tab = activeTab(s);
+  /// What a run and an explain share before they start: the active SQL
+  /// tab ready on its connection (sticky free, alive, its database), and
+  /// the text to send. `null` = nothing to do, or a banner says why.
+  const prepareRun = useCallback(async (mode: RunMode) => {
+    const tab = activeTab(useStore.getState());
     // One editor execution at a time PER connection (§3). Table tabs do not
     // execute from the editor; neither does a disconnected tab.
-    if (!tab || tab.kind !== "sql" || tab.connId === null) return;
+    if (!tab || tab.kind !== "sql" || tab.connId === null) return null;
     const connId = tab.connId;
     // §9.5.1: a run releases the results the pending edits belong to.
-    if (!(await guardUnsaved([tab.id]))) return;
-    if (!(await stickyReady(connId))) return;
-    if (!(await ensureLive(connId))) return;
-    if (!(await syncDb(connId, tab.id))) return;
+    if (!(await guardUnsaved([tab.id]))) return null;
+    if (!(await stickyReady(connId))) return null;
+    if (!(await ensureLive(connId))) return null;
+    if (!(await syncDb(connId, tab.id))) return null;
     editorRef.current?.clearError();
     flushAutosave();
     const toRun = await editorRef.current?.sqlToRun(mode);
-    if (!toRun || !toRun.sql.trim()) return;
-    const base = toRun.offset;
+    if (!toRun || !toRun.sql.trim()) return null;
     // §9.5.4: the parameters get their values before any check, so the
-    // gates below judge the text that will run.
+    // gates judge the text that will run.
     let sent: BoundSql | null;
     try {
       sent = await bindForRun(connId, tab.id, toRun.sql);
     } catch (e) {
       setExecError(asErrorOut(e));
-      return;
+      return null;
     }
-    if (!sent) return;
-    const sql = sent.sql;
+    if (!sent) return null;
     const bound: Bound | undefined = sent.spans.length > 0 ? { written: toRun.sql, spans: sent.spans } : undefined;
+    return { tab, connId, sql: sent.sql, base: toRun.offset, bound };
+  }, [ensureLive, stickyReady, syncDb]);
+
+  /// "Explain plan" (§9.5.5) of the statement at the cursor, or the
+  /// selection. Nothing is written: ANALYZE is refused for a write.
+  const explainPlan = useCallback(async (analyze: boolean) => {
+    const ready = await prepareRun("current");
+    if (!ready) return;
+    await doExecute(ready.connId, ready.tab.id, ready.sql, ready.base, undefined, ready.bound, analyze);
+  }, [doExecute, prepareRun]);
+
+  const run = useCallback(async (mode: RunMode = setting("editor.run_shortcut"), toFile = false) => {
+    const ready = await prepareRun(mode);
+    if (!ready) return;
+    const { tab, connId, sql, base, bound } = ready;
+    const s = useStore.getState();
 
     // §9.7: on a prod profile, confirmation at the first write of the
     // transaction (decision 8) and ALWAYS on irreversible operations — even
@@ -839,7 +856,7 @@ function StudioInner() {
     }
     if (toFile) await askExport({ connId, tabId: tab.id, sql, base, bound });
     else await doExecute(connId, tab.id, sql, base, undefined, bound);
-  }, [askExport, doExecute, ensureLive, stickyReady, syncDb]);
+  }, [askExport, doExecute, prepareRun]);
 
   // §9.7: explicit commit/rollback on the active connection's sticky.
   const txnAction = useCallback(async (action: "commit" | "rollback") => {
@@ -996,6 +1013,8 @@ function StudioInner() {
   // Cancel, Commit and Rollback as the buttons of the query bar allow them.
   useAction("run.cancel", () => tabWorking && (cancelRun(), true));
   useAction("run.export", () => (void run(undefined, true), true));
+  useAction("run.explain", () => (void explainPlan(false), true));
+  useAction("run.explain_analyze", () => (void explainPlan(true), true));
   useAction("txn.commit", () => {
     if (!activeConn?.txn?.hasWrites || (anyRunning && !stickyPaused)) return false;
     if (activeConn.profile.is_production) setTxnLogFor(activeConn.connId);
@@ -1730,6 +1749,27 @@ function StudioInner() {
                   >
                     {t("Run all and export to file…")}
                   </button>
+                  <div className="tab-menu-sep" />
+                  <button
+                    className="tab-menu-item"
+                    title={t("Shows how the server would run the statement at the cursor, without running it")}
+                    onClick={() => {
+                      setRunMenu(false);
+                      void explainPlan(false);
+                    }}
+                  >
+                    {t("Explain plan")} {keyHint("run.explain") && <kbd>{keyHint("run.explain")}</kbd>}
+                  </button>
+                  <button
+                    className="tab-menu-item"
+                    title={t("Runs the statement at the cursor and measures every step; only for reads")}
+                    onClick={() => {
+                      setRunMenu(false);
+                      void explainPlan(true);
+                    }}
+                  >
+                    {t("Explain analyze")} {keyHint("run.explain_analyze") && <kbd>{keyHint("run.explain_analyze")}</kbd>}
+                  </button>
                 </div>
               )}
             </span>
@@ -2063,6 +2103,7 @@ function StudioInner() {
           }}
           onSettings={() => setSettingsOpen(true)}
           onFormat={() => void formatSql()}
+          onExplain={(analyze) => void explainPlan(analyze)}
           onTransfer={setTransfer}
           onSshProfiles={() => setSshManager({ id: null })}
         />

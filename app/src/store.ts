@@ -9,7 +9,7 @@
 // `running` flags, no global counter.
 import { create } from "zustand";
 import {
-  BoundSpan, CellAssign, ParamValue, PendingValue, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
+  BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
@@ -32,6 +32,8 @@ export type StatementUi = {
   /// A statement of the script failed and the script waits for the user
   /// (§6.4): Stop, Skip, Skip all or Retry.
   errorPaused: boolean;
+  /// "Explain plan" (§9.5.5): the plan read from this statement's rows.
+  plan?: PlanOut;
   /// The pause is the precautionary one at N rows, not the memory budget.
   budgetByRows: boolean;
   /// State of the result set while it arrives (§5.2: unknown total → "N+").
@@ -1044,6 +1046,10 @@ export const useStore = create<Store>((set, get) => ({
           const st = at(ev.index);
           st.running = true;
           t.selected = ev.index;
+          break;
+        }
+        case "plan": {
+          at(ev.index).plan = ev.plan;
           break;
         }
         case "error_paused": {

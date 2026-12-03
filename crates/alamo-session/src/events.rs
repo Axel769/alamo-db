@@ -205,6 +205,13 @@ pub enum ExecEvent {
         rows: u64,
         layout_bytes: u64,
     },
+    /// "Explain plan" (§9.5.5): the statement's EXPLAIN read into a tree,
+    /// just before its `StatementFinished`.
+    Plan {
+        exec_id: u64,
+        index: u32,
+        plan: crate::plan::PlanOut,
+    },
     /// A statement of the script failed and `OnError::Ask` is in force
     /// (§6.4): the execution waits for `Session::decide_on_error`. The
     /// failure itself came just before, as `StatementFinished`.

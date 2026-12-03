@@ -1053,6 +1053,36 @@ remembered per tab: Text (a literal quoted by `Dialect::quote_string_literal`), 
   position inside a value landing on its placeholder. The Script tab shows the text
   sent, values included: it is what ran.
 
+#### 9.5.5 Execution plan (decided 2026-12-03)
+
+"Explain plan" (⇧⌘E) takes the statement at the cursor (or the selection) through the
+ordinary execution path on the sticky (`Session::explain`): cancel, status, the tab's
+database, the read-only transaction of PG all as for a run. The connection picks the form
+its server understands (`Connection::plan_format`), the statement runs behind that prefix
+(an app statement in front, never a rewrite, §5.2) and `plan.rs` reads the answer into one
+shape for the UI: nodes in pre-order with their depth, estimated rows and cost, with
+ANALYZE actual rows, loops and time, and the share of the whole each node takes by itself
+(its measure minus its children's), so the UI draws a tree and tints the expensive steps
+without knowing the engine.
+
+- PostgreSQL: `EXPLAIN (FORMAT JSON)`, ANALYZE with BUFFERS. MySQL 8.0.16+: `FORMAT=TREE`,
+  `EXPLAIN ANALYZE` from 8.0.18 (the same tree, with actual figures). MariaDB and older
+  MySQL: the classic table, one node per table, the share by rows; MariaDB's `ANALYZE`
+  adds the actual rows. The tree format of MySQL is preferred to its JSON: it is the one
+  ANALYZE speaks, so one reader serves both.
+- **ANALYZE only for reads.** It executes the statement: a statement the classifier does
+  not see as a read is refused before anything runs, on every profile, with the advice to
+  measure it by hand inside a transaction. Plain EXPLAIN runs nothing, so it is allowed
+  on read-only profiles too and opens no transaction (no `TxnCtx`).
+- Error positions count from the statement again (the prefix is subtracted). An explain
+  does not go into the history: it is not a query the user ran.
+- Own cost is the node's total minus its children's. PostgreSQL gives the cost of the
+  inner side of a nested loop per loop and no planned loop count, so in an estimated
+  plan the loop itself looks more expensive than it is; ANALYZE (time × loops) does not
+  have this error.
+- The rows the server returned stay as the statement's result: "Rows" shows them, "Copy
+  plan" copies the engine's own text.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.

@@ -254,6 +254,10 @@ impl Connection for PgConn {
         self.batch("COMMIT")
     }
 
+    fn plan_format(&self, analyze: bool) -> Result<crate::plan::PlanFormat, String> {
+        Ok(crate::plan::PlanFormat::PgJson { analyze })
+    }
+
     /// Simple protocol: one round trip, two commands in `Set { replace }`.
     fn statement_savepoint(&self, step: SavepointStep) -> BoxFuture<'_, DbResult<()>> {
         self.batch(match step {

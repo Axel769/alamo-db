@@ -241,6 +241,10 @@ pub trait Connection: Send + Sync + 'static {
     /// `Capabilities::error_aborts_txn` is on.
     fn statement_savepoint(&self, step: SavepointStep) -> BoxFuture<'_, DbResult<()>>;
 
+    /// How this server shows a plan (§9.5.5). Err: the message for the
+    /// user, when the server cannot (ANALYZE on an old MySQL).
+    fn plan_format(&self, analyze: bool) -> Result<crate::plan::PlanFormat, String>;
+
     /// The user's connection limit and how many it already has open, this
     /// one included (§3.2). `None` = no limit, or not readable.
     fn connection_budget(&self) -> BoxFuture<'_, DbResult<Option<ConnectionBudget>>>;

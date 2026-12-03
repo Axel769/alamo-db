@@ -7,6 +7,7 @@ import { StatementUi, tableMayHaveMore, TabUi } from "./store";
 import { stopExecution } from "./sticky";
 import GridView, { RowActions, ServerSortProps } from "./GridView";
 import InspectPanel from "./InspectPanel";
+import PlanView, { PlanBar } from "./PlanView";
 import RowPanel, { RowLinks } from "./RowPanel";
 import { locale, t, tMsg } from "./i18n";
 import { useCopy } from "./copy";
@@ -76,6 +77,9 @@ export function StatementPane({
   rowActions?: RowActions;
 }) {
   const failed = st.outcome?.kind === "failed" ? st.outcome.error : null;
+  // "Explain plan" (§9.5.5): the tree, or the rows the server answered.
+  const [rowsView, setRowsView] = useState(false);
+  const showPlan = !!st.plan && !rowsView;
   // Inspected cell, tied to the result set: if the result changes (new
   // execution, another statement) the panel disappears by itself.
   const [inspect, setInspect] = useState<{ resultId: number; row: number; col: number } | null>(
@@ -195,9 +199,11 @@ export function StatementPane({
           ))}
         </div>
       )}
+      {st.plan && <PlanBar plan={st.plan} showPlan={showPlan} onShowPlan={(v) => setRowsView(!v)} />}
       <div className="grid-row">
       <div className="grid-host" ref={gridHost}>
-        {connId !== null && st.resultId !== null && st.columns && st.rows + extraCount > 0 && (
+        {showPlan && st.plan && <PlanView plan={st.plan} />}
+        {!showPlan && connId !== null && st.resultId !== null && st.columns && st.rows + extraCount > 0 && (
           <GridView
             connId={connId}
             resultId={st.resultId}

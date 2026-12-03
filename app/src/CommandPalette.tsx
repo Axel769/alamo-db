@@ -12,7 +12,7 @@ import { keyHint } from "./keymap";
 import { ipc } from "./ipc";
 import { activeTab, profileConns, useStore } from "./store";
 import { activateTab, makePermanent, newSqlTab, openTablePreview } from "./tabs";
-import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable } from "./icons";
+import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconPlan, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable } from "./icons";
 import { openSqlFile, openSqlFilePath, recentFiles, saveActiveFile, splitPath } from "./sqlFiles";
 import type { TransferKind } from "./ConnectionsTransfer";
 import { canSwitchDb } from "./engines";
@@ -25,6 +25,7 @@ type Props = {
   onPanel: (id: "schema" | "connections" | "history") => void;
   onSettings: () => void;
   onFormat: () => void;
+  onExplain: (analyze: boolean) => void;
   onTransfer: (kind: TransferKind) => void;
   onSshProfiles: () => void;
 };
@@ -44,7 +45,7 @@ function score(text: string, words: string[]): number | null {
 
 const MAX_PER_GROUP = 40;
 
-export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSettings, onFormat, onTransfer, onSshProfiles }: Props) {
+export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSettings, onFormat, onExplain, onTransfer, onSshProfiles }: Props) {
   const store = useStore();
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
@@ -172,6 +173,8 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
         ? [
             { key: t("Save as…"), item: { group: "", icon: <IconSave />, title: t("Save as…"), sub: keyHint("file.save_as"), run: act(() => saveActiveFile(true)) } },
             { key: t("Format SQL"), item: { group: "", icon: <IconFormat />, title: t("Format SQL"), sub: keyHint("editor.format"), run: act(onFormat) } },
+            { key: t("Explain plan"), item: { group: "", icon: <IconPlan />, title: t("Explain plan"), sub: keyHint("run.explain"), run: act(() => onExplain(false)) } },
+            { key: t("Explain analyze"), item: { group: "", icon: <IconPlan />, title: t("Explain analyze"), sub: keyHint("run.explain_analyze"), run: act(() => onExplain(true)) } },
           ]
         : []),
       { key: t("Show schema"), item: { group: "", icon: <IconDatabase size={14} />, title: t("Show schema"), sub: keyHint("sidebar.toggle"), run: act(() => onPanel("schema")) } },

@@ -5982,3 +5982,129 @@ button.profile-pill:hover {
   white-space: nowrap;
   font-size: 11px;
 }
+
+/* ------------------------------------------------- execution plan (§9.5.5) */
+
+.plan-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--cell-border);
+}
+
+.plan-bar .plan-kind {
+  font-weight: 600;
+  color: var(--cell-fg);
+}
+
+.plan-view {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+
+.plan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--cell-fg);
+}
+
+.plan-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  text-align: left;
+  font-weight: 600;
+  padding: 5px 10px;
+  background: var(--state-alt);
+  border-bottom: 1px solid var(--cell-divider);
+  white-space: nowrap;
+}
+
+.plan-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--cell-border);
+  vertical-align: top;
+}
+
+.plan-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.plan-table tr.plan-warm td:first-child {
+  box-shadow: inset 3px 0 0 color-mix(in oklab, var(--ui-danger) 45%, transparent);
+}
+
+.plan-table tr.plan-hot td:first-child {
+  box-shadow: inset 3px 0 0 var(--ui-danger);
+}
+
+.plan-table tr.plan-never {
+  opacity: 0.55;
+}
+
+.plan-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.plan-arrow {
+  color: var(--cell-muted-fg);
+  font-weight: normal;
+}
+
+.plan-detail {
+  color: var(--cell-muted-fg);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.plan-badge {
+  font-size: 11px;
+  font-weight: normal;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--state-alt);
+  color: var(--cell-muted-fg);
+}
+
+.plan-badge.warn {
+  color: var(--ui-danger);
+}
+
+.plan-share {
+  position: relative;
+  display: inline-block;
+  width: 72px;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--state-alt);
+  overflow: hidden;
+  vertical-align: middle;
+}
+
+.plan-share-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--cell-selection-border);
+  opacity: 0.35;
+}
+
+.plan-hot .plan-share-bar {
+  background: var(--ui-danger);
+  opacity: 0.45;
+}
+
+.plan-share-text {
+  position: relative;
+  padding: 0 4px;
+  font-size: 11px;
+}

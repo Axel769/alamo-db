@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use crate::driver::{DbConn, SavepointStep};
 use crate::events::{state_str, ColumnOut, ErrorOut, ExecEvent, OutcomeOut};
 use crate::export::{ExportFile, ExportJob, ExportTarget};
+use crate::plan::{read_plan, PlanFormat};
 use crate::registry::{ExecState, LiveResult, Registry};
 use crate::txn::TxnTracker;
 use crate::{ErrorDecision, OnError};
@@ -48,6 +49,9 @@ pub struct ExecConfig {
     pub export: Option<ExportJob>,
     /// A failed statement with more after it (§6.4).
     pub on_error: OnError,
+    /// "Explain plan" (§9.5.5): the statement runs behind this EXPLAIN and
+    /// its answer is read into a tree.
+    pub explain: Option<PlanFormat>,
 }
 
 /// RAII guard on the state machine of §7.2: if the `run_execution` task dies
@@ -155,9 +159,18 @@ async fn run_execution(
         read_only_txn,
         export,
         on_error,
+        explain,
     } = cfg;
     let caps = conn.dialect().capabilities();
-    let statements = split_statements(&sql, caps.backslash_escapes);
+    let mut statements = split_statements(&sql, caps.backslash_escapes);
+    // §9.5.5: the EXPLAIN goes in front of the statement, and the error
+    // positions come back to the statement's own text.
+    let prefix_chars = explain.map_or(0, |f| f.prefix().chars().count() as u32);
+    if let Some(f) = explain {
+        for s in &mut statements {
+            s.sql.insert_str(0, f.prefix());
+        }
+    }
     emit(ExecEvent::Started {
         exec_id,
         char_offsets: statements.iter().map(|s| s.origin.char_offset).collect(),
@@ -482,6 +495,7 @@ async fn run_execution(
                 // forever in the registry. Partial rows are kept, marked (§7.3).
                 let mut db = e;
                 db.statement = Some(stmt.origin.clone());
+                unprefix_position(&mut db, prefix_chars);
                 let outcome = if cancelled_via_transport(&registry, exec_id, &db) {
                     let (result_id, rows) = match &live {
                         Some((id, l)) => {
@@ -515,6 +529,7 @@ async fn run_execution(
                 let outcome_out = match (out.error, &live) {
                     (Some(mut db), l) => {
                         db.statement = Some(stmt.origin.clone());
+                        unprefix_position(&mut db, prefix_chars);
                         if db.is_cancellation() || cancelled_via_transport(&registry, exec_id, &db)
                         {
                             let (result_id, rows) = match l {
@@ -549,6 +564,9 @@ async fn run_execution(
                                 rows: out.stats.rows,
                             }
                         } else {
+                            if let Some(format) = explain {
+                                emit_plan(format, l, &emit, exec_id, index);
+                            }
                             OutcomeOut::RowSet {
                                 result_id: *result_id,
                                 rows: out.stats.rows,
@@ -681,6 +699,42 @@ async fn run_execution(
         exec_id,
         state: final_state.as_str(),
     });
+}
+
+/// The EXPLAIN went in front of the statement (§9.5.5): an error position
+/// counts from the statement's own start again, or goes if it fell in the
+/// EXPLAIN itself.
+fn unprefix_position(db: &mut DbError, prefix_chars: u32) {
+    if prefix_chars == 0 {
+        return;
+    }
+    db.position = db.position.take().and_then(|mut p| {
+        p.char_offset_in_statement = p.char_offset_in_statement.checked_sub(prefix_chars)?;
+        (p.char_offset_in_statement > 0).then_some(p)
+    });
+}
+
+/// The rows of the EXPLAIN, read into the tree the UI draws (§9.5.5). A
+/// plan that cannot be read is said as a notice: the rows stay in the grid.
+fn emit_plan(format: PlanFormat, l: &LiveResult, emit: &Emit, exec_id: u64, index: u32) {
+    let columns: Vec<String> = l.schema().iter().map(|c| c.name.clone()).collect();
+    let rows: Vec<Vec<Option<String>>> = (0..l.phys_rows()).map(|r| l.row_values(r)).collect();
+    match read_plan(format, &columns, &rows) {
+        Ok(plan) => emit(ExecEvent::Plan {
+            exec_id,
+            index,
+            plan,
+        }),
+        Err(e) => {
+            let mut db = DbError::internal(e);
+            db.severity = Severity::Warning;
+            emit(ExecEvent::Notice {
+                exec_id,
+                index,
+                notice: ErrorOut::from(&db),
+            });
+        }
+    }
 }
 
 /// One step of the per-statement savepoint (§6.4). `false` = it failed and
