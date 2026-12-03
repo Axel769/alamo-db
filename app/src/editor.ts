@@ -18,7 +18,7 @@ import { highlightTree, tags } from "@lezer/highlight";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { completionSpace } from "./completionSpace";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
-import { lang } from "./i18n";
+import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
 import { editorFont } from "./appearance";
@@ -30,6 +30,7 @@ import {
   EditorState,
   Extension,
   Prec,
+  RangeSet,
   StateEffect,
   StateField,
 } from "@codemirror/state";
@@ -38,6 +39,8 @@ import {
   Decoration,
   DecorationSet,
   EditorView,
+  gutter,
+  GutterMarker,
   KeyBinding,
   keymap,
   lineNumbers,
@@ -226,6 +229,54 @@ const currentStatementHighlight = EditorView.decorations.compute([rangesField, "
   }
   return Decoration.set(decos);
 });
+
+/// ▶ in the margin on the first line of every statement: a click runs that
+/// one, whatever the selection and the Run setting. The current statement's
+/// stands out. Statements that start on the same line share the first's.
+class RunMarker extends GutterMarker {
+  constructor(readonly current: boolean) {
+    super();
+  }
+  eq(other: RunMarker) {
+    return other.current === this.current;
+  }
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = this.current ? "cm-run-marker current" : "cm-run-marker";
+    el.textContent = "▶";
+    el.title = t("Run this statement");
+    return el;
+  }
+}
+
+function runGutter(onRunAt: (at: number) => void): Extension {
+  return gutter({
+    class: "cm-run-gutter",
+    markers: (view) => {
+      const { state } = view;
+      const { ranges } = state.field(rangesField);
+      const cur = state.selection.main.empty ? currentStatement(state) : null;
+      const out = [];
+      let lastLine = -1;
+      for (const r of ranges) {
+        const line = state.doc.lineAt(r.from);
+        if (line.number === lastLine) continue;
+        lastLine = line.number;
+        out.push(new RunMarker(r === cur).range(line.from));
+      }
+      return RangeSet.of(out);
+    },
+    initialSpacer: () => new RunMarker(false),
+    domEventHandlers: {
+      mousedown(view, line) {
+        const r = view.state.field(rangesField).ranges.find((x) => x.from >= line.from && x.from <= line.to);
+        if (!r) return false;
+        onRunAt(r.from);
+        return true;
+      },
+    },
+  });
+}
 
 /// UTF-16 offset → code point (the backend counts in characters).
 function utf16ToCodePoint(text: string, u16: number): number {
@@ -559,6 +610,7 @@ export class SqlEditor {
       doc,
       extensions: [
         lineNumbers(),
+        runGutter((at) => this.runAt(at)),
         history(),
         // Autosave (§9.4): the notification fires on every change, the
         // debounce is in the caller — the editor knows nothing of persistence.
@@ -607,6 +659,15 @@ export class SqlEditor {
           ".cm-activeLineGutter": { backgroundColor: "var(--state-alt)", color: "var(--cell-fg)" },
           ".cm-activeLine": { backgroundColor: "color-mix(in oklab, var(--state-alt) 55%, transparent)" },
           ".cm-cursor": { borderLeftColor: "var(--cell-fg)" },
+          ".cm-run-gutter .cm-gutterElement": {
+            width: "16px",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          },
+          ".cm-run-marker": { fontSize: "9px", color: "var(--cell-muted-fg)", opacity: "0.55", cursor: "pointer" },
+          ".cm-run-marker.current": { color: "var(--cell-selection-border)", opacity: "1" },
+          ".cm-run-marker:hover": { color: "var(--cell-selection-border)", opacity: "1" },
           ".cm-sql-param": {
             color: "var(--syn-quoted)",
             fontWeight: "600",
@@ -817,6 +878,14 @@ export class SqlEditor {
 
   focus(): void {
     this.view.focus();
+  }
+
+  /// The ▶ of a statement: the cursor goes to its start and it runs, as
+  /// the statement under the cursor.
+  private runAt(at: number): void {
+    this.view.dispatch({ selection: { anchor: at } });
+    this.view.focus();
+    this.onRun("current");
   }
 
   /// Cmd+F from outside the editor (e.g. focus on the grid): opens the

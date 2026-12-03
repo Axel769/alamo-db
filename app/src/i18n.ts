@@ -461,6 +461,7 @@ const IT: Record<string, string> = {
   "Run query at cursor": "Esegui query sotto il cursore",
   "Run selection": "Esegui selezione",
   "Run all": "Esegui tutto",
+  "Run this statement": "Esegui questo statement",
   "Runs only the selected text": "Esegue solo il testo selezionato",
   "Runs the query at the cursor (highlighted)": "Esegue la query sotto il cursore (evidenziata)",
   "Other ways to run": "Altri modi di eseguire",
