@@ -740,6 +740,14 @@ export const ipc = {
     invoke<BoundSql>("bind_sql_params", { connId, sql, positional, values }),
   splitSql: (connId: number, sql: string) =>
     invoke<StatementRangeOut[]>("split_sql", { connId, sql }),
+  /// What the editor marks as the user types: statements and parameters
+  /// (`params` as the `editor.query_parameters` setting).
+  editorOutline: (connId: number, sql: string, params: "off" | "named" | "all") =>
+    invoke<{ statements: StatementRangeOut[]; params: { char_offset: number; char_len: number }[] }>("editor_outline", {
+      connId,
+      sql,
+      params,
+    }),
   /// Row estimate from EXPLAIN for the confirmation dialogs (§9.7): best-effort,
   /// null = not available (batch, unexplainable statement, error).
   explainEstimate: (connId: number, sql: string) =>

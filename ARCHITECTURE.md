@@ -1052,6 +1052,10 @@ remembered per tab: Text (a literal quoted by `Dialect::quote_string_literal`), 
   error positions, relative to the text sent, go back to the editor through them, a
   position inside a value landing on its placeholder. The Script tab shows the text
   sent, values included: it is what ran.
+- **Highlighting**: the editor colours the placeholders as the user types. They come with
+  the statement boundaries in one call (`editor_outline`), from the same `find_params`
+  that binds them, so what is coloured is what the dialog will ask; between an edit and
+  the next outline they move with the text, and one edited away loses its colour at once.
 
 #### 9.5.5 Execution plan (decided 2026-12-03)
 

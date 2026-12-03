@@ -167,20 +167,32 @@ export type RunContext = { hasSelection: boolean; statements: number };
 /// the same one used for execution, so "the query under the cursor" is the
 /// one that actually runs. After an edit the boundaries move with the text
 /// (`stale`) until the recomputation arrives.
-const setRanges = StateEffect.define<Range[]>();
+/// The query parameters (§9.5.4) come with them, found by the same lexer
+/// that binds them.
+export type Outline = { ranges: Range[]; params: Range[] };
+const setRanges = StateEffect.define<Outline>();
 
-const rangesField = StateField.define<{ ranges: Range[]; stale: boolean }>({
-  create: () => ({ ranges: [], stale: true }),
+const rangesField = StateField.define<Outline & { stale: boolean }>({
+  create: () => ({ ranges: [], params: [], stale: true }),
   update(v, tr) {
     for (const e of tr.effects) {
-      if (e.is(setRanges)) return { ranges: e.value, stale: false };
+      if (e.is(setRanges)) return { ...e.value, stale: false };
     }
     if (!tr.docChanged) return v;
+    const map = (r: Range) => ({ from: tr.changes.mapPos(r.from, 1), to: tr.changes.mapPos(r.to, -1) });
     return {
-      ranges: v.ranges.map((r) => ({ from: tr.changes.mapPos(r.from, 1), to: tr.changes.mapPos(r.to, -1) })),
+      ranges: v.ranges.map(map),
+      // A parameter edited away disappears at once, not at the next outline.
+      params: v.params.map(map).filter((r) => r.to > r.from),
       stale: true,
     };
   },
+});
+
+/// Parameters in their own color: what the dialog will ask before the run.
+const paramHighlight = EditorView.decorations.compute([rangesField], (state) => {
+  const { params } = state.field(rangesField);
+  return Decoration.set(params.map((r) => Decoration.mark({ class: "cm-sql-param" }).range(r.from, r.to)));
 });
 
 /// The statement "under the cursor": the one containing it, or the one
@@ -506,9 +518,9 @@ export class SqlEditor {
   private keymapCompartment = new Compartment();
   private onRun: (mode: RunMode) => void = () => {};
 
-  /// Who computes the statement boundaries (the Studio, via IPC on the
-  /// tab's connection); null = not available (disconnected tab).
-  splitter: ((sql: string) => Promise<Range[] | null>) | null = null;
+  /// Who computes the statement boundaries and the parameters (the Studio,
+  /// via IPC on the tab's connection); null = not available (disconnected tab).
+  outline: ((sql: string) => Promise<Outline | null>) | null = null;
   private splitTimer: number | undefined;
   /// Notification (only on changes) of selection and statement count.
   onContext: ((ctx: RunContext) => void) | null = null;
@@ -532,6 +544,8 @@ export class SqlEditor {
       }
       if (editorSection(s.settings) !== editorSection(prev.settings)) {
         this.view.dispatch({ effects: this.editorSettingsCompartment.reconfigure(editorSettingsExt()) });
+        // The parameter syntax may have changed.
+        this.scheduleSplit(0);
       }
       if (shortcutsSection(s.settings) !== shortcutsSection(prev.settings)) this.applyKeymap();
     });
@@ -557,6 +571,7 @@ export class SqlEditor {
         }),
         rangesField,
         currentStatementHighlight,
+        paramHighlight,
         this.langCompartment.of(langExt()),
         syntaxHighlighting(sqlHighlight),
         // Cmd+F: search (and replace) panel above the editor; the other
@@ -592,6 +607,12 @@ export class SqlEditor {
           ".cm-activeLineGutter": { backgroundColor: "var(--state-alt)", color: "var(--cell-fg)" },
           ".cm-activeLine": { backgroundColor: "color-mix(in oklab, var(--state-alt) 55%, transparent)" },
           ".cm-cursor": { borderLeftColor: "var(--cell-fg)" },
+          ".cm-sql-param": {
+            color: "var(--syn-quoted)",
+            fontWeight: "600",
+            backgroundColor: "color-mix(in oklab, var(--syn-quoted) 12%, transparent)",
+            borderRadius: "3px",
+          },
           ".cm-stmt-current": { backgroundColor: "color-mix(in oklab, var(--state-selection) 40%, transparent)" },
           ".cm-sql-error": {
             textDecoration: "underline wavy var(--cell-prod, #a02a83)",
@@ -686,18 +707,18 @@ export class SqlEditor {
   }
 
   private async refreshRanges(): Promise<void> {
-    if (!this.splitter) return;
+    if (!this.outline) return;
     const doc = this.view.state.doc;
     const text = doc.toString();
-    let ranges: Range[] | null = null;
+    let outline: Outline | null = null;
     try {
-      ranges = await this.splitter(text);
+      outline = await this.outline(text);
     } catch (e) {
       console.error(e);
       return;
     }
-    if (!ranges || this.view.state.doc !== doc) return;
-    this.view.dispatch({ effects: setRanges.of(ranges) });
+    if (!outline || this.view.state.doc !== doc) return;
+    this.view.dispatch({ effects: setRanges.of(outline) });
   }
 
   /// What to run (§6.5): everything, the selection if any, otherwise the

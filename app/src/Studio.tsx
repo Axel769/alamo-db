@@ -885,10 +885,10 @@ function StudioInner() {
   useEffect(() => {
     if (!editorHost.current || editorRef.current) return;
     const editor = new SqlEditor(editorHost.current, (mode) => void run(mode), "", scheduleAutosave);
-    // Statement boundaries from the Rust splitter, on the active tab's
-    // connection: without a connection they are not computed (everything
-    // will be executed).
-    editor.splitter = async (sql) => {
+    // Statement boundaries from the Rust splitter and the query parameters,
+    // on the active tab's connection: without a connection they are not
+    // computed (everything will be executed).
+    editor.outline = async (sql) => {
       const s = useStore.getState();
       const tab = activeTab(s);
       if (!tab || tab.kind !== "sql" || tab.connId === null) return null;
@@ -900,8 +900,9 @@ function StudioInner() {
         u16 += ch.length;
       }
       cps.push(u16);
-      const ranges = await ipc.splitSql(tab.connId, sql);
-      return ranges.map((r) => ({ from: cps[r.char_offset], to: cps[r.char_offset + r.char_len] }));
+      const out = await ipc.editorOutline(tab.connId, sql, setting("editor.query_parameters"));
+      const toRange = (r: { char_offset: number; char_len: number }) => ({ from: cps[r.char_offset], to: cps[r.char_offset + r.char_len] });
+      return { ranges: out.statements.map(toRange), params: out.params.map(toRange) };
     };
     editor.onContext = setRunCtx;
     editorRef.current = editor;

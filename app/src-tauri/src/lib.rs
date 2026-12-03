@@ -2391,24 +2391,73 @@ struct StatementRangeOut {
     char_len: u32,
 }
 
+fn statement_ranges(sql: &str, backslash_escapes: bool) -> Vec<StatementRangeOut> {
+    alamo_core::splitter::split_statements(sql, backslash_escapes)
+        .iter()
+        .map(|stmt| StatementRangeOut {
+            index: stmt.origin.index,
+            char_offset: stmt.origin.char_offset,
+            char_len: stmt.sql.chars().count() as u32,
+        })
+        .collect()
+}
+
 #[tauri::command]
 async fn split_sql(
     state: State<'_, AppState>,
     conn_id: u64,
     sql: String,
 ) -> Result<Vec<StatementRangeOut>, String> {
-    let session = state.session(conn_id)?;
-    let caps = session.capabilities();
-    Ok(
-        alamo_core::splitter::split_statements(&sql, caps.backslash_escapes)
-            .iter()
-            .map(|stmt| StatementRangeOut {
-                index: stmt.origin.index,
-                char_offset: stmt.origin.char_offset,
-                char_len: stmt.sql.chars().count() as u32,
-            })
-            .collect(),
-    )
+    let caps = state.session(conn_id)?.capabilities();
+    Ok(statement_ranges(&sql, caps.backslash_escapes))
+}
+
+/// A stretch of the editor text, in characters (code points).
+#[derive(Serialize)]
+struct CharSpanOut {
+    char_offset: u32,
+    char_len: u32,
+}
+
+#[derive(Serialize)]
+struct EditorOutlineOut {
+    statements: Vec<StatementRangeOut>,
+    params: Vec<CharSpanOut>,
+}
+
+/// What the editor marks while the user types: the statements (§6.5) and
+/// the query parameters (§9.5.4), found by the same code that runs and
+/// binds them. `params`: "off" | "named" | "all", as the setting.
+#[tauri::command]
+async fn editor_outline(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    sql: String,
+    params: String,
+) -> Result<EditorOutlineOut, String> {
+    let caps = state.session(conn_id)?.capabilities();
+    let refs = match params.as_str() {
+        "off" => Vec::new(),
+        p => alamo_core::params::find_params(&sql, caps.backslash_escapes, p == "all"),
+    };
+    // The refs are byte ranges in text order: one pass turns them into
+    // characters.
+    let mut spans = Vec::with_capacity(refs.len());
+    let (mut byte, mut chars) = (0usize, 0u32);
+    for r in &refs {
+        chars += sql[byte..r.start].chars().count() as u32;
+        let len = sql[r.start..r.end].chars().count() as u32;
+        spans.push(CharSpanOut {
+            char_offset: chars,
+            char_len: len,
+        });
+        chars += len;
+        byte = r.end;
+    }
+    Ok(EditorOutlineOut {
+        statements: statement_ranges(&sql, caps.backslash_escapes),
+        params: spans,
+    })
 }
 
 /// The query parameters of `sql` to ask for (§9.5.4), once each, in order.
@@ -3869,6 +3918,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             txn_rollback,
             classify_sql,
             split_sql,
+            editor_outline,
             server_databases,
             open_database,
             explain_estimate,
