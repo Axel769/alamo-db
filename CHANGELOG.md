@@ -11,7 +11,7 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
-## Unreleased
+## [0.1.0-alpha.22] - 2026-12-03
 
 - SQL tab: "Pin result" (at the right of the Results bar) keeps the result on screen when you run the tab again, like DBeaver's pinned tabs, so you can compare it with the next one. The kept result gets a tab with a pin at the start of the results strip, says when it ran and is read-only; the × on its tab (or "Unpin result") lets it go and frees its memory. Kept results stay until you unpin them or close the tab.
 - SQL editor: tables and columns that do not exist get a wavy underline, with a tooltip saying which: a table after FROM, JOIN, UPDATE or INSERT INTO, a column written as table.column or alias.column, and the columns listed in an INSERT. The editor uses only the list of tables and columns it already has for its suggestions, so nothing extra is asked of the server, and a database whose list is incomplete (very large servers) is left alone rather than marked wrong. Tables created or altered in the same text are never marked, and after running a CREATE, ALTER or DROP the list is read again. Settings → Editor → "Underline unknown tables and columns" turns it off.
