@@ -5508,6 +5508,10 @@ button.profile-pill:hover {
   top: calc(100% + 6px);
   left: 0;
   z-index: 40;
+  /* Own compositing layer: WebKit painted a sticky table header (composited,
+     in a scrolling list) over the popup despite the z-index, hiding the
+     filter field on the connection page. */
+  transform: translateZ(0);
   width: 340px;
   display: flex;
   flex-direction: column;

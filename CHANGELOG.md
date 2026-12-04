@@ -11,6 +11,10 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
+## Unreleased
+
+- Connection page: the filter of the database list next to the name of the open database shows what you type again; on macOS the header of the tables list covered it.
+
 ## [0.1.0-alpha.22] - 2026-12-03
 
 - SQL tab: "Pin result" (at the right of the Results bar) keeps the result on screen when you run the tab again, like DBeaver's pinned tabs, so you can compare it with the next one. The kept result gets a tab with a pin at the start of the results strip, says when it ran and is read-only; the × on its tab (or "Unpin result") lets it go and frees its memory. Kept results stay until you unpin them or close the tab.
