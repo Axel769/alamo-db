@@ -1,11 +1,11 @@
 // M2: schema tree + multi-tab SQL + autocomplete (§9.5, §10, §15).
 // M3.5: several connections open together (DBeaver model) — the toolbar
 // follows the active tab's connection; every connection has its sticky (§3).
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
 import { ProdTag } from "./ProdTag";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ipc, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
+import { ipc, AutocompleteCatalog, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
 import { keyHint, useAction, withKey } from "./keymap";
@@ -1101,6 +1101,28 @@ function StudioInner() {
     staleTime: Infinity,
   });
   const dbCatalogData = dbCatalogOn ? dbCatalog.data : undefined;
+  // Databases past the cap of the whole catalogue are known by name only:
+  // their tables load when the text points into one (`db.`, `FROM db.t`),
+  // with the same per-database query (shared cache).
+  const [wantedDbs, setWantedDbs] = useState<Record<number, string[]>>({});
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.onWantSchema =
+      activeConnId === null
+        ? null
+        : (db) =>
+            setWantedDbs((w) => (w[activeConnId]?.includes(db) ? w : { ...w, [activeConnId]: [...(w[activeConnId] ?? []), db] }));
+  }, [activeConnId]);
+  const wantedCatalogs = useQueries({
+    queries: (activeConnId !== null ? (wantedDbs[activeConnId] ?? []) : []).map((db) => ({
+      queryKey: ["autocomplete", activeConnId, db],
+      queryFn: () => ipc.autocompleteCatalog(activeConnId!, db),
+      staleTime: Infinity,
+    })),
+  });
+  // A new array at every render: the effect follows when the data changed.
+  const wantedStamp = wantedCatalogs.map((q) => q.dataUpdatedAt).join();
   useEffect(() => {
     if (!editorRef.current) return;
     if ((!catalog.data && !dbCatalogData) || activeConnId === null) {
@@ -1124,16 +1146,25 @@ function StudioInner() {
       const last = truncated ? entries[entries.length - 1]?.schema : undefined;
       for (const sch of Object.keys(ns)) if (sch !== last) whole.add(sch);
     }
-    if (dbCatalogData && currentDb !== null) {
-      // The current database counts in full from its own query: the one
-      // in the general catalogue may be truncated by the cap.
-      delete ns[currentDb];
-      add(dbCatalogData.entries);
-      if (dbCatalogData.truncated) whole.delete(currentDb);
-      else whole.add(currentDb);
-    }
+    // A database read on its own counts in full from its query: the one in
+    // the general catalogue may be truncated by the cap, or missing.
+    const addDb = (db: string, data: AutocompleteCatalog) => {
+      delete ns[db];
+      add(data.entries);
+      if (data.truncated) whole.delete(db);
+      else whole.add(db);
+    };
+    if (dbCatalogData && currentDb !== null) addDb(currentDb, dbCatalogData);
+    const wanted = activeConnId !== null ? (wantedDbs[activeConnId] ?? []) : [];
+    wanted.forEach((db, i) => {
+      const data = wantedCatalogs[i]?.data;
+      if (data) addDb(db, data);
+    });
+    // Every database by name, even those whose tables are past the cap.
+    for (const s of schemas.data ?? []) ns[s.name] ??= {};
     editorRef.current.setSchema(ns, { schemas: whole, whole: catalog.data !== undefined && !catalog.data.truncated });
-  }, [catalog.data, dbCatalogData, currentDb, activeConnId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- wantedStamp stands for wantedCatalogs
+  }, [catalog.data, dbCatalogData, currentDb, activeConnId, schemas.data, wantedDbs, wantedStamp]);
 
   // Dialect and current database to the autocomplete: on MySQL unqualified
   // names resolve in the sticky's database (USE included), on PG in

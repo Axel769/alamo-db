@@ -1753,6 +1753,13 @@ dialect's rules both would look like reads.
 - **MySQL**: `information_schema` becomes extremely slow on instances with thousands of tables →
   consider the `SHOW` commands as a fallback.
 - **Lazy** loading of the tree + cache invalidation strategy.
+- **Autocomplete catalog past the cap** (decided 2026-12-04): the whole-server catalog stops
+  at `AUTOCOMPLETE_CAP` columns in name order, so on a large server the last databases were
+  missing from the suggestions, names included. The editor always gets every database name
+  (the schema list the tree already reads); a database the catalog does not hold whole is
+  read on its own (`autocomplete_catalog` with the schema, same cache as the current
+  database) when the text points into it, `db.` or `FROM db.t`. Never the whole server
+  again: one query per database the user actually names.
 
 ---
 

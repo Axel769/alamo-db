@@ -7,6 +7,7 @@
 import {
   autocompletion,
   completionKeymap,
+  completionStatus,
   startCompletion,
   CompletionContext,
   CompletionResult,
@@ -400,7 +401,41 @@ function langExt(): Extension {
   const s = sql({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema });
   // The "bare" columns (see columnSource) are added to the lang-sql source
   // on the same language: the results merge in the popup.
-  return [s, s.language.data.of({ autocomplete: columnSource })];
+  return [s, s.language.data.of({ autocomplete: columnSource }), s.language.data.of({ autocomplete: tablesSource })];
+}
+
+// ------------------------------------------------- tables loaded on demand
+// The whole-server catalog stops at a cap (§10): the databases past it are
+// known by name only. When the text points into one (`db.`, `FROM db.t`)
+// the Studio loads its tables, and the popup is asked again.
+
+let wantSchema: ((schema: string) => void) | null = null;
+/// The last schema asked for: when its tables arrive, `setSchema` asks the
+/// popup again.
+let wantedLast: string | null = null;
+
+/// A schema the catalog does not hold whole: ask for its tables.
+function wantTables(schema: string): void {
+  if (!catalogNs || !wantSchema) return;
+  const key = findKey(catalogNs, schema);
+  if (key === undefined || catalogCover.schemas.has(key)) return;
+  wantedLast = key;
+  wantSchema(key);
+}
+
+/// The qualifier of `db.` or `db.ta` before the cursor.
+function qualifierAt(state: EditorState, pos: number): string | null {
+  const before = state.sliceDoc(Math.max(0, pos - 200), pos);
+  const m = /(`[^`]+`|"[^"]+"|[\w$]+)\s*\.\s*[`"]?[\w$]*$/.exec(before);
+  return m ? unquote(m[1]) : null;
+}
+
+/// No options of its own: it only asks for the tables of the qualifier
+/// (lang-sql offers them once they are there).
+function tablesSource(context: CompletionContext): CompletionResult | null {
+  const q = qualifierAt(context.state, context.pos);
+  if (q !== null) wantTables(q);
+  return null;
 }
 
 // ------------------------------------------------- columns from FROM tables
@@ -646,6 +681,7 @@ function columnSource(context: CompletionContext): CompletionResult | null {
   const stmtFrom = stmt?.from ?? 0;
   const text = state.sliceDoc(stmtFrom, stmt?.to ?? state.doc.length);
   const refs = collectRefs(text);
+  for (const r of refs) if (r.parts.length >= 2) wantTables(r.parts[0]);
   // The name AFTER the FROM is a table: columns have no place there.
   if (refs.some((r) => stmtFrom + r.start <= from && from <= stmtFrom + r.end)) return null;
   const cols = new Set<string>();
@@ -777,6 +813,11 @@ export class SqlEditor {
   /// "Format SQL" from the editor's shortcut: the Studio runs `format` and
   /// says what was left as written.
   onFormat: (() => void) | null = null;
+  /// A database known by name only is used in the text: the Studio loads
+  /// its tables for the autocomplete (then `setSchema` again).
+  set onWantSchema(f: ((schema: string) => void) | null) {
+    wantSchema = f;
+  }
   private lastContext: RunContext = { hasSelection: false, statements: 0 };
 
   constructor(parent: HTMLElement, onRun: (mode: RunMode) => void, initialDoc = "", onDocChanged?: () => void) {
@@ -1021,6 +1062,20 @@ export class SqlEditor {
     catalogCover = cover ?? { schemas: new Set(), whole: false };
     catalogVersion++;
     this.applySchema();
+    // Tables of a database loaded on demand: ask again while the popup is
+    // open (columns of `FROM db.t`) or the cursor is still after `db.` (the
+    // popup closed for lack of options), so they show without another key.
+    const tables = wantedLast !== null ? ns?.[wantedLast] : undefined;
+    if (tables && Object.keys(tables).length > 0) {
+      const { state } = this.view;
+      const q = qualifierAt(state, state.selection.main.head);
+      const after = q !== null && q.toLowerCase() === wantedLast!.toLowerCase();
+      wantedLast = null;
+      // The focus in the page, not `hasFocus`: that also wants the window
+      // in front, and the tables may arrive while it is not.
+      const focused = document.activeElement === this.view.contentDOM;
+      if (focused && (after || completionStatus(state) !== null)) startCompletion(this.view);
+    }
   }
 
   /// Connection or current-database change: reconfigure the autocomplete's

@@ -13,6 +13,7 @@ Before launching "Release (alpha)": bump `version` in
 
 ## Unreleased
 
+- SQL editor: on servers with many databases the suggestions now list every database, also those past the first tens of thousands of columns, which were missing before (typing `g_transport_m` offered only look-alike names). The tables of such a database are read when you write its name followed by a dot, and show in the suggestions as soon as they arrive.
 - Connection page: the filter of the database list next to the name of the open database shows what you type again; on macOS the header of the tables list covered it.
 
 ## [0.1.0-alpha.22] - 2026-12-03
