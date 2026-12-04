@@ -255,6 +255,8 @@ export type GridEditing = {
   /// for deletion (the Delete button becomes Restore).
   selRows: number[];
   selAllDeleted: boolean;
+  /// Selects a cell and gives the grid the keyboard focus.
+  focusAt: (row: number, col: number) => void;
   /// The props of `StatementPane` that make the grid editable.
   paneProps: {
     editable: boolean;
@@ -906,6 +908,7 @@ export function useGridEditing({
     deletedAt,
     selRows,
     selAllDeleted,
+    focusAt: (row, col) => setFocusCell({ col, row, nonce: Date.now() }),
     paneProps: {
       editable,
       cellEditable,

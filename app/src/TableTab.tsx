@@ -315,13 +315,15 @@ export default function TableTab({
   };
 
   /// Applies a new server-side query: releases the results and reloads.
+  /// False when nothing started (load running, Save/Discard cancelled).
   const applyQuery = async (next: TableQuery) => {
-    if (tab.running) return;
-    if (!(await guardUnsaved([tab.id]))) return;
+    if (tab.running) return false;
+    if (!(await guardUnsaved([tab.id]))) return false;
     keepOnScreen();
     useStore.getState().setTableQuery(tab.id, next);
     clearStatements();
     persistWorkspace();
+    return true;
   };
 
   // ------------------------------------------------- next pages
@@ -534,20 +536,48 @@ export default function TableTab({
     return true;
   });
 
+  // Enter in the WHERE or in a filter: the keyboard goes to the grid, on
+  // the first cell, so the arrows move in the rows. After a re-query only
+  // when its rows arrive, and only if the focus is still on the bar (or
+  // lost with the field disabled during the load): a click elsewhere wins.
+  const gridAfterLoad = useRef(false);
+  const focusGrid = () => {
+    const a = document.activeElement;
+    const fromBar = a === null || a === document.body || a.closest(".table-query-bar") !== null;
+    if (fromBar && st && st.rows > 0) e.focusAt(0, 0);
+  };
+  const applyThenGrid = async (next: TableQuery, toGrid: boolean) => {
+    if ((await applyQuery(next)) && toGrid) gridAfterLoad.current = true;
+  };
+  useEffect(() => {
+    if (!gridAfterLoad.current) return;
+    if (loadError !== null) gridAfterLoad.current = false;
+    if (!fresh || loaded.resultId === null) return;
+    gridAfterLoad.current = false;
+    focusGrid();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fresh, loaded?.resultId, loadError]);
+
   // Trailing whitespace does not count: Enter would remove it without redoing anything.
   const whereDirty = whereDraft.trim() !== tq.where_sql;
-  const commitWhere = (text: string) => {
+  const commitWhere = (text: string, toGrid = false) => {
     const where_sql = text.trim();
     setWhereDraft(where_sql);
-    if (where_sql !== tq.where_sql) applyQuery({ ...tq, where_sql });
+    if (where_sql !== tq.where_sql) void applyThenGrid({ ...tq, where_sql }, toGrid);
+    else if (toGrid) focusGrid();
   };
 
-  const commitFilter = (index: number | null, f: ColumnFilter) => {
+  const commitFilter = (index: number | null, f: ColumnFilter, toGrid = false) => {
+    const old = index === null ? null : tq.filters[index];
+    setDraft(null);
+    if (old && old.op === f.op && old.value === f.value) {
+      if (toGrid) focusGrid();
+      return;
+    }
     const filters = [...tq.filters];
     if (index === null) filters.push(f);
     else filters[index] = f;
-    setDraft(null);
-    applyQuery({ ...tq, filters });
+    void applyThenGrid({ ...tq, filters }, toGrid);
   };
 
   // Always visible on the data: "+ Filter" must be found without knowing
@@ -690,7 +720,7 @@ export default function TableTab({
                 t("Enter applies, Shift+Enter adds a line, Esc cancels. Ctrl+. shows the columns.")
               }
               onChange={setWhereDraft}
-              onCommit={commitWhere}
+              onCommit={(text) => commitWhere(text, true)}
               onCancel={() => setWhereDraft(tq.where_sql)}
             />
             {/* Draft not applied: the dashed border is not enough to say what
@@ -730,7 +760,7 @@ export default function TableTab({
                 key={`${f.column}:${i}`}
                 filter={f}
                 disabled={tab.running}
-                onCommit={(next) => commitFilter(i, next)}
+                onCommit={(next, enter) => commitFilter(i, next, enter)}
                 onDraftChange={null}
                 onRemove={() => applyQuery({ ...tq, filters: tq.filters.filter((_, j) => j !== i) })}
               />
@@ -740,7 +770,7 @@ export default function TableTab({
                 filter={draft}
                 disabled={tab.running}
                 autoFocus
-                onCommit={(next) => commitFilter(null, next)}
+                onCommit={(next, enter) => commitFilter(null, next, enter)}
                 onDraftChange={setDraft}
                 onRemove={() => setDraft(null)}
               />
@@ -950,7 +980,8 @@ function FilterChip({
   filter: ColumnFilter;
   disabled: boolean;
   autoFocus?: boolean;
-  onCommit: (f: ColumnFilter) => void;
+  /// `enter`: confirmed with Enter, the keyboard then goes to the grid.
+  onCommit: (f: ColumnFilter, enter: boolean) => void;
   /// Present only on the draft: updates without a re-query.
   onDraftChange: ((f: ColumnFilter) => void) | null;
   onRemove: () => void;
@@ -959,10 +990,10 @@ function FilterChip({
   useEffect(() => setValue(filter.value), [filter.value]);
   const isDraft = onDraftChange !== null;
 
-  const commitValue = () => {
+  const commitValue = (enter: boolean) => {
     if (isDraft && value.trim() === "") return; // empty draft: stays a draft
-    if (!isDraft && value === filter.value) return; // nothing to redo
-    onCommit({ ...filter, value });
+    if (!enter && !isDraft && value === filter.value) return; // nothing to redo
+    onCommit({ ...filter, value }, enter);
   };
 
   return (
@@ -973,9 +1004,9 @@ function FilterChip({
         disabled={disabled}
         onChange={(e) => {
           const op = e.target.value as FilterOp;
-          if (!needsValue(op)) onCommit({ ...filter, op, value: "" });
+          if (!needsValue(op)) onCommit({ ...filter, op, value: "" }, false);
           else if (isDraft) onDraftChange({ ...filter, op });
-          else onCommit({ ...filter, op, value });
+          else onCommit({ ...filter, op, value }, false);
         }}
       >
         {OPS.map((o) => (
@@ -993,9 +1024,9 @@ function FilterChip({
           placeholder={t("value")}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commitValue();
+            if (e.key === "Enter") commitValue(true);
           }}
-          onBlur={commitValue}
+          onBlur={() => commitValue(false)}
         />
       )}
       <button
