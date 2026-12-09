@@ -24,6 +24,8 @@ pub fn ddl(d: &MyDialect, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
     Ok(match req {
         DdlRequest::CreateTable(t) => vec![create_table(d, t)?],
         DdlRequest::AlterTable { before, after } => alter_table(d, &diff(before, after)?)?,
+        // Same name: nothing to run.
+        DdlRequest::RenameTable { from, to, .. } if from == to => vec![],
         DdlRequest::RenameTable { schema, from, to } => {
             require_name("table", to)?;
             vec![format!(

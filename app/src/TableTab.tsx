@@ -19,7 +19,7 @@ import {
   ipc,
   TableQuery,
 } from "./ipc";
-import { useStore, connById, sharedBusyTab, tableMayHaveMore, TableRef, TableSub, TabUi, StatementUi } from "./store";
+import { useStore, connById, isNewTable, sharedBusyTab, tableMayHaveMore, TableRef, TableSub, TabUi, StatementUi } from "./store";
 import { t, tMsg } from "./i18n";
 import { isTextField, useAction, withKey } from "./keymap";
 import { useCopy } from "./copy";
@@ -106,6 +106,8 @@ export default function TableTab({
   const [whereDraft, setWhereDraft] = useState(tq.where_sql);
   useEffect(() => setWhereDraft(tq.where_sql), [tq.where_sql]);
   const conn = useStore((s) => (connId !== null ? connById(s, connId) : undefined));
+  // A table still to create (§9.5.8): only its Structure, nothing read.
+  const creating = isNewTable(tab);
 
   // PK from introspection (same query key as the tree and Structure):
   // decides whether the grid is editable (decision 6: without a PK,
@@ -114,7 +116,7 @@ export default function TableTab({
     queryKey: ["columns", connId, table.schema, table.name],
     queryFn: () => ipc.schemaColumns(connId!, table.schema, table.name),
     staleTime: Infinity,
-    enabled: connId !== null,
+    enabled: connId !== null && !creating,
   });
   // §9.7 point 4: in read-only mode editing does not start at all — the
   // backend would refuse anyway, but the overlay must not even open.
@@ -175,7 +177,7 @@ export default function TableTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.applyDefaultSort, connId, profileId, table.schema, table.name]);
 
-  const needLoad = connId !== null && !busy && tab.statements.length === 0 && !tab.applyDefaultSort;
+  const needLoad = connId !== null && !creating && !busy && tab.statements.length === 0 && !tab.applyDefaultSort;
   // Load refused before starting (e.g. WHERE written with a `;`): shown in
   // place of "loading…". `attempt` restarts the effect with Reload even if
   // nothing else changed.
@@ -350,7 +352,7 @@ export default function TableTab({
     queryKey: ["fks", connId, table.schema, table.name],
     queryFn: () => ipc.schemaForeignKeys(connId!, table.schema, table.name),
     staleTime: Infinity,
-    enabled: connId !== null,
+    enabled: connId !== null && !creating,
   });
   const isHere = (schema: string, name: string) => schema === table.schema && name === table.name;
   const outgoing = (fks.data ?? []).filter((f) => isHere(f.schema, f.table));
@@ -634,7 +636,7 @@ export default function TableTab({
             </span>
           </span>
         )}
-        {SUBS.map((s) => (
+        {SUBS.filter((s) => !creating || s.key === "structure").map((s) => (
           <button
             key={s.key}
             className={"subtab" + (tab.sub === s.key ? " active" : "")}

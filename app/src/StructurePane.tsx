@@ -11,7 +11,7 @@ import { useAction, withKey } from "./keymap";
 import { asErrorOut } from "./errors";
 import { engineOf } from "./engines";
 import { sqlPieces } from "./editor";
-import { releaseTabResults } from "./tabs";
+import { persistWorkspace, releaseTabResults } from "./tabs";
 import { openDdl } from "./DdlDialog";
 import { invalidateTable } from "./schemaCache";
 import { IconChevronDown, IconChevronUp, IconKey, IconPlus, IconTrash, IconX } from "./icons";
@@ -142,7 +142,7 @@ export function saveStructure(tabId: string, connId: number, qc: QueryClient): v
   const to: TableRef = { schema: edit.after.schema, name: edit.after.name };
   openDdl({
     connId,
-    request: ddlRequestOf(edit),
+    build: () => ddlRequestOf(edit),
     title: edit.before
       ? t("Change table {name}", { name: from.name })
       : t("Create table {name}", { name: to.name }),
@@ -153,6 +153,7 @@ export function saveStructure(tabId: string, connId: number, qc: QueryClient): v
       const s = useStore.getState();
       s.setStructEdit(tabId, null);
       if (!r.error && to.name !== from.name) s.tableRenamed(connId, from, to);
+      persistWorkspace();
       // The data on screen has the old columns: it loads again.
       const now = s.tabs.find((x) => x.id === tabId);
       if (now && now.statements.length > 0 && !now.running) {

@@ -964,7 +964,7 @@ function StudioInner() {
     // With the connections to the server's other databases (§3.3).
     const family = connFamily(useStore.getState().connections, connId);
     if (!(await guardUnsaved(dirtyTabIds((tb) => tb.connId !== null && family.has(tb.connId))))) return false;
-    disconnectConn(connId);
+    void disconnectConn(connId);
     // Drop the introspection cache of THESE connections: the others stay
     // warm (keys ["...", connId, ...]).
     queryClient.removeQueries({ predicate: (q) => family.has(q.queryKey[1] as number) });

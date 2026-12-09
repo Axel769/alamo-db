@@ -316,6 +316,11 @@ export function unsavedCount(tab: Pick<TabUi, "pending" | "newRows" | "deleted">
   return cells + tab.newRows.length + Object.keys(tab.deleted).length;
 }
 
+/// A table tab whose table does not exist yet: only its draft (§9.5.8).
+export function isNewTable(tab: Pick<TabUi, "structEdit">): boolean {
+  return tab.structEdit !== null && tab.structEdit.before === null;
+}
+
 /// Anything closing the tab would lose: grid edits or a changed structure
 /// (§9.5.8).
 export function hasUnsaved(tab: TabUi): boolean {

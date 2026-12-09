@@ -22,6 +22,8 @@ pub fn ddl(d: &PgDialect, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
     Ok(match req {
         DdlRequest::CreateTable(t) => create_table(d, t)?,
         DdlRequest::AlterTable { before, after } => alter_table(d, &diff(before, after)?)?,
+        // Same name: nothing to run.
+        DdlRequest::RenameTable { from, to, .. } if from == to => vec![],
         DdlRequest::RenameTable { schema, from, to } => {
             require_name("table", to)?;
             vec![format!(
@@ -513,5 +515,11 @@ mod tests {
             }),
             ["ALTER TABLE \"public\".\"a\" RENAME TO \"b\""]
         );
+        assert!(sql(DdlRequest::RenameTable {
+            schema: "public".into(),
+            from: "a".into(),
+            to: "a".into()
+        })
+        .is_empty());
     }
 }

@@ -1214,6 +1214,13 @@ adds a second way of saving to learn.
   ends the draft and the structure is read again; one that changed nothing (refused,
   rolled back) keeps it to be fixed. Views and read-only profiles show the structure
   without inputs.
+- **From the tree** (right click): new table (a table tab holding only the draft,
+  `before` empty, not saved in the workspace until it exists), rename, empty, drop;
+  new/drop schema (PG) and database. All go through the same dialog, which also
+  asks the name to type and CASCADE where `drop_cascade`. What destroys data runs
+  only after its name is typed. PG: the profile's database cannot be dropped (the
+  profile is connected to it); another one is dropped from the profile's
+  connection after Alamo's own connection to it is closed, or the server refuses.
 
 ### 9.6 Colouring by data type
 

@@ -13,13 +13,25 @@
 // profile (not per session: the connId changes at every connection).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ProdTag } from "./ProdTag";
-import { memo, useDeferredValue, useMemo, useState } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { create } from "zustand";
 import CatalogError from "./CatalogError";
 import { t, useLang } from "./i18n";
 import { ColumnInfoOut, ipc, RelationKind, RelationOut } from "./ipc";
-import { ConnUi, hasDbFilter, profileConns, profileDatabase, rootConnId, useStore } from "./store";
+import { connById, ConnUi, hasDbFilter, profileConns, profileDatabase, rootConnId, useStore } from "./store";
 import { connForDatabase, openConnFor } from "./databases";
-import { makePermanent, openTablePreview } from "./tabs";
+import { makePermanent, newTableDraft, openTablePreview } from "./tabs";
+import { engineOf } from "./engines";
+import {
+  createDatabase,
+  createSchema,
+  dropDatabase,
+  dropPgDatabase,
+  dropSchema,
+  dropTable,
+  renameTable,
+  truncateTable,
+} from "./schemaActions";
 import { IconChevronDown, IconChevronRight, IconRefresh, IconStar, IconX, RelIcon } from "./icons";
 import { connColor } from "./connColor";
 import { dbHasFavs, Favs, FavStar, scopeFavs, useFavorites } from "./favorites";
@@ -54,6 +66,128 @@ function fmtRows(n: number | null): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(0)}k`;
   return String(n);
+}
+
+/// What was right-clicked in the tree.
+type MenuTarget =
+  | { kind: "conn"; conn: ConnUi }
+  /// PG: a database of the server; `connId` once its connection is open.
+  | { kind: "database"; root: ConnUi; name: string; mine: boolean; connId: number | undefined }
+  | { kind: "schema"; connId: number; name: string; system: boolean }
+  | { kind: "rel"; connId: number; rel: RelationOut };
+
+const useTreeMenu = create<{ menu: ({ x: number; y: number } & MenuTarget) | null }>(() => ({ menu: null }));
+
+function openMenu(e: React.MouseEvent, target: MenuTarget): void {
+  e.preventDefault();
+  e.stopPropagation();
+  useTreeMenu.setState({ menu: { x: e.clientX, y: e.clientY, ...target } });
+}
+
+type MenuItem = { label: string; run: () => void; disabled?: boolean } | "sep";
+
+/// The right-click menu of the tree: open, refresh, and the structure
+/// changes (§9.5.8) the node allows. On a read-only profile the changes
+/// are listed, disabled, with the reason on top.
+function TreeMenu() {
+  const menu = useTreeMenu((s) => s.menu);
+  const qc = useQueryClient();
+  const connId = menu ? (menu.kind === "conn" ? menu.conn.connId : menu.kind === "database" ? menu.root.connId : menu.connId) : null;
+  const profile = useStore((s) => (connId !== null ? (connById(s, connId)?.profile ?? null) : null));
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => useTreeMenu.setState({ menu: null });
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("mousedown", close);
+    window.addEventListener("blur", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menu]);
+  if (!menu || !profile) return null;
+  const engine = engineOf(profile.dialect);
+  const ro = profile.read_only;
+  const refresh = (id: number, key?: unknown[]) =>
+    void qc.invalidateQueries(key ? { queryKey: key } : { predicate: (q) => q.queryKey[1] === id });
+  const items: MenuItem[] = [];
+  if (menu.kind === "conn") {
+    const c = menu.conn;
+    if (c.oneDbPerConn || !engine?.schemas_in_database)
+      items.push({
+        label: t("New database…"),
+        disabled: ro,
+        run: () => createDatabase(qc, c.connId, !!engine?.column_collation, c.oneDbPerConn),
+      });
+    else items.push({ label: t("New schema…"), disabled: ro, run: () => createSchema(qc, c.connId) });
+    items.push("sep", { label: t("Refresh"), run: () => refresh(c.connId) });
+  } else if (menu.kind === "database") {
+    const { root, name, mine, connId: live } = menu;
+    items.push(
+      { label: t("New schema…"), disabled: ro || live === undefined, run: () => live !== undefined && createSchema(qc, live) },
+      {
+        label: mine ? t("Drop database (it is the profile's)") : t("Drop database…"),
+        disabled: ro || mine,
+        run: () => dropPgDatabase(qc, root.connId, name),
+      }
+    );
+    if (live !== undefined) items.push("sep", { label: t("Refresh"), run: () => refresh(live) });
+  } else if (menu.kind === "schema") {
+    const { connId: id, name, system } = menu;
+    const inDb = !!engine?.schemas_in_database;
+    items.push(
+      {
+        label: t("New table…"),
+        disabled: ro || system,
+        run: () => newTableDraft(id, name, engine?.column_types[0] ?? ""),
+      },
+      {
+        label: inDb ? t("Drop schema…") : t("Drop database…"),
+        disabled: ro || system,
+        run: () => (inDb ? dropSchema(qc, id, name) : dropDatabase(qc, id, name)),
+      },
+      "sep",
+      { label: t("Refresh"), run: () => refresh(id, ["relations", id, name]) }
+    );
+  } else {
+    const { connId: id, rel } = menu;
+    const table = rel.kind === "table";
+    items.push({ label: t("Open"), run: () => makePermanent(openTablePreview(id, rel.schema, rel.name)) });
+    if (table)
+      items.push(
+        "sep",
+        { label: t("Rename…"), disabled: ro, run: () => renameTable(qc, id, rel.schema, rel.name) },
+        { label: t("Empty…"), disabled: ro, run: () => truncateTable(qc, id, rel.schema, rel.name) },
+        { label: t("Drop…"), disabled: ro, run: () => dropTable(qc, id, rel.schema, rel.name) }
+      );
+    items.push("sep", { label: t("Copy name"), run: () => void navigator.clipboard.writeText(rel.name) });
+  }
+  // Kept inside the window: a node near the bottom opens it upwards.
+  const top = Math.min(menu.y, window.innerHeight - 28 * items.length - 40);
+  return (
+    <div className="tab-menu" style={{ left: menu.x, top: Math.max(4, top) }} onMouseDown={(e) => e.stopPropagation()}>
+      {ro && <div className="tab-menu-label">{t("Read-only profile: no changes")}</div>}
+      {items.map((it, i) =>
+        it === "sep" ? (
+          <div key={i} className="tab-menu-sep" />
+        ) : (
+          <button
+            key={i}
+            className="tab-menu-item"
+            disabled={it.disabled}
+            onClick={() => {
+              useTreeMenu.setState({ menu: null });
+              it.run();
+            }}
+          >
+            {it.label}
+          </button>
+        )
+      )}
+    </div>
+  );
 }
 
 export default function SchemaTree() {
@@ -118,6 +252,7 @@ export default function SchemaTree() {
           />
         ))}
       </div>
+      <TreeMenu />
     </aside>
   );
 }
@@ -148,6 +283,7 @@ function ConnRoot({
           (conn.profile.is_production ? " prod" : "")
         }
         onClick={() => setOpen(!open)}
+        onContextMenu={(e) => openMenu(e, { kind: "conn", conn })}
         title={`${conn.profile.username}@${conn.profile.host}:${conn.profile.port}`}
       >
         <span className="tree-caret">{open ? <IconChevronDown /> : <IconChevronRight />}</span>
@@ -257,6 +393,7 @@ function DatabaseNode({
       <button
         className="tree-node database"
         title={name}
+        onContextMenu={(e) => openMenu(e, { kind: "database", root, name, mine, connId })}
         onClick={() => {
           if (!open && !live) connect();
           setOpen(!open);
@@ -369,6 +506,7 @@ function SchemaList({
             key={s.name}
             connId={connId}
             name={s.name}
+            system={s.is_system}
             filter={filter}
             searching={searching}
             searchRels={searchOf(s.name)}
@@ -382,6 +520,7 @@ function SchemaList({
             key={s.name}
             connId={connId}
             name={s.name}
+            system={s.is_system}
             defaultOpen={single && user.length === 1}
             filter={filter}
             searching={searching}
@@ -396,7 +535,7 @@ function SchemaList({
             <span className="tree-label muted">{t("system")}</span>
           </button>
           {systemOpen &&
-            system.map((s) => <SchemaNode key={s.name} connId={connId} name={s.name} filter="" favs={favs} />)}
+            system.map((s) => <SchemaNode key={s.name} connId={connId} name={s.name} system filter="" favs={favs} />)}
         </>
       )}
       {filtering &&
@@ -406,6 +545,7 @@ function SchemaList({
             key={s.name}
             connId={connId}
             name={s.name}
+            system={s.is_system}
             filter={filter}
             searching={searching}
             searchRels={searchOf(s.name)}
@@ -425,6 +565,7 @@ const SchemaNode = memo(function SchemaNode({
   favs,
   favOnly = false,
   defaultOpen = false,
+  system = false,
 }: {
   connId: number;
   name: string;
@@ -438,6 +579,8 @@ const SchemaNode = memo(function SchemaNode({
   favs: Favs | null;
   favOnly?: boolean;
   defaultOpen?: boolean;
+  /// A system schema: no structure changes from its menu.
+  system?: boolean;
 }) {
   useLang();
   const [open, setOpen] = useState(defaultOpen);
@@ -470,7 +613,12 @@ const SchemaNode = memo(function SchemaNode({
   const effOpen = open || filtering || favLimited;
   return (
     <>
-      <button className="tree-node schema" title={name} onClick={() => setOpen(!open)}>
+      <button
+        className="tree-node schema"
+        title={name}
+        onClick={() => setOpen(!open)}
+        onContextMenu={(e) => openMenu(e, { kind: "schema", connId, name, system })}
+      >
         <span className="tree-caret">{effOpen ? <IconChevronDown /> : <IconChevronRight />}</span>
         <span className="tree-label" dir="auto">
           {name}
@@ -514,6 +662,7 @@ const RelationNode = memo(function RelationNode({
         // A 64-character name is cut by the panel: whole here, then the comment.
         title={rel.comment ? `${rel.name}\n${rel.comment}` : rel.name}
         onClick={() => openTablePreview(connId, rel.schema, rel.name)}
+        onContextMenu={(e) => openMenu(e, { kind: "rel", connId, rel })}
         onDoubleClick={() => {
           const id = openTablePreview(connId, rel.schema, rel.name);
           makePermanent(id);

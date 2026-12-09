@@ -17,3 +17,10 @@ export function invalidateTable(qc: QueryClient, connId: number, schema: string,
   for (const k of ["columns", "ddl", "structure"]) keys.push([k, connId, schema, table]);
   for (const queryKey of keys) void qc.invalidateQueries({ queryKey });
 }
+
+/// A schema (on MySQL/MariaDB a database) was created or dropped: the
+/// connection's list of them and what is searched across them.
+export function invalidateSchemas(qc: QueryClient, connId: number): void {
+  for (const queryKey of [["schemas", connId], ["relations-all", connId], ["schemaStats", connId], ["autocomplete", connId]])
+    void qc.invalidateQueries({ queryKey });
+}
