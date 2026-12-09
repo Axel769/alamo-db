@@ -30,13 +30,14 @@ import {
   useStore,
 } from "./store";
 import { openConnFor, openDatabasePageOn } from "./databases";
-import { makePermanent, newSqlTab, openTablePreview } from "./tabs";
-import { IconAlert, IconCheck, IconChevronLeft, IconCopy, IconKey, IconRefresh, IconStar, RelIcon } from "./icons";
+import { makePermanent, newSqlTab, newTableDraft, openTablePreview } from "./tabs";
+import { createDatabase, createSchema } from "./schemaActions";
+import { IconAlert, IconCheck, IconChevronLeft, IconCopy, IconKey, IconPlus, IconRefresh, IconStar, RelIcon } from "./icons";
 import { useCopy } from "./copy";
 import { connColor } from "./connColor";
 import DbPicker from "./DbPicker";
 import { FavStar, useFavorites } from "./favorites";
-import { canSwitchDb, engineName } from "./engines";
+import { canSwitchDb, engineName, engineOf } from "./engines";
 
 type SortKey = "name" | "size" | "use";
 
@@ -251,6 +252,13 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
   /// New SQL tab on that database. On MySQL the database belongs to the tab: the
   /// `USE` runs at the first execution. On PostgreSQL the schema is not
   /// "opened": the tab is just born.
+  const engine = engineOf(conn.profile.dialect);
+  const openedSystem = !!schemas.data?.find((x) => x.name === opened)?.is_system;
+  const newTableNote = conn.profile.read_only
+    ? t("Read-only profile: no changes")
+    : openedSystem
+      ? t("System schema: no new tables here")
+      : t("Opens the structure of a new table: nothing is created until Save");
   const newQueryOn = (name: string | null) => {
     setError(null);
     if (!switchDb || name === null) {
@@ -419,6 +427,30 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
         {opened !== null && (
           <button className="btn small" onClick={() => newQueryOn(opened)}>
             {switchDb ? t("New query here") : t("New query")}
+          </button>
+        )}
+        {opened !== null && (
+          <button
+            className="btn small"
+            disabled={conn.profile.read_only || openedSystem}
+            title={newTableNote}
+            onClick={() => newTableDraft(connId, opened, engine?.column_types[0] ?? "")}
+          >
+            <IconPlus /> {t("New table")}
+          </button>
+        )}
+        {opened === null && (
+          <button
+            className="btn small"
+            disabled={conn.profile.read_only}
+            title={conn.profile.read_only ? t("Read-only profile: no changes") : undefined}
+            onClick={() =>
+              engine?.schemas_in_database
+                ? createSchema(qc, connId)
+                : createDatabase(qc, connId, !!engine?.column_collation, false)
+            }
+          >
+            <IconPlus /> {engine?.schemas_in_database ? t("New schema") : t("New database")}
           </button>
         )}
         {opened === null && rows.system > 0 && (
