@@ -913,6 +913,8 @@ editor) in the same strip, differentiated by icon.
   tab that switches database (picker or an executed `USE`, decided 2026-12-09): left where it
   was, it split the old block in two markers. No other open tab moves on its own. Earlier
   "all SQL left, all tables right" split a database in two as soon as it had both kinds.
+  Connection groups keep the order they entered the bar in while they are there (an open
+  connection or a tab); one that left it comes back at the end, as a new arrival.
 
 ##### Rejected alternative: two separate rows
 

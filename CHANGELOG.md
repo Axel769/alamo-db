@@ -17,6 +17,7 @@ Before launching "Release (alpha)": bump `version` in
 - Connection page: the filter of the database list next to the name of the open database shows what you type again; on macOS the header of the tables list covered it.
 - Table tab: Enter in the WHERE bar or in a filter moves the keyboard to the grid, on the first cell, once the filtered rows arrive: the arrows move through the rows instead of the cursor in the text. If you click elsewhere while it loads, the focus stays where you put it.
 - Tab bar: an SQL tab that switches database moves next to the other tabs of that database, or to the end of its connection if that database has none. Before, it stayed where it was and the database it left showed twice.
+- Tab bar: a connection opened again after it was closed, with no tabs left, goes to the end of the bar like any connection you open. Before, it went back to the place it had earlier, in front of connections opened after it.
 
 ## [0.1.0-alpha.22] - 2026-12-03
 

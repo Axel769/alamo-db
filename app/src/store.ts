@@ -571,10 +571,18 @@ export function placeTab(
   return { tabs: regroup([...tabs.slice(0, at), tab, ...tabs.slice(at)], groupOrder), groupOrder };
 }
 
-/// The group joins the end of the order the first time it appears (as a
-/// connection or as a tab) and from there it no longer moves.
+/// The group joins the end of the order when it appears (as a connection or
+/// as a tab) and from there it no longer moves while it is in the bar.
 function withGroup(order: number[], gid: number): number[] {
   return order.includes(gid) ? order : [...order, gid];
+}
+
+/// The groups still in the bar: an open connection or at least one tab. One
+/// that left it goes to the end when it comes back, not to its old place.
+function liveGroups(order: number[], connections: ConnUi[], tabs: TabUi[]): number[] {
+  return order.filter(
+    (gid) => profileConns(connections).some((c) => c.profile.id === gid) || tabs.some((t) => tabGroup(t) === gid)
+  );
 }
 
 /// The tab looks at another table: title, query and execution state start
@@ -676,6 +684,8 @@ export const useStore = create<Store>((set, get) => ({
       const roots = profileConns(connections);
       return {
         connections,
+        // A profile without tabs leaves the bar with its connection.
+        groupOrder: liveGroups(s.groupOrder, connections, s.tabs),
         connPage: s.connPage !== null && gone.has(s.connPage) ? null : s.connPage,
         activeConnId:
           s.activeConnId !== null && gone.has(s.activeConnId)
@@ -820,15 +830,16 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => {
       const tabs = s.tabs.filter((t) => t.id !== id);
       const mru = s.mru.filter((x) => x !== id);
-      if (s.activeTabId !== id) return { tabs, mru };
+      const groupOrder = liveGroups(s.groupOrder, s.connections, tabs);
+      if (s.activeTabId !== id) return { tabs, mru, groupOrder };
       // MRU, not positional: back to where one was working (§9.5), the
       // connection page too when the tab was opened from there.
       const activeTabId = mru.find((x) => tabs.some((t) => t.id === x)) ?? tabs[0]?.id ?? "";
       const back = mru.find((x) => x === activeTabId || s.connections.some((c) => x === pageMru(c.connId)));
       const page = s.connPage === null ? s.connections.find((c) => back === pageMru(c.connId)) : undefined;
       return page
-        ? { tabs, mru, activeTabId, connPage: page.connId, activeConnId: page.connId }
-        : { tabs, mru, activeTabId };
+        ? { tabs, mru, groupOrder, activeTabId, connPage: page.connId, activeConnId: page.connId }
+        : { tabs, mru, groupOrder, activeTabId };
     }),
 
   makePermanent: (id) =>

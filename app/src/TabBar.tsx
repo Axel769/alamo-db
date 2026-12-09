@@ -147,7 +147,8 @@ export default function TabBar() {
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: ipc.profilesList });
   // Groups in the order they appeared in the bar (store.groupOrder): a
   // connection keeps its place even when it opens the first tab or closes
-  // the last — no reordering under the mouse.
+  // the last — no reordering under the mouse. One that left the bar comes
+  // back at the end.
   const groupOrder = useStore((s) => s.groupOrder);
   const groups = groupOrder
     .map((gid) => ({
