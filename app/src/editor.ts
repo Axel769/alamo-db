@@ -20,6 +20,7 @@ import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from
 import { completionSpace } from "./completionSpace";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
 import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
+import { functionCalls } from "./sqlFunctions";
 import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
@@ -79,6 +80,8 @@ export const sqlHighlight = HighlightStyle.define([
   { tag: tags.keyword, color: "var(--syn-keyword)", fontWeight: "600" },
   { tag: tags.typeName, color: "var(--syn-type)" },
   { tag: tags.standard(tags.name), color: "var(--syn-builtin)" },
+  // Not from the parser: the names called as functions (sqlFunctions.ts).
+  { tag: tags.function(tags.variableName), color: "var(--syn-builtin)" },
   { tag: [tags.bool, tags.null], color: "var(--syn-keyword)" },
   { tag: tags.number, color: "var(--syn-number)" },
   { tag: tags.string, color: "var(--syn-string)" },
@@ -88,6 +91,34 @@ export const sqlHighlight = HighlightStyle.define([
   { tag: tags.operator, color: "var(--syn-operator)" },
   { tag: [tags.punctuation, tags.paren, tags.brace, tags.squareBracket], color: "var(--cell-muted-fg)" },
 ]);
+
+const FUNCTION_CLASS = sqlHighlight.style([tags.function(tags.variableName)]) ?? "";
+
+/// Function calls in the color of the highlighter's function tag, over the
+/// part of the text on screen; redone when the tree or the viewport moves.
+const functionCallPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = this.compute(view);
+    }
+    update(u: ViewUpdate) {
+      if (u.docChanged || u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState)) {
+        this.decorations = this.compute(u.view);
+      }
+    }
+    compute(view: EditorView): DecorationSet {
+      const tree = syntaxTree(view.state);
+      const word = (from: number, to: number) => view.state.doc.sliceString(from, to);
+      const mark = Decoration.mark({ class: FUNCTION_CLASS });
+      return Decoration.set(
+        view.visibleRanges.flatMap((v) => functionCalls(tree, word, v.from, v.to).map((r) => mark.range(r.from, r.to))),
+        true
+      );
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
 
 /// Highlighted SQL outside the editor (read-only previews): pieces of
 /// text with the classes of `sqlHighlight`. CodeMirror mounts those classes
@@ -102,13 +133,20 @@ export function sqlPieces(text: string, dialect: string): { text: string; cls: s
     highlightMounted = true;
   }
   const tree = sqlSyntax(dialect).lang.language.parser.parse(text);
+  const marks: { from: number; to: number; cls: string }[] = [];
+  highlightTree(tree, sqlHighlight, (from, to, cls) => marks.push({ from, to, cls }));
+  // The calls are names the highlighter leaves without a class: they go
+  // between its marks, never inside one.
+  const calls = functionCalls(tree, (from, to) => text.slice(from, to), 0, text.length);
+  marks.push(...calls.map((r) => ({ ...r, cls: FUNCTION_CLASS })));
+  marks.sort((a, b) => a.from - b.from);
   const out: { text: string; cls: string }[] = [];
   let at = 0;
-  highlightTree(tree, sqlHighlight, (from, to, cls) => {
-    if (from > at) out.push({ text: text.slice(at, from), cls: "" });
-    out.push({ text: text.slice(from, to), cls });
-    at = to;
-  });
+  for (const m of marks) {
+    if (m.from > at) out.push({ text: text.slice(at, m.from), cls: "" });
+    out.push({ text: text.slice(m.from, m.to), cls: m.cls });
+    at = m.to;
+  }
   if (at < text.length) out.push({ text: text.slice(at), cls: "" });
   return out;
 }
@@ -866,6 +904,7 @@ export class SqlEditor {
         paramHighlight,
         tableLinks((schema, table) => this.onOpenTable?.(schema, table)),
         unknownNamesPlugin,
+        functionCallPlugin,
         this.langCompartment.of(langExt()),
         syntaxHighlighting(sqlHighlight),
         // Cmd+F: search (and replace) panel above the editor; the other

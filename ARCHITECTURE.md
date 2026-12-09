@@ -1118,6 +1118,11 @@ lookup per name would cost more than it gives.
   statements on screen are read. After a run that contained DDL the catalog is read again.
 - Bare columns are not judged: a select alias, an outer reference or a function without
   brackets would look the same, and telling them apart needs a real resolver.
+- **Function calls are colored by syntax, not by a list** (`sqlFunctions.ts`, decided
+  2026-12-09): a name followed by brackets, except after the keywords that put a table or a
+  CTE there (`CREATE TABLE t (…)`, `INSERT INTO t (a)`, DDL `ON t (c)`). It covers the
+  user's own functions, and a column named like a function (`date`, `position`) stays a
+  column. lang-sql knows no functions: its MySQL keywords hold a few by chance.
 
 #### 9.5.7 Pinned results (decided 2026-12-03)
 
