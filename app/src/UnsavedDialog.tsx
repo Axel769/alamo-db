@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { ErrorOut } from "./ipc";
 import { locale, t } from "./i18n";
-import { unsavedCount, useStore } from "./store";
+import { hasUnsaved, unsavedCount, useStore } from "./store";
 import { savePendingEdits, useUnsaved } from "./pending";
 import { saveTabFile } from "./sqlFiles";
 import { ErrorPanel } from "./ResultPane";
@@ -32,6 +32,7 @@ export default function UnsavedDialog() {
       useStore.getState().setPending(id, {});
       useStore.getState().setNewRows(id, []);
       useStore.getState().setDeleted(id, {});
+      useStore.getState().setStructEdit(id, null);
     }
     finish(true);
   };
@@ -80,7 +81,7 @@ export default function UnsavedDialog() {
   if (!req) return null;
   const rows = req.tabIds
     .map((id) => tabs.find((x) => x.id === id))
-    .filter((x): x is NonNullable<typeof x> => !!x && (unsavedCount(x) > 0 || fileDirty(x.id)));
+    .filter((x): x is NonNullable<typeof x> => !!x && (hasUnsaved(x) || fileDirty(x.id)));
   const total = rows.reduce((n, x) => n + unsavedCount(x), 0);
   return (
     <div className="dialog-overlay">
@@ -94,7 +95,9 @@ export default function UnsavedDialog() {
         <div className="dialog-body">
           <div>
             {total === 0
-              ? t("These files have unsaved changes:")
+              ? rows.some((x) => fileDirty(x.id))
+                ? t("These files have unsaved changes:")
+                : t("There are unsaved changes in:")
               : total === 1
                 ? t("There is 1 unsaved change in:")
                 : t("There are {n} unsaved changes in:", { n: total.toLocaleString(locale()) })}
@@ -106,6 +109,7 @@ export default function UnsavedDialog() {
                   {x.edit ? `${x.edit.schema}.${x.edit.table}` + (x.kind === "sql" ? ` (${x.title})` : "") : x.title}
                 </span>
                 {unsavedCount(x) > 0 && <span className="muted"> · {unsavedCount(x).toLocaleString(locale())}</span>}
+                {x.structEdit && <span className="muted"> · {t("structure not saved")}</span>}
                 {fileDirty(x.id) && <span className="muted"> · {t("file not saved")}</span>}
               </li>
             ))}

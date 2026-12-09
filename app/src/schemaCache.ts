@@ -1,0 +1,19 @@
+// The catalog cache after a structure change made from the app (§9.5.8):
+// the tree, the connection page and the table tabs read it from TanStack
+// Query with infinite staleTime, so whoever changes it says so.
+import type { QueryClient } from "@tanstack/react-query";
+
+/// A table was created, changed, renamed or dropped: the lists of the
+/// schema, what the table tabs show of it and the autocomplete. Foreign keys
+/// of every table: another table may point to this one.
+export function invalidateTable(qc: QueryClient, connId: number, schema: string, table: string): void {
+  const keys: unknown[][] = [
+    ["relations", connId, schema],
+    ["relations-all", connId],
+    ["schemaStats", connId],
+    ["autocomplete", connId],
+    ["fks", connId],
+  ];
+  for (const k of ["columns", "ddl", "structure"]) keys.push([k, connId, schema, table]);
+  for (const queryKey of keys) void qc.invalidateQueries({ queryKey });
+}

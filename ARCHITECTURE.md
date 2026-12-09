@@ -1204,6 +1204,16 @@ adds a second way of saving to learn.
 - What the editor may show per engine comes from `Capabilities` (`column_order`,
   `table_options`, `column_collation`, `schemas_in_database`, `drop_cascade`) and
   the type suggestions from `Dialect::column_types`, both sent with the engine list.
+- **In the UI** the change is a draft on the table tab (`TabUi.structEdit`: the
+  table as read and the edited copy), edited in the Structure sub-tab with the SQL
+  written live under it by the same `ddl_sql` that Save runs. Back to what was read,
+  the draft is gone. It is saved only from its tab, after the SQL is shown
+  (`DdlDialog`): the "unsaved changes" question on close, quit or disconnect offers
+  Discard for it, never a blind Save. Reloading the data or changing the sort keeps
+  it (the structure is not at stake). A run that changed something, even in part,
+  ends the draft and the structure is read again; one that changed nothing (refused,
+  rolled back) keeps it to be fixed. Views and read-only profiles show the structure
+  without inputs.
 
 ### 9.6 Colouring by data type
 

@@ -2148,6 +2148,103 @@ body,
 .structure-options {
   font-size: 12px;
   margin-bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+/* Structure editor (§9.5.8): inputs that read as the table's cells. */
+.structure-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.struct-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.struct-input,
+.struct-select {
+  font: inherit;
+  font-size: 13px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  min-width: 4em;
+}
+
+.struct-input:hover,
+.struct-select:hover {
+  border-color: var(--cell-divider);
+}
+
+.struct-input:focus-visible,
+.struct-select:focus-visible {
+  border-color: var(--cell-divider);
+  outline: 2px solid var(--ui-focus);
+  background: var(--state-normal);
+}
+
+.struct-input:disabled {
+  color: var(--cell-muted-fg);
+}
+
+.struct-input.mono,
+.struct-select.mono {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+
+.structure-table tr.struct-new td {
+  background: var(--state-new);
+}
+
+.structure-table tr.struct-changed td {
+  background: var(--state-modified);
+}
+
+.struct-tools {
+  display: flex;
+  gap: 2px;
+}
+
+.struct-dropped {
+  font-size: 12px;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--state-error);
+  display: inline-block;
+}
+
+.struct-chips,
+.struct-pairs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.struct-chip,
+.struct-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 6px;
+  border-radius: 4px;
+  background: var(--state-alt);
+}
+
+.struct-sql {
+  margin-top: 16px;
+}
+
+.struct-sql .ddl-pane {
+  margin: 0;
 }
 
 /* "Script" tab (Studio): rows with their own tab lead to that tab. */

@@ -21,6 +21,7 @@ import {
   profileDatabase,
   rootConnId,
   savedOpenedDb,
+  hasUnsaved,
   unsavedCount,
   stickyRunningTab,
   isPaused,
@@ -77,6 +78,7 @@ import { connColor } from "./connColor";
 import logoUrl from "../src-tauri/icons/icon.png";
 import DbPicker from "./DbPicker";
 import UnsavedDialog from "./UnsavedDialog";
+import DdlDialog from "./DdlDialog";
 import ParamsDialog from "./ParamsDialog";
 import { bindForRun, toWritten } from "./queryParams";
 import UpdateDialog from "./UpdateDialog";
@@ -354,7 +356,7 @@ function StudioInner() {
   useEffect(() => {
     let last = false;
     return useStore.subscribe((s) => {
-      const any = s.tabs.some((t) => unsavedCount(t) > 0);
+      const any = s.tabs.some(hasUnsaved);
       if (any === last) return;
       last = any;
       void ipc.setUnsavedEdits(any).catch(() => {});
@@ -2116,6 +2118,7 @@ function StudioInner() {
         })()}
 
       <UnsavedDialog />
+      <DdlDialog />
       <ParamsDialog />
 
       {quitBlocked && (

@@ -9,7 +9,7 @@
 // `running` flags, no global counter.
 import { create } from "zustand";
 import {
-  BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
+  BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableDef, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
@@ -263,6 +263,9 @@ export type TabUi = {
   deleted: Record<string, CellAssign[]>;
   /// Where the pending changes go, `null` without any.
   edit: EditTarget | null;
+  /// Structure being changed in the Structure sub-tab (§9.5.8), `null` =
+  /// nothing changed. Saved only from its tab, after the SQL is shown.
+  structEdit: StructEdit | null;
   /// SQL file the tab is bound to (§9.5.2), `null` for a plain query tab.
   file: TabFile | null;
   /// Last values given to the query parameters (§9.5.4), by name: the
@@ -272,6 +275,10 @@ export type TabUi = {
   /// text sent, go back to the editor's text through them.
   execSpans: BoundSpan[];
 };
+
+/// The table as read and the edited copy (§9.5.8). `before` null: a table
+/// that does not exist yet (New table).
+export type StructEdit = { before: TableDef | null; after: TableDef };
 
 /// A SQL tab's file (§9.5.2): where it is, how it was encoded (kept on
 /// save), the modification the tab last saw and whether the text differs.
@@ -307,6 +314,12 @@ export function unsavedCount(tab: Pick<TabUi, "pending" | "newRows" | "deleted">
   for (const [id, r] of Object.entries(tab.pending))
     if (!(id in tab.deleted)) cells += Object.keys(r.set).length;
   return cells + tab.newRows.length + Object.keys(tab.deleted).length;
+}
+
+/// Anything closing the tab would lose: grid edits or a changed structure
+/// (§9.5.8).
+export function hasUnsaved(tab: TabUi): boolean {
+  return unsavedCount(tab) > 0 || tab.structEdit !== null;
 }
 
 export function emptyTab(
@@ -349,6 +362,7 @@ export function emptyTab(
     newRows: [],
     deleted: {},
     edit: null,
+    structEdit: null,
     file: null,
     params: {},
     execSpans: [],
@@ -412,6 +426,10 @@ type Store = {
   setNewRows: (id: string, newRows: NewRow[]) => void;
   setDeleted: (id: string, deleted: Record<string, CellAssign[]>) => void;
   setEdit: (id: string, edit: EditTarget | null) => void;
+  setStructEdit: (id: string, structEdit: StructEdit | null) => void;
+  /// The tab's results are gone (released by the caller): a table tab
+  /// loads its data again.
+  clearStatements: (id: string) => void;
   setFile: (id: string, file: TabFile | null) => void;
   setStatementSource: (tabId: string, resultId: number, source: ResultSourceOut | null) => void;
   /// Result set rows grown outside a load (inserted rows appended by the
@@ -426,6 +444,8 @@ type Store = {
   /// current stop in the history. The results must be released BEFORE by
   /// the caller; the view reloads by itself (empty statements).
   navigateTable: (id: string, table: TableRef, query: TableQuery) => void;
+  /// A table renamed from the app (§9.5.8): its tabs follow it.
+  tableRenamed: (connId: number, from: TableRef, to: TableRef) => void;
   /// Back (-1) / forward (+1) in the tab's history.
   navStep: (id: string, dir: -1 | 1) => void;
   setPinned: (id: string, pinned: boolean) => void;
@@ -605,6 +625,7 @@ function resetTableView(t: TabUi, table: TableRef, query: TableQuery): TabUi {
     newRows: [],
     deleted: {},
     edit: null,
+    structEdit: null,
   };
 }
 
@@ -862,6 +883,14 @@ export const useStore = create<Store>((set, get) => ({
   setEdit: (id, edit) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, edit } : t)) })),
 
+  setStructEdit: (id, structEdit) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, structEdit } : t)) })),
+
+  clearStatements: (id) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === id ? { ...t, statements: [], execId: null, execState: "idle" } : t)),
+    })),
+
   setFile: (id, file) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, file } : t)) })),
 
@@ -906,6 +935,15 @@ export const useStore = create<Store>((set, get) => ({
                   ? { ...t.tableQuery, order_by: order }
                   : t.tableQuery,
             }
+          : t
+      ),
+    })),
+
+  tableRenamed: (connId, from, to) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.kind === "table" && t.connId === connId && t.table?.schema === from.schema && t.table.name === from.name
+          ? { ...t, table: to, title: to.name }
           : t
       ),
     })),

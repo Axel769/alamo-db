@@ -7,7 +7,7 @@ import { asErrorOut } from "./errors";
 import { t } from "./i18n";
 import { BatchUpdateOut, CellAssign, ColumnOut, ErrorOut, ipc, isDefaultCell, PendingValue, RowUpdate, TableWrite } from "./ipc";
 import { freeStickyForGridSave } from "./sticky";
-import { NewRow, PendingEdits, pendingRowId, unsavedCount, useStore } from "./store";
+import { hasUnsaved, NewRow, PendingEdits, pendingRowId, unsavedCount, useStore } from "./store";
 
 function assign(column: string, value: PendingValue, numeric: Set<string>): CellAssign {
   if (isDefaultCell(value)) return { column, value: null, default: true };
@@ -94,6 +94,11 @@ export function settleWrites(tabId: string, connId: number, writes: TableWrite[]
 /// everything saved; otherwise the error (the unapplied ones stay pending).
 export async function savePendingEdits(tabId: string): Promise<ErrorOut | null> {
   const tab = useStore.getState().tabs.find((t) => t.id === tabId);
+  // A structure change runs DDL: never without its SQL on screen (§9.5.8).
+  if (tab?.structEdit)
+    return asErrorOut(t("Save the structure changes from the Structure tab of {table}, after checking their SQL", {
+      table: tab.title,
+    }));
   if (!tab || !tab.edit || unsavedCount(tab) === 0) return null;
   if (tab.connId === null) return asErrorOut(t("tab disconnected: reconnect the profile to save"));
   const connId = tab.connId;
@@ -119,12 +124,15 @@ export const useUnsaved = create<{ req: UnsavedRequest | null }>(() => ({ req: n
 
 /// Before an action that would lose the pending edits of these tabs: if
 /// there are any, asks Save / Discard / Cancel. `true` = one can proceed
-/// (saved or discarded), `false` = the user cancelled.
-export function guardUnsaved(tabIds: string[], files = false): Promise<boolean> {
+/// (saved or discarded), `false` = the user cancelled. `gridOnly`: the
+/// action re-reads the data and keeps the tab, so a changed structure
+/// (§9.5.8) is not at stake.
+export function guardUnsaved(tabIds: string[], files = false, gridOnly = false): Promise<boolean> {
   const s = useStore.getState();
   const dirty = tabIds.filter((id) => {
     const tab = s.tabs.find((t) => t.id === id);
-    return tab !== undefined && (unsavedCount(tab) > 0 || (files && !!tab.file?.dirty));
+    if (tab === undefined) return false;
+    return (gridOnly ? unsavedCount(tab) > 0 : hasUnsaved(tab)) || (files && !!tab.file?.dirty);
   });
   if (dirty.length === 0) return Promise.resolve(true);
   // One question at a time: a second action in the meantime does not start.
@@ -136,6 +144,6 @@ export function guardUnsaved(tabIds: string[], files = false): Promise<boolean> 
 export function dirtyTabIds(filter: (t: { id: string; connId: number | null }) => boolean = () => true): string[] {
   return useStore
     .getState()
-    .tabs.filter((t) => filter(t) && unsavedCount(t) > 0)
+    .tabs.filter((t) => filter(t) && hasUnsaved(t))
     .map((t) => t.id);
 }

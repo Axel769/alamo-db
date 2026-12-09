@@ -329,6 +329,19 @@ export type IndexDef = {
   definition: string;
 };
 
+/// A structure change (§9.5.8): `ddlSql` shows its statements, `ddlApply`
+/// runs the same ones.
+export type DdlRequest =
+  | { kind: "create_table"; table: TableDef }
+  | { kind: "alter_table"; before: TableDef; after: TableDef }
+  | { kind: "rename_table"; schema: string; from: string; to: string }
+  | { kind: "truncate_table"; schema: string; name: string }
+  | { kind: "drop_table"; schema: string; name: string; cascade: boolean }
+  | { kind: "create_database"; name: string; charset: string | null; collation: string | null }
+  | { kind: "drop_database"; name: string }
+  | { kind: "create_schema"; name: string }
+  | { kind: "drop_schema"; name: string; cascade: boolean };
+
 export type TableDef = {
   schema: string;
   name: string;
@@ -877,6 +890,9 @@ export const ipc = {
       resultId,
       updates,
     }),
+  ddlSql: (connId: number, request: DdlRequest) => invoke<string[]>("ddl_sql", { connId, request }),
+  /// Statement errors are in the outcome, with how many went through.
+  ddlApply: (connId: number, request: DdlRequest) => invoke<BatchUpdateOut>("ddl_apply", { connId, request }),
   /// Null if the table no longer exists.
   tableStructure: (connId: number, schema: string, table: string) =>
     invoke<TableDef | null>("table_structure", { connId, schema, table }),

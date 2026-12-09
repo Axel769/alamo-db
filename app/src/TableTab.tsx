@@ -37,7 +37,7 @@ import WhereInput, { WhereInputHandle } from "./WhereInput";
 import FilterAdd, { FilterAddHandle } from "./FilterAdd";
 import SqlPreview from "./SqlPreview";
 import SortChips from "./SortChips";
-import StructurePane, { structureKey } from "./StructurePane";
+import StructurePane, { StructureBar, structureKey } from "./StructurePane";
 import SortPanel from "./SortPanel";
 import SortMenu, { defaultSortKey } from "./SortMenu";
 import { sortAdd, sortOnly, sortRemove } from "./tableSort";
@@ -262,12 +262,7 @@ export default function TableTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => () => releaseStale(), []);
 
-  const clearStatements = () =>
-    useStore.setState((prev) => ({
-      tabs: prev.tabs.map((t) =>
-        t.id === tab.id ? { ...t, statements: [], execId: null, execState: "idle" } : t
-      ),
-    }));
+  const clearStatements = () => useStore.getState().clearStatements(tab.id);
 
   const reload = (keep = false) => {
     if (keep) keepOnScreen();
@@ -311,7 +306,7 @@ export default function TableTab({
   /// the Save / Discard / Cancel question. The data stays on screen until
   /// the new data arrives.
   const userReload = async () => {
-    if (!(await guardUnsaved([tab.id]))) return;
+    if (!(await guardUnsaved([tab.id], false, true))) return;
     reload(true);
   };
 
@@ -319,7 +314,7 @@ export default function TableTab({
   /// False when nothing started (load running, Save/Discard cancelled).
   const applyQuery = async (next: TableQuery) => {
     if (tab.running) return false;
-    if (!(await guardUnsaved([tab.id]))) return false;
+    if (!(await guardUnsaved([tab.id], false, true))) return false;
     keepOnScreen();
     useStore.getState().setTableQuery(tab.id, next);
     clearStatements();
@@ -653,6 +648,7 @@ export default function TableTab({
           <RowActionButtons e={e} disabled={connId === null || tab.running || !st?.columns} />
         )}
         {tab.sub === "data" && <PendingBar e={e} />}
+        {tab.sub === "structure" && <StructureBar tab={tab} connId={connId} />}
         {tab.sub === "data" && more?.loading && (
           <span className="more-status muted" role="status">
             {t("loading more rows…")}
@@ -902,7 +898,7 @@ export default function TableTab({
         ))}
       {tab.sub === "structure" &&
         (connId !== null ? (
-          <StructurePane connId={connId} table={table} />
+          <StructurePane connId={connId} tab={tab} />
         ) : (
           <div className="hint">{t("connection closed — reconnect the profile")}</div>
         ))}
