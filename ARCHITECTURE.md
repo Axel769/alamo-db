@@ -909,8 +909,9 @@ editor) in the same strip, differentiated by icon.
 - **Grouping inside the single row**: tabs grouped by connection and, inside the group, in a
   block per database: its SQL tabs on the left, its table tabs on the right, with a visual
   separator. Gives the conceptual separation at zero cost in vertical space, and each database
-  shows up once under its marker. A new tab joins its database's block; open tabs never move
-  on their own (an SQL tab that switches database stays put, the user drags it). Earlier
+  shows up once under its marker. A new tab joins its database's block, and so does an SQL
+  tab that switches database (picker or an executed `USE`, decided 2026-12-09): left where it
+  was, it split the old block in two markers. No other open tab moves on its own. Earlier
   "all SQL left, all tables right" split a database in two as soon as it had both kinds.
 
 ##### Rejected alternative: two separate rows

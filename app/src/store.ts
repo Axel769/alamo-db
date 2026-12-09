@@ -544,7 +544,7 @@ function regroup(tabs: TabUi[], groupOrder: number[]): TabUi[] {
 /// Bar with `tab` added (§9.5): inside its connection's group, in the block
 /// of its database — an SQL tab after the block's last SQL tab or at its
 /// start, a table after the block's last tab. A database without tabs
-/// starts a block at the end of the group. No open tab moves.
+/// starts a block at the end of the group. No other open tab moves.
 export function placeTab(
   s: Pick<Store, "connections" | "groupOrder">,
   tabs: TabUi[],
@@ -721,7 +721,13 @@ export const useStore = create<Store>((set, get) => ({
       if (conn && db !== null && conn.profile.id !== null && canSwitchDb(conn.profile.dialect)) {
         rememberDb(conn.profile.id, db);
       }
-      return { tabs: s.tabs.map((t) => (t.id === id ? { ...t, db } : t)) };
+      // An SQL tab joins its new database's block (§9.5): a database shows
+      // up once in the bar, never split around a tab that left it.
+      return placeTab(
+        s,
+        s.tabs.filter((t) => t.id !== id),
+        { ...tab, db }
+      );
     }),
 
   setManualCommit: (connId, on) =>
