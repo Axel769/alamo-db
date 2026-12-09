@@ -96,7 +96,7 @@ function levels(state: EditorState, from: number, to: number): Level {
 
 /// Statements whose FROM or INTO does not name a table (`REVOKE … FROM
 /// user`, `SHOW TABLES FROM db`, `COPY t FROM STDIN`): not judged.
-const SKIP_HEADS = new Set([
+export const SKIP_HEADS = new Set([
   "SHOW", "REVOKE", "GRANT", "LOAD", "HANDLER", "DESCRIBE", "DESC", "USE", "SET", "CALL", "LOCK", "UNLOCK",
   "PURGE", "RESET", "FLUSH", "KILL", "CHECKSUM", "OPTIMIZE", "ANALYZE", "REPAIR", "CHECK", "CACHE", "COMMENT",
   "COPY", "IMPORT", "PREPARE", "EXECUTE", "DEALLOCATE", "SECURITY", "BINLOG", "CHANGE", "INSTALL", "UNINSTALL",

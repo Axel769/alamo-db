@@ -1135,12 +1135,15 @@ lookup per name would cost more than it gives.
   word start, inside, word initials (`dl`). After `qualifier.` keywords are not offered.
   Measured: 25,000 names ranked in 13 ms on the first letter, under 5 ms after.
 - **A table picked after FROM or JOIN gets an alias** (`tableAlias.ts`, decided 2026-12-09):
-  the initials of its words without the prefix more than half of its database's tables
-  share (`gt_services` → `s`; a majority, so one stray `migrations` does not cancel `gt_`).
-  An alias already in the statement or a keyword of the dialect gets a number (`s2`). Not
-  after UPDATE, INTO or DELETE FROM (MySQL before 8.0.16 rejects an alias there), not when
-  the text already has one, not on a name the catalog does not hold as a table. Added in the
-  completion's transaction: one undo removes it with the table. Setting `editor.table_alias`.
+  the initials of its words (ASCII letters only) without the prefix more than half of its
+  database's tables share, at least 3 of them (`gt_services` → `s`; a majority, so one stray
+  `migrations` does not cancel `gt_`). A word already in the statement (subquery and CTE
+  aliases included) or a keyword of the dialect gets a number (`s2`). Not after UPDATE or
+  INTO, not in a DELETE (MySQL before 8.0.16 rejects an alias there, a multi-table DELETE
+  names its targets by alias) nor in the statements whose FROM names no table (the
+  `SKIP_HEADS` of the unknown names: `SHOW COLUMNS FROM t`), not when the text already has
+  one, not on a name the catalog does not hold as a table. Added in the completion's
+  transaction: one undo removes it with the table. Setting `editor.table_alias`.
 
 #### 9.5.7 Pinned results (decided 2026-12-03)
 

@@ -29,7 +29,8 @@ import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from
 import { completionSpace } from "./completionSpace";
 import { aliasFor, sharedPrefix } from "./tableAlias";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
-import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
+import { CatalogCover, findKey, NameFacts, SKIP_HEADS, unknownNames } from "./unknownNames";
+import { statementOf } from "./sqlTree";
 import { functionCalls, functionSource } from "./sqlFunctions";
 import { rankedSource } from "./completionRank";
 import { lang, t } from "./i18n";
@@ -530,7 +531,7 @@ const NOT_ALIAS = new Set(
 );
 const REF_ALIAS = /\s+(?:as\s+)?(`[^`]+`|"[^"]+"|[\w$]+)/iy;
 
-const REF_HEAD = /\b(delete\s+from|from|join|update|into)\s+/gi;
+const REF_HEAD = /\b(from|join|update|into)\s+/gi;
 const REF_PART = /(`[^`]+`|"[^"]+"|[\w$]+)/y;
 
 function unquote(s: string): string {
@@ -567,7 +568,7 @@ function collectRefs(text: string): TableRef[] {
   const out: TableRef[] = [];
   REF_HEAD.lastIndex = 0;
   for (let m = REF_HEAD.exec(text); m; m = REF_HEAD.exec(text)) {
-    const head = m[1].toLowerCase().replace(/\s+/, " ");
+    const head = m[1].toLowerCase();
     let ref = readRef(text, m.index + m[0].length, head);
     while (ref) {
       out.push(ref);
@@ -761,8 +762,7 @@ function columnSource(context: CompletionContext): CompletionResult | null {
   if (qualifier !== null && !quoted) return null;
   // Current statement from the tree; with a broken parse (open quote) the
   // Statement node is there anyway, to be safe degrade to the whole document.
-  let stmt = node as typeof node | null;
-  while (stmt && stmt.name !== "Statement") stmt = stmt.parent;
+  const stmt = statementOf(node);
   const stmtFrom = stmt?.from ?? 0;
   const text = state.sliceDoc(stmtFrom, stmt?.to ?? state.doc.length);
   const refs = collectRefs(text);
@@ -795,7 +795,9 @@ function columnSource(context: CompletionContext): CompletionResult | null {
 // ------------------------------------------------- alias of a picked table
 // A table picked from the suggestions after FROM or JOIN gets an alias
 // (tableAlias.ts), in the same transaction: one undo removes both. Not after
-// UPDATE, INTO or DELETE FROM, where older MySQL versions reject one.
+// UPDATE or INTO, nor in a DELETE (older MySQL versions reject one, and a
+// multi-table DELETE must name its targets by alias) or a statement whose
+// FROM names no table (`SHOW COLUMNS FROM t`).
 
 /// The shared prefix of each schema's tables, redone with the catalog.
 const prefixes = new Map<string, string | null>();
@@ -826,19 +828,23 @@ const tableAlias = EditorState.transactionFilter.of((tr) => {
   const sel = tr.newSelection.main;
   if (!sel.empty) return tr;
   // The statement around the pick, from the tree before it, mapped.
-  const node = syntaxTree(tr.startState).resolveInner(tr.startState.selection.main.head, -1);
-  let stmt = node as typeof node | null;
-  while (stmt && stmt.name !== "Statement") stmt = stmt.parent;
+  const stmt = statementOf(syntaxTree(tr.startState).resolveInner(tr.startState.selection.main.head, -1));
+  const first = stmt?.firstChild;
+  const verb = first?.name === "Keyword" ? tr.startState.sliceDoc(first.from, first.to).toUpperCase() : "";
+  if (verb === "DELETE" || SKIP_HEADS.has(verb)) return tr;
   const from = stmt ? tr.changes.mapPos(stmt.from, -1) : 0;
   const to = stmt ? tr.changes.mapPos(stmt.to, 1) : tr.newDoc.length;
-  const refs = collectRefs(tr.newDoc.sliceString(from, to));
-  const ref = refs.find((r) => from + r.end === sel.head);
+  const text = tr.newDoc.sliceString(from, to);
+  const ref = collectRefs(text).find((r) => from + r.end === sel.head);
   if (!ref || ref.alias || (ref.head !== "from" && ref.head !== "join")) return tr;
   // `FROM db` before its `.`: a database, not a table.
   if (ref.parts.length === 1 && findKey(catalogNs, ref.parts[0]) !== undefined) return tr;
   const hit = resolveTable(ref.parts);
   if (!hit) return tr;
-  const taken = new Set(refs.filter((r) => r !== ref).flatMap((r) => [r.alias ?? "", r.parts[r.parts.length - 1]].map((n) => n.toLowerCase())));
+  // Every word of the statement counts as taken: the aliases of subqueries
+  // and CTEs are not in `collectRefs`. A needless number costs less than a
+  // duplicate alias, which the server rejects.
+  const taken = new Set(Array.from(text.matchAll(/[\p{L}\p{N}_$]+/gu), (m) => m[0].toLowerCase()));
   const alias = aliasFor(hit.table, schemaPrefix(hit.schema), taken, isAliasKeyword);
   return [tr, { changes: { from: sel.head, insert: ` ${alias}` }, selection: { anchor: sel.head + alias.length + 1 }, sequential: true }];
 });

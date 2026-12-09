@@ -7,6 +7,7 @@ import type { Completion, CompletionContext, CompletionResult } from "@codemirro
 import { syntaxTree } from "@codemirror/language";
 import type { EditorView } from "@codemirror/view";
 import type { SqlSyntax } from "./sqlSyntax";
+import { statementOf } from "./sqlTree";
 
 type Tree = ReturnType<typeof syntaxTree>;
 
@@ -42,9 +43,7 @@ export function functionCalls(
       if (n.name === "Script" || n.name === "Statement" || n.name === "Parens") return;
       if (n.node.nextSibling?.name !== "Parens") return false;
       if (n.name === "Keyword" || n.name === "Type") {
-        let stmt = n.node.parent;
-        while (stmt && stmt.name !== "Statement") stmt = stmt.parent;
-        const head = stmt?.firstChild;
+        const head = statementOf(n.node)?.firstChild;
         const ddl = head?.name === "Keyword" && DDL_HEADS.has(word(head.from, head.to).toUpperCase());
         // `CAST(x AS CHAR(10))`: after AS it is the type.
         const prev = n.node.prevSibling;
