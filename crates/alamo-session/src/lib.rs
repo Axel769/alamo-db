@@ -28,11 +28,11 @@ pub mod x509;
 use std::sync::Arc;
 
 use alamo_core::dialect::{Capabilities, Dialect};
-use alamo_core::error::DbError;
+use alamo_core::error::{DbError, ErrorCategory};
 use std::collections::HashMap;
 
 use alamo_core::meta::ColumnSource;
-use alamo_core::schema_edit::TableDef;
+use alamo_core::schema_edit::{DdlRequest, TableDef};
 use alamo_core::schema_info::{
     ColumnInfo, ForeignKey, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
 };
@@ -1354,6 +1354,63 @@ impl Session {
             .await
     }
 
+    /// The SQL of a structure change (§9.5.8): what the preview shows and
+    /// `apply_ddl` runs. Each entry must stay one statement: a `;` typed in a
+    /// type or a default would otherwise run a second one.
+    pub fn ddl_sql(&self, req: &DdlRequest) -> Result<Vec<String>, Box<DbError>> {
+        let stmts = self
+            .sticky()
+            .dialect()
+            .ddl(req)
+            .map_err(|e| Box::new(DbError::internal(e.0).with_category(ErrorCategory::Sql)))?;
+        let caps = self.capabilities();
+        if stmts
+            .iter()
+            .any(|s| alamo_core::splitter::split_statements(s, caps.backslash_escapes).len() != 1)
+        {
+            return Err(Box::new(
+                DbError::internal("A type, default or comment ends the statement with ;")
+                    .with_category(ErrorCategory::Sql),
+            ));
+        }
+        Ok(stmts)
+    }
+
+    /// Runs a structure change (§9.5.8) on the shared lane, like the grid's
+    /// writes. Where DDL is transactional all of it or none (PG); elsewhere,
+    /// and for databases (PG refuses `CREATE/DROP DATABASE` in a
+    /// transaction), one statement after the other: the outcome says how
+    /// many went through. Refused while the main connection holds a
+    /// transaction: the change would wait behind its locks.
+    pub async fn apply_ddl(&self, req: &DdlRequest) -> Result<BatchUpdateOut, Box<DbError>> {
+        if self.read_only {
+            return Err(Box::new(DbError::internal(
+                "read-only profile: editing is disabled (§9.7)",
+            )));
+        }
+        if self.txn.snapshot().open {
+            return Err(Box::new(DbError::internal(
+                "a transaction is open: commit or roll it back first, the change would wait for it",
+            )));
+        }
+        let stmts = self.ddl_sql(req)?;
+        let database = matches!(
+            req,
+            DdlRequest::CreateDatabase(_) | DdlRequest::DropDatabase { .. }
+        );
+        let frame = self.capabilities().transactional_ddl && !database;
+        let items: Vec<BatchItem> = stmts
+            .into_iter()
+            .map(|sql| BatchItem {
+                sql,
+                fetch: Fetch::None,
+            })
+            .collect();
+        let out = self.batch_on_shared(&items, &mut None, frame).await;
+        self.source_cache.lock().unwrap().clear();
+        out
+    }
+
     /// The table for the structure editor (§9.5.8), on introspection like
     /// the DDL. `None` if it no longer exists.
     pub async fn table_structure(
@@ -2224,28 +2281,41 @@ impl Session {
             self.registry.set_exec_state(exec_id, state);
             out
         } else {
-            if self.registry.has_active_on(registry::Lane::Shared) {
-                return Err(Box::new(DbError::internal(
-                    "the shared connection is busy: wait for the table to load",
-                )));
-            }
-            let shared = self.shared_session().await?;
-            let exec_id = self
-                .registry
-                .try_new_execution_on(registry::Lane::Shared, shared.canceller())
-                .ok_or_else(|| {
-                    Box::new(DbError::internal(
-                        "the shared connection is busy: wait for the table to load",
-                    ))
-                })?;
-            let out = Self::batch_atomic(&shared, stmts, col).await;
-            let state = match &out {
-                Ok(o) if o.error.is_none() => registry::ExecState::Completed,
-                _ => registry::ExecState::Failed,
-            };
-            self.registry.set_exec_state(exec_id, state);
-            out
+            self.batch_on_shared(stmts, col, true).await
         }
+    }
+
+    /// The batch on the shared lane, the one of the table tabs. `frame`:
+    /// inside `BEGIN`…`COMMIT`, all or nothing; without, one statement after
+    /// the other, the ones before an error stay (DDL where it commits on its
+    /// own, or that refuses a transaction).
+    async fn batch_on_shared(
+        &self,
+        stmts: &[BatchItem],
+        col: &mut Option<Collector>,
+        frame: bool,
+    ) -> Result<BatchUpdateOut, Box<DbError>> {
+        if self.registry.has_active_on(registry::Lane::Shared) {
+            return Err(Box::new(DbError::internal(
+                "the shared connection is busy: wait for the table to load",
+            )));
+        }
+        let shared = self.shared_session().await?;
+        let exec_id = self
+            .registry
+            .try_new_execution_on(registry::Lane::Shared, shared.canceller())
+            .ok_or_else(|| {
+                Box::new(DbError::internal(
+                    "the shared connection is busy: wait for the table to load",
+                ))
+            })?;
+        let out = Self::batch_atomic(&shared, stmts, col, frame).await;
+        let state = match &out {
+            Ok(o) if o.error.is_none() => registry::ExecState::Completed,
+            _ => registry::ExecState::Failed,
+        };
+        self.registry.set_exec_state(exec_id, state);
+        out
     }
 
     /// After a save from the grid: re-reads from the database the rows of
@@ -2407,8 +2477,11 @@ impl Session {
         conn: &DbConn,
         stmts: &[BatchItem],
         col: &mut Option<Collector>,
+        frame: bool,
     ) -> Result<BatchUpdateOut, Box<DbError>> {
-        Self::batch_frame_stmt(conn, "BEGIN").await?;
+        if frame {
+            Self::batch_frame_stmt(conn, "BEGIN").await?;
+        }
         let mut applied = Vec::with_capacity(stmts.len());
         for (i, item) in stmts.iter().enumerate() {
             let outcome = Self::run_item(conn, item, col)
@@ -2423,13 +2496,15 @@ impl Session {
                     // Best-effort rollback: if it fails too (dead
                     // connection) the primary error stays the statement's;
                     // the lazy lane reopens healthy at the next use.
-                    let _ = Self::batch_frame_stmt(conn, "ROLLBACK").await;
+                    if frame {
+                        let _ = Self::batch_frame_stmt(conn, "ROLLBACK").await;
+                    }
                     return Ok(BatchUpdateOut {
                         applied,
                         error_index: Some(i as u32),
                         error: Some(events::ErrorOut::from(&*e)),
                         in_transaction: false,
-                        rolled_back: true,
+                        rolled_back: frame,
                         appended: 0,
                         removed: 0,
                         rows: None,
@@ -2437,7 +2512,9 @@ impl Session {
                 }
             }
         }
-        Self::batch_frame_stmt(conn, "COMMIT").await?;
+        if frame {
+            Self::batch_frame_stmt(conn, "COMMIT").await?;
+        }
         Ok(BatchUpdateOut {
             applied,
             error_index: None,

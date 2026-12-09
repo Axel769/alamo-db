@@ -1013,6 +1013,79 @@ async fn structure_edits_round_trip_postgres() {
     run_setup(&session, "DROP TABLE rt_child2").await;
 }
 
+/// `apply_ddl`: all or nothing on PostgreSQL, a `;` smuggled into a type
+/// refused before anything runs, databases outside a transaction.
+#[tokio::test]
+async fn apply_ddl_postgres() {
+    use alamo_core::schema_edit::{DatabaseDef, DdlRequest};
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    run_setup(
+        &session,
+        "DROP TABLE IF EXISTS ad_t; CREATE TABLE ad_t (id int PRIMARY KEY, a int, b int);",
+    )
+    .await;
+    let before = session
+        .table_structure("public", "ad_t")
+        .await
+        .unwrap()
+        .unwrap();
+    // A rename (statement 1) then an ALTER that fails (statement 2): the
+    // rename is undone too.
+    let mut after = before.clone();
+    after.columns[1].name = "a2".into();
+    after.columns[2].data_type = "no_such_type".into();
+    let out = session
+        .apply_ddl(&DdlRequest::alter(before.clone(), after))
+        .await
+        .expect("apply_ddl");
+    assert_eq!(out.error_index, Some(1));
+    assert!(out.rolled_back);
+    let t = session
+        .table_structure("public", "ad_t")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(t.columns[1].name, "a", "the rename was rolled back");
+
+    let mut after = before.clone();
+    after.columns[1].data_type = "int; DROP TABLE ad_t".into();
+    let e = session
+        .apply_ddl(&DdlRequest::alter(before.clone(), after))
+        .await
+        .unwrap_err();
+    assert!(e.message.contains(';'), "{}", e.message);
+
+    let mut after = before.clone();
+    after.columns[1].name = "a2".into();
+    let out = session
+        .apply_ddl(&DdlRequest::alter(before, after))
+        .await
+        .expect("apply_ddl");
+    assert!(out.error.is_none(), "{:?}", out.error);
+
+    // CREATE/DROP DATABASE refuse a transaction: they run without one.
+    let _ = session
+        .apply_ddl(&DdlRequest::DropDatabase {
+            name: "alamo_ddl_probe".into(),
+        })
+        .await;
+    for req in [
+        DdlRequest::CreateDatabase(DatabaseDef {
+            name: "alamo_ddl_probe".into(),
+            charset: Some("UTF8".into()),
+            collation: None,
+        }),
+        DdlRequest::DropDatabase {
+            name: "alamo_ddl_probe".into(),
+        },
+    ] {
+        let out = session.apply_ddl(&req).await.expect("apply_ddl");
+        assert!(out.error.is_none(), "{req:?}: {:?}", out.error);
+    }
+    run_setup(&session, "DROP TABLE ad_t").await;
+}
+
 #[tokio::test]
 async fn introspection_runs_while_execution_streams() {
     // §3: introspection has its own connection — it must answer even
@@ -3048,6 +3121,50 @@ async fn structure_edits_round_trip_mysql() {
     for sql in ["DROP TABLE rt_child2", "DROP TABLE rt_parent"] {
         run_setup(&session, sql).await;
     }
+}
+
+/// `apply_ddl` on MySQL: DDL commits on its own, so the statements before
+/// a failing one stay and the outcome says so (not rolled back).
+#[tokio::test]
+async fn apply_ddl_mysql() {
+    use alamo_core::schema_edit::{DdlRequest, FkAction};
+    use alamo_core::schema_info::ForeignKey;
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    for sql in [
+        "DROP TABLE IF EXISTS ad_t",
+        "CREATE TABLE ad_t (id int PRIMARY KEY, a int,
+             CONSTRAINT ad_fk FOREIGN KEY (a) REFERENCES ad_t (id))",
+    ] {
+        run_setup(&session, sql).await;
+    }
+    let before = session
+        .table_structure("alamo_bench", "ad_t")
+        .await
+        .unwrap()
+        .unwrap();
+    // Statement 1 drops the key, statement 3 adds it back on a table that
+    // does not exist: the drop stays.
+    let mut after = before.clone();
+    after.foreign_keys[0] = ForeignKey {
+        ref_table: "no_such_table".into(),
+        on_delete: FkAction::Cascade,
+        ..after.foreign_keys[0].clone()
+    };
+    let out = session
+        .apply_ddl(&DdlRequest::alter(before, after))
+        .await
+        .expect("apply_ddl");
+    assert!(out.error.is_some());
+    assert!(!out.rolled_back, "MySQL DDL cannot be rolled back");
+    assert_eq!(out.applied.len() as u32, out.error_index.unwrap());
+    let t = session
+        .table_structure("alamo_bench", "ad_t")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(t.foreign_keys.is_empty(), "the drop went through");
+    run_setup(&session, "DROP TABLE ad_t").await;
 }
 
 #[tokio::test]

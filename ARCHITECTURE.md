@@ -1193,6 +1193,14 @@ adds a second way of saving to learn.
     adding a key with the same name in one statement is refused. MariaDB's JSON
     (`longtext` plus a `json_valid` check named after the column) is read as
     `json`, or a `CHANGE COLUMN` would drop the check.
+- **Running it** (`Session::apply_ddl`): on the shared lane, like the grid's
+  writes; where DDL is transactional (PG) inside `BEGIN`…`COMMIT`, all or nothing;
+  on MySQL/MariaDB, and for `CREATE/DROP DATABASE` on PG (refused inside a
+  transaction), one statement after the other, and the outcome says how many went
+  through (`rolled_back` false). Refused on read-only profiles and while the main
+  connection holds a transaction: the change would wait behind its locks, with
+  nothing on screen saying why. Each generated statement is checked to stay one
+  statement: a `;` typed into a type or a default does not run a second one.
 - What the editor may show per engine comes from `Capabilities` (`column_order`,
   `table_options`, `column_collation`, `schemas_in_database`, `drop_cascade`) and
   the type suggestions from `Dialect::column_types`, both sent with the engine list.

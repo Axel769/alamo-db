@@ -5,7 +5,9 @@
 //! The types serialized towards the UI live here too, so `app` stays pure
 //! wiring (same pact as `events.rs`).
 
-use alamo_core::schema_edit::{ColumnDef, FkAction, Generated, IndexDef, KeyDef, TableDef};
+use alamo_core::schema_edit::{
+    ColumnDef, DatabaseDef, DdlRequest, FkAction, Generated, IndexDef, KeyDef, TableDef,
+};
 use alamo_core::schema_info::{ColumnInfo, ForeignKey, RelationInfo, SchemaInfo, SchemaStats};
 use serde::{Deserialize, Serialize};
 
@@ -241,6 +243,88 @@ impl From<TableDefOut> for TableDef {
             comment: t.comment,
             engine: t.engine,
             collation: t.collation,
+        }
+    }
+}
+
+/// A structure change from the UI (§9.5.8), by `kind`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DdlRequestIn {
+    CreateTable {
+        table: Box<TableDefOut>,
+    },
+    AlterTable {
+        before: Box<TableDefOut>,
+        after: Box<TableDefOut>,
+    },
+    RenameTable {
+        schema: String,
+        from: String,
+        to: String,
+    },
+    TruncateTable {
+        schema: String,
+        name: String,
+    },
+    DropTable {
+        schema: String,
+        name: String,
+        #[serde(default)]
+        cascade: bool,
+    },
+    CreateDatabase {
+        name: String,
+        charset: Option<String>,
+        collation: Option<String>,
+    },
+    DropDatabase {
+        name: String,
+    },
+    CreateSchema {
+        name: String,
+    },
+    DropSchema {
+        name: String,
+        #[serde(default)]
+        cascade: bool,
+    },
+}
+
+impl From<DdlRequestIn> for DdlRequest {
+    fn from(r: DdlRequestIn) -> Self {
+        match r {
+            DdlRequestIn::CreateTable { table } => DdlRequest::CreateTable((*table).into()),
+            DdlRequestIn::AlterTable { before, after } => {
+                DdlRequest::alter((*before).into(), (*after).into())
+            }
+            DdlRequestIn::RenameTable { schema, from, to } => {
+                DdlRequest::RenameTable { schema, from, to }
+            }
+            DdlRequestIn::TruncateTable { schema, name } => {
+                DdlRequest::TruncateTable { schema, name }
+            }
+            DdlRequestIn::DropTable {
+                schema,
+                name,
+                cascade,
+            } => DdlRequest::DropTable {
+                schema,
+                name,
+                cascade,
+            },
+            DdlRequestIn::CreateDatabase {
+                name,
+                charset,
+                collation,
+            } => DdlRequest::CreateDatabase(DatabaseDef {
+                name,
+                charset,
+                collation,
+            }),
+            DdlRequestIn::DropDatabase { name } => DdlRequest::DropDatabase { name },
+            DdlRequestIn::CreateSchema { name } => DdlRequest::CreateSchema { name },
+            DdlRequestIn::DropSchema { name, cascade } => DdlRequest::DropSchema { name, cascade },
         }
     }
 }

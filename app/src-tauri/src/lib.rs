@@ -2837,6 +2837,35 @@ async fn table_structure(
     Ok(t.map(Into::into))
 }
 
+/// SQL of a structure change (§9.5.8), from the same request `ddl_apply`
+/// then runs: the preview cannot differ from what runs.
+#[tauri::command]
+fn ddl_sql(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    request: alamo_session::introspect::DdlRequestIn,
+) -> Result<Vec<String>, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    session
+        .ddl_sql(&request.into())
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
+/// Runs a structure change (§9.5.8). Statement errors are in the outcome,
+/// with how many went through, as for the grid's writes.
+#[tauri::command]
+async fn ddl_apply(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    request: alamo_session::introspect::DdlRequestIn,
+) -> Result<alamo_session::BatchUpdateOut, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    session
+        .apply_ddl(&request.into())
+        .await
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
 #[tauri::command]
 async fn table_ddl(
     state: State<'_, AppState>,
@@ -3981,6 +4010,8 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             result_patch_cells,
             table_ddl,
             table_structure,
+            ddl_sql,
+            ddl_apply,
             current_database,
             use_database,
             cancel,
