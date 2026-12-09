@@ -103,6 +103,7 @@ export const IconForeign = (p: LucideProps) => <Link2 {...base} {...p} />;
 export const IconDatabase = (p: LucideProps) => <Grid3x3 {...big} {...p} />;
 export const IconPlug = (p: LucideProps) => <CircleDot {...big} {...p} />;
 export const IconHistory = (p: LucideProps) => <RotateCcw {...big} {...p} />;
+export const IconUndo = (p: LucideProps) => <RotateCcw {...base} {...p} />;
 export const IconSettings = (p: LucideProps) => <Settings {...big} {...p} />;
 
 /// Icon of a relation from its `kind` (introspection).

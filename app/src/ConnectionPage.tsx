@@ -431,7 +431,7 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
         )}
         {opened !== null && (
           <button
-            className="btn small"
+            className="btn small primary"
             disabled={conn.profile.read_only || openedSystem}
             title={newTableNote}
             onClick={() => newTableDraft(connId, opened, engine?.column_types[0] ?? "")}

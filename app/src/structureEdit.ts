@@ -1,7 +1,7 @@
 // Changes to a table definition in the structure editor (§9.5.8). Pure
 // functions on `TableDef`: the store keeps the table as read and the edited
 // copy, the backend compares them and writes the SQL.
-import type { ColumnDef, DdlRequest, FkAction, ForeignKeyOut, IndexDef, TableDef } from "./ipc";
+import type { ColumnDef, DdlRequest, FkAction, ForeignKeyOut, IndexDef, SemanticClass, TableDef } from "./ipc";
 import type { StructEdit } from "./store";
 
 export const sameDef = (a: TableDef, b: TableDef): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -77,13 +77,104 @@ export function removeColumn(def: TableDef, i: number): TableDef {
   return followColumn({ ...def, columns: def.columns.filter((_, j) => j !== i) }, name, null);
 }
 
-/// One place up (-1) or down (+1).
-export function moveColumn(def: TableDef, i: number, delta: -1 | 1): TableDef {
-  const j = i + delta;
-  if (j < 0 || j >= def.columns.length) return def;
+/// The column at `from` goes to `to` (dragged, or one place with the keys).
+export function moveColumn(def: TableDef, from: number, to: number): TableDef {
+  if (to < 0 || to >= def.columns.length || to === from) return def;
   const columns = [...def.columns];
-  [columns[i], columns[j]] = [columns[j], columns[i]];
+  const [c] = columns.splice(from, 1);
+  columns.splice(to, 0, c);
   return { ...def, columns };
+}
+
+/// A dropped column comes back as it was read, after the nearest column
+/// before it that is still there.
+export function restoreColumn(def: TableDef, base: TableDef, origin: number): TableDef {
+  const bi = base.columns.findIndex((c) => c.origin === origin);
+  if (bi < 0) return def;
+  let at = 0;
+  for (let k = bi - 1; k >= 0; k--) {
+    const j = def.columns.findIndex((c) => c.origin === base.columns[k].origin);
+    if (j >= 0) {
+      at = j + 1;
+      break;
+    }
+  }
+  const columns = [...def.columns];
+  columns.splice(at, 0, base.columns[bi]);
+  return { ...def, columns };
+}
+
+/// A changed column back to how it was read (its name too, followed by
+/// the keys).
+export function revertColumn(def: TableDef, i: number, base: TableDef): TableDef {
+  const b = base.columns.find((c) => c.origin === def.columns[i].origin);
+  return b ? setColumn(def, i, b) : def;
+}
+
+export type ColumnState = "new" | "renamed" | "changed" | null;
+
+export function columnState(base: TableDef | null, c: ColumnDef): ColumnState {
+  if (c.origin === null) return "new";
+  const b = base?.columns.find((x) => x.origin === c.origin);
+  if (!b) return null;
+  if (b.name !== c.name) return "renamed";
+  return JSON.stringify(b) !== JSON.stringify(c) ? "changed" : null;
+}
+
+/// What a draft changes, counted for the bar, the sub-tab and the
+/// confirmation. A changed key or index counts once.
+export type StructSummary = {
+  added: number;
+  dropped: number;
+  renamed: number;
+  changed: number;
+  indexes: number;
+  foreignKeys: number;
+  table: number;
+  total: number;
+};
+
+function changedByName<T extends { name: string }>(before: T[], after: T[]): number {
+  const was = new Map(before.map((x) => [x.name, JSON.stringify(x)]));
+  const now = new Set(after.map((x) => x.name));
+  let n = before.filter((x) => !now.has(x.name)).length;
+  for (const x of after) if (was.get(x.name) !== JSON.stringify(x)) n++;
+  return n;
+}
+
+export function summarize(before: TableDef | null, after: TableDef): StructSummary {
+  const s: StructSummary = { added: 0, dropped: 0, renamed: 0, changed: 0, indexes: 0, foreignKeys: 0, table: 0, total: 0 };
+  if (!before) {
+    s.added = after.columns.length;
+    s.indexes = after.indexes.length;
+    s.foreignKeys = after.foreign_keys.length;
+  } else {
+    for (const c of after.columns) {
+      const st = columnState(before, c);
+      if (st === "new") s.added++;
+      else if (st === "renamed") s.renamed++;
+      else if (st === "changed") s.changed++;
+    }
+    const kept = new Set(after.columns.map((c) => c.origin));
+    s.dropped = before.columns.filter((c) => !kept.has(c.origin)).length;
+    const pk = (d: TableDef) => (d.primary_key ? [{ ...d.primary_key, name: "PRIMARY" }] : []);
+    s.indexes = changedByName([...pk(before), ...before.indexes], [...pk(after), ...after.indexes]);
+    s.foreignKeys = changedByName(before.foreign_keys, after.foreign_keys);
+    for (const k of ["name", "comment", "engine", "collation"] as const) if (before[k] !== after[k]) s.table++;
+  }
+  s.total = s.added + s.dropped + s.renamed + s.changed + s.indexes + s.foreignKeys + s.table;
+  return s;
+}
+
+/// The family of a type as written, for its colour (the grid's type
+/// colours). Display only: an unknown name is text.
+export function typeFamily(dataType: string): SemanticClass {
+  const t = dataType.toLowerCase();
+  if (/^(bool|boolean|bit\b|tinyint\(1\))/.test(t)) return "boolean";
+  if (/(int|serial|dec|numeric|float|double|real|money)/.test(t)) return "numeric";
+  if (/(date|time|year|interval)/.test(t)) return "temporal";
+  if (/(json|xml|\[\]|array|hstore|geometry|point)/.test(t)) return "structured";
+  return "text";
 }
 
 /// In the primary key or out of it. A key column is NOT NULL.

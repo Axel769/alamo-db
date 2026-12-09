@@ -18,9 +18,9 @@ import { create } from "zustand";
 import CatalogError from "./CatalogError";
 import { t, useLang } from "./i18n";
 import { ColumnInfoOut, ipc, RelationKind, RelationOut } from "./ipc";
-import { connById, ConnUi, hasDbFilter, profileConns, profileDatabase, rootConnId, useStore } from "./store";
+import { connById, ConnUi, hasDbFilter, openedDbByConn, profileConns, profileDatabase, rootConnId, useStore } from "./store";
 import { connForDatabase, openConnFor } from "./databases";
-import { makePermanent, newTableDraft, openTablePreview } from "./tabs";
+import { makePermanent, newSqlTab, newSqlTabOn, newTableDraft, openTablePreview } from "./tabs";
 import { engineOf } from "./engines";
 import {
   createDatabase,
@@ -32,7 +32,21 @@ import {
   renameTable,
   truncateTable,
 } from "./schemaActions";
-import { IconChevronDown, IconChevronRight, IconRefresh, IconStar, IconX, RelIcon } from "./icons";
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconCode,
+  IconCopy,
+  IconDatabase,
+  IconPlus,
+  IconRefresh,
+  IconSql,
+  IconStar,
+  IconTable,
+  IconTrash,
+  IconX,
+  RelIcon,
+} from "./icons";
 import { connColor } from "./connColor";
 import { dbHasFavs, Favs, FavStar, scopeFavs, useFavorites } from "./favorites";
 import { VirtualRows } from "./virtualRows";
@@ -74,7 +88,9 @@ type MenuTarget =
   /// PG: a database of the server; `connId` once its connection is open.
   | { kind: "database"; root: ConnUi; name: string; mine: boolean; connId: number | undefined }
   | { kind: "schema"; connId: number; name: string; system: boolean }
-  | { kind: "rel"; connId: number; rel: RelationOut };
+  | { kind: "rel"; connId: number; rel: RelationOut }
+  /// The "+ New" button of the tree's head: what to create where one is working.
+  | { kind: "new" };
 
 const useTreeMenu = create<{ menu: ({ x: number; y: number } & MenuTarget) | null }>(() => ({ menu: null }));
 
@@ -84,15 +100,47 @@ function openMenu(e: React.MouseEvent, target: MenuTarget): void {
   useTreeMenu.setState({ menu: { x: e.clientX, y: e.clientY, ...target } });
 }
 
-type MenuItem = { label: string; run: () => void; disabled?: boolean } | "sep";
+type MenuAction = { label: string; run: () => void; disabled?: boolean; icon?: React.ReactNode; danger?: boolean };
+type MenuItem = MenuAction | "sep";
 
-/// The right-click menu of the tree: open, refresh, and the structure
-/// changes (§9.5.8) the node allows. On a read-only profile the changes
-/// are listed, disabled, with the reason on top.
+/// Where "+ New" creates a table: the database or schema of the connection
+/// page in front, or of the active tab. `null`: none is open.
+function workingSchema(): { connId: number; schema: string } | null {
+  const s = useStore.getState();
+  if (s.connPage !== null) {
+    const db = openedDbByConn.get(s.connPage);
+    return db ? { connId: s.connPage, schema: db } : null;
+  }
+  const tab = s.tabs.find((x) => x.id === s.activeTabId);
+  if (!tab || tab.connId === null) return null;
+  if (tab.kind === "table" && tab.table) return { connId: tab.connId, schema: tab.table.schema };
+  const conn = connById(s, tab.connId);
+  // A SQL tab names a database, which is the schema only where databases
+  // are the tree's schemas (MySQL, MariaDB).
+  if (!conn || engineOf(conn.profile.dialect)?.schemas_in_database) return null;
+  const db = tab.db ?? conn.currentDb;
+  return db ? { connId: tab.connId, schema: db } : null;
+}
+
+/// The right-click menu of the tree (and of its "+ New" button): open,
+/// refresh, and the structure changes (§9.5.8) the node allows, those that
+/// destroy last and in red. On a read-only profile the changes are listed,
+/// disabled, with the reason on top.
 function TreeMenu() {
   const menu = useTreeMenu((s) => s.menu);
   const qc = useQueryClient();
-  const connId = menu ? (menu.kind === "conn" ? menu.conn.connId : menu.kind === "database" ? menu.root.connId : menu.connId) : null;
+  const activeConnId = useStore((s) => s.activeConnId);
+  const conns = useStore((s) => s.connections);
+  const working = menu?.kind === "new" ? workingSchema() : null;
+  const connId = !menu
+    ? null
+    : menu.kind === "conn"
+      ? menu.conn.connId
+      : menu.kind === "database"
+        ? menu.root.connId
+        : menu.kind === "new"
+          ? (working?.connId ?? rootConnId(conns, activeConnId))
+          : menu.connId;
   const profile = useStore((s) => (connId !== null ? (connById(s, connId)?.profile ?? null) : null));
   useEffect(() => {
     if (!menu) return;
@@ -107,81 +155,146 @@ function TreeMenu() {
       window.removeEventListener("keydown", onKey);
     };
   }, [menu]);
-  if (!menu || !profile) return null;
+  if (!menu || !profile || connId === null) return null;
   const engine = engineOf(profile.dialect);
   const ro = profile.read_only;
+  const inDb = !!engine?.schemas_in_database;
   const refresh = (id: number, key?: unknown[]) =>
     void qc.invalidateQueries(key ? { queryKey: key } : { predicate: (q) => q.queryKey[1] === id });
+  const newTable = (id: number, schema: string, label = t("New table…")): MenuAction => ({
+    label,
+    icon: <IconTable />,
+    disabled: ro,
+    run: () => newTableDraft(id, schema, engine?.column_types[0] ?? ""),
+  });
+  /// New database (or schema, on PG without the server's databases listed) on a connection.
+  const newContainer = (c: ConnUi): MenuItem =>
+    c.oneDbPerConn || !inDb
+      ? {
+          label: t("New database…"),
+          icon: <IconDatabase />,
+          disabled: ro,
+          run: () => createDatabase(qc, c.connId, !!engine?.column_collation, c.oneDbPerConn),
+        }
+      : { label: t("New schema…"), icon: <IconDatabase />, disabled: ro, run: () => createSchema(qc, c.connId) };
+  const refreshItem = (run: () => void): MenuItem => ({ label: t("Refresh"), icon: <IconRefresh />, run });
+  const copyItem = (name: string): MenuItem => ({
+    label: t("Copy name"),
+    icon: <IconCopy />,
+    run: () => void navigator.clipboard.writeText(name),
+  });
+
+  let head: string;
   const items: MenuItem[] = [];
-  if (menu.kind === "conn") {
+  if (menu.kind === "new") {
+    head = t("New");
+    items.push(
+      working
+        ? newTable(working.connId, working.schema, t("New table in {schema}…", { schema: working.schema }))
+        : { label: t("New table… (open a database first)"), icon: <IconTable />, disabled: true, run: () => {} }
+    );
+    const root = conns.find((c) => c.connId === rootConnId(conns, activeConnId));
+    if (root) items.push(newContainer(root));
+  } else if (menu.kind === "conn") {
     const c = menu.conn;
-    if (c.oneDbPerConn || !engine?.schemas_in_database)
-      items.push({
-        label: t("New database…"),
-        disabled: ro,
-        run: () => createDatabase(qc, c.connId, !!engine?.column_collation, c.oneDbPerConn),
-      });
-    else items.push({ label: t("New schema…"), disabled: ro, run: () => createSchema(qc, c.connId) });
-    items.push("sep", { label: t("Refresh"), run: () => refresh(c.connId) });
+    head = c.profile.name;
+    items.push(newContainer(c), "sep", refreshItem(() => refresh(c.connId)));
   } else if (menu.kind === "database") {
     const { root, name, mine, connId: live } = menu;
-    items.push(
-      { label: t("New schema…"), disabled: ro || live === undefined, run: () => live !== undefined && createSchema(qc, live) },
-      {
-        label: mine ? t("Drop database (it is the profile's)") : t("Drop database…"),
-        disabled: ro || mine,
-        run: () => dropPgDatabase(qc, root.connId, name),
-      }
-    );
-    if (live !== undefined) items.push("sep", { label: t("Refresh"), run: () => refresh(live) });
+    head = name;
+    items.push({
+      label: t("New schema…"),
+      icon: <IconDatabase />,
+      disabled: ro || live === undefined,
+      run: () => live !== undefined && createSchema(qc, live),
+    });
+    if (live !== undefined) items.push("sep", refreshItem(() => refresh(live)));
+    items.push(copyItem(name), "sep", {
+      label: mine ? t("Drop database (it is the profile's)") : t("Drop database…"),
+      icon: <IconTrash />,
+      danger: true,
+      disabled: ro || mine,
+      run: () => dropPgDatabase(qc, root.connId, name),
+    });
   } else if (menu.kind === "schema") {
     const { connId: id, name, system } = menu;
-    const inDb = !!engine?.schemas_in_database;
+    head = name;
     items.push(
+      { ...newTable(id, name), disabled: ro || system },
       {
-        label: t("New table…"),
-        disabled: ro || system,
-        run: () => newTableDraft(id, name, engine?.column_types[0] ?? ""),
-      },
-      {
-        label: inDb ? t("Drop schema…") : t("Drop database…"),
-        disabled: ro || system,
-        run: () => (inDb ? dropSchema(qc, id, name) : dropDatabase(qc, id, name)),
+        label: t("New query here"),
+        icon: <IconSql />,
+        run: () => {
+          if (!inDb) return newSqlTabOn(id, name);
+          useStore.setState({ activeConnId: id });
+          newSqlTab();
+        },
       },
       "sep",
-      { label: t("Refresh"), run: () => refresh(id, ["relations", id, name]) }
+      refreshItem(() => refresh(id, ["relations", id, name])),
+      copyItem(name),
+      "sep",
+      {
+        label: inDb ? t("Drop schema…") : t("Drop database…"),
+        icon: <IconTrash />,
+        danger: true,
+        disabled: ro || system,
+        run: () => (inDb ? dropSchema(qc, id, name) : dropDatabase(qc, id, name)),
+      }
     );
   } else {
     const { connId: id, rel } = menu;
+    head = rel.name;
     const table = rel.kind === "table";
-    items.push({ label: t("Open"), run: () => makePermanent(openTablePreview(id, rel.schema, rel.name)) });
+    items.push({ label: t("Open"), icon: <IconTable />, run: () => makePermanent(openTablePreview(id, rel.schema, rel.name)) });
+    if (table) items.push({ label: t("Rename…"), icon: <IconCode />, disabled: ro, run: () => renameTable(qc, id, rel.schema, rel.name) });
+    items.push("sep", copyItem(rel.name));
     if (table)
       items.push(
         "sep",
-        { label: t("Rename…"), disabled: ro, run: () => renameTable(qc, id, rel.schema, rel.name) },
-        { label: t("Empty…"), disabled: ro, run: () => truncateTable(qc, id, rel.schema, rel.name) },
-        { label: t("Drop…"), disabled: ro, run: () => dropTable(qc, id, rel.schema, rel.name) }
+        {
+          label: t("Empty…"),
+          icon: <IconX />,
+          danger: true,
+          disabled: ro,
+          run: () => void truncateTable(qc, id, rel.schema, rel.name, rel.estimated_rows),
+        },
+        {
+          label: t("Drop…"),
+          icon: <IconTrash />,
+          danger: true,
+          disabled: ro,
+          run: () => void dropTable(qc, id, rel.schema, rel.name, rel.estimated_rows),
+        }
       );
-    items.push("sep", { label: t("Copy name"), run: () => void navigator.clipboard.writeText(rel.name) });
   }
   // Kept inside the window: a node near the bottom opens it upwards.
-  const top = Math.min(menu.y, window.innerHeight - 28 * items.length - 40);
+  const top = Math.min(menu.y, window.innerHeight - 30 * items.length - 60);
   return (
-    <div className="tab-menu" style={{ left: menu.x, top: Math.max(4, top) }} onMouseDown={(e) => e.stopPropagation()}>
-      {ro && <div className="tab-menu-label">{t("Read-only profile: no changes")}</div>}
+    <div
+      className="tab-menu tree-menu"
+      role="menu"
+      aria-label={head}
+      style={{ left: menu.x, top: Math.max(4, top) }}
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      <div className="tab-menu-label">{head}</div>
+      {ro && <div className="tree-menu-note">{t("Read-only profile: no changes")}</div>}
       {items.map((it, i) =>
         it === "sep" ? (
           <div key={i} className="tab-menu-sep" />
         ) : (
           <button
             key={i}
-            className="tab-menu-item"
+            role="menuitem"
+            className={"tab-menu-item" + (it.danger ? " danger" : "")}
             disabled={it.disabled}
             onClick={() => {
               useTreeMenu.setState({ menu: null });
               it.run();
             }}
           >
+            <span className="tree-menu-icon">{it.icon}</span>
             {it.label}
           </button>
         )
@@ -206,6 +319,18 @@ export default function SchemaTree() {
     <aside className="schema-tree">
       <div className="tree-head">
         <span>{t("Schema")}</span>
+        <div className="spacer" />
+        <button
+          className="btn small tree-new"
+          title={t("Create a table, a database or a schema")}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            useTreeMenu.setState((st) => ({ menu: st.menu ? null : { kind: "new", x: r.left, y: r.bottom + 4 } }));
+          }}
+        >
+          <IconPlus /> {t("New")}
+        </button>
         <button
           className="btn small"
           title={t("Reload the tree (the cache is invalidated, nodes reload on demand)")}

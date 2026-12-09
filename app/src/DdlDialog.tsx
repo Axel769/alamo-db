@@ -7,15 +7,19 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { BatchUpdateOut, DdlRequest, ErrorOut, ipc } from "./ipc";
 import { connById, useStore } from "./store";
+import { newSqlTab } from "./tabs";
+import { useCopy } from "./copy";
 import { locale, t, tMsg } from "./i18n";
 import { asErrorOut } from "./errors";
-import { engineOf, transactionalDdl } from "./engines";
+import { engineName, engineOf, transactionalDdl } from "./engines";
 import { ErrorPanel } from "./ResultPane";
 import { ProdTag } from "./ProdTag";
-import { IconX } from "./icons";
+import { IconCheck, IconTrash, IconX } from "./icons";
 import { sqlPieces } from "./editor";
 
 export type DdlField = { key: string; label: string; initial?: string; placeholder?: string };
+/// One line of what a change does, as a chip ("+1 column", "−1 column").
+export type DdlChip = { text: string; tone: "new" | "changed" | "dropped" | "plain" };
 type Values = Record<string, string>;
 
 type DdlAsk = {
@@ -26,8 +30,16 @@ type DdlAsk = {
   /// CASCADE choice.
   build: (values: Values, cascade: boolean) => DdlRequest;
   fields?: DdlField[];
-  /// Something is destroyed: Run waits until this name is typed.
+  /// Under the title: what is at stake ("about 48,000 rows").
+  detail?: string;
+  /// What the change does, counted.
+  summary?: DdlChip[];
+  /// Data that goes with it, said before running.
+  warning?: string;
+  /// Something is destroyed: Run waits until this name is typed, and is
+  /// labelled `runLabel` ("Drop table").
   confirmName?: string;
+  runLabel?: string;
   /// Offer CASCADE (where the engine has it).
   cascade?: boolean;
   /// Right before running: what must be closed first. A message = refused.
@@ -64,6 +76,7 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
   const [error, setError] = useState<ErrorOut | null>(null);
   const [phase, setPhase] = useState<"confirm" | "running" | "done">("confirm");
   const [result, setResult] = useState<BatchUpdateOut | null>(null);
+  const copy = useCopy();
 
   const key = JSON.stringify([values, cascade]);
   useEffect(() => {
@@ -138,28 +151,50 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
   });
 
   const dialect = profile?.dialect ?? "";
+  const danger = ask.confirmName !== undefined;
   const failed = result?.error ? (result.error_index ?? 0) + 1 : 0;
   const text = sql?.map((s) => s + ";").join("\n\n") ?? "";
   const editing = phase === "confirm";
+  const openInTab = () => {
+    useDdl.setState({ ask: null });
+    useStore.setState({ activeConnId: ask.connId });
+    newSqlTab(text);
+  };
   return (
     <div className="dialog-overlay">
-      <div className="dialog update-dialog">
-        <div className="dialog-title">
-          <span>
-            {ask.title}
-            {profile?.is_production && (
-              <>
-                {" "}
-                <ProdTag long />
-              </>
-            )}
-          </span>
-          <button className="btn small dialog-close" disabled={phase === "running"} onClick={close}>
+      <div className={"dialog ddl-dialog" + (danger ? " danger" : "")} role="dialog" aria-label={ask.title}>
+        <div className="ddl-head">
+          {danger && (
+            <span className="ddl-danger-icon" aria-hidden>
+              <IconTrash />
+            </span>
+          )}
+          <div className="ddl-head-text">
+            <h2>{ask.title}</h2>
+            <span className="muted">
+              {ask.detail ?? (profile ? `${profile.name} · ${engineName(dialect)}` : "")}
+            </span>
+          </div>
+          {profile?.is_production && <ProdTag long />}
+          <button
+            className="btn small dialog-close"
+            aria-label={t("Close")}
+            disabled={phase === "running"}
+            onClick={close}
+          >
             <IconX />
           </button>
         </div>
-        <div className="dialog-body">
-          {profile && <div className="update-target muted">{profile.name}</div>}
+        <div className="dialog-body ddl-body">
+          {ask.summary && ask.summary.length > 0 && (
+            <div className="ddl-chips">
+              {ask.summary.map((c, i) => (
+                <span key={i} className={"ddl-chip " + c.tone}>
+                  {c.text}
+                </span>
+              ))}
+            </div>
+          )}
           {ask.fields?.map((f, i) => (
             <label key={f.key} className="form-row">
               {f.label}
@@ -188,13 +223,18 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
           {invalid && (touched || !ask.fields) && <div className="banner neutral">{tMsg(invalid)}</div>}
           {sql && n === 0 && <div className="banner neutral">{t("Nothing to change.")}</div>}
           {sql && n > 0 && (
-            <pre className="ddl-pane update-sql">
+            <pre className="ddl-pane ddl-sql">
               {sqlPieces(text, dialect).map((p, i) => (
                 <span key={i} className={p.cls || undefined}>
                   {p.text}
                 </span>
               ))}
             </pre>
+          )}
+          {ask.warning && phase !== "done" && (
+            <div className="banner warn">
+              <strong>{t("Warning")}</strong> {ask.warning}
+            </div>
           )}
           {n > 1 && editing && !transactionalDdl(dialect) && (
             <div className="banner warn">
@@ -231,13 +271,26 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
             </>
           )}
           {result && !result.error && (
-            <div className="banner ok">
+            <div className="banner ok ddl-done">
+              <IconCheck />
               {n === 1
                 ? t("1 statement executed.")
                 : t("{n} statements executed.", { n: n.toLocaleString(locale()) })}
             </div>
           )}
           <div className="form-actions">
+            {n > 0 && (
+              <>
+                <button className="btn small link" title={copy.error ?? undefined} onClick={() => copy.copy(text)}>
+                  {copy.label(t("Copy SQL"))}
+                </button>
+                {phase !== "running" && (
+                  <button className="btn small link" onClick={openInTab}>
+                    {t("Open in an SQL tab")}
+                  </button>
+                )}
+              </>
+            )}
             <div className="spacer" />
             {phase === "done" ? (
               <button className="btn primary" onClick={close}>
@@ -248,12 +301,8 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
                 <button className="btn" disabled={phase === "running"} onClick={close}>
                   {t("Cancel")}
                 </button>
-                <button
-                  className={ask.confirmName !== undefined ? "btn danger solid" : "btn primary"}
-                  disabled={!ready}
-                  onClick={() => void run()}
-                >
-                  {phase === "running" ? t("Running…") : t("Run")}
+                <button className={danger ? "btn danger solid" : "btn primary"} disabled={!ready} onClick={() => void run()}>
+                  {phase === "running" ? t("Running…") : (ask.runLabel ?? t("Run"))}
                 </button>
               </>
             )}

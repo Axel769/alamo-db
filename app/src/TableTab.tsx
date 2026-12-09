@@ -37,7 +37,7 @@ import WhereInput, { WhereInputHandle } from "./WhereInput";
 import FilterAdd, { FilterAddHandle } from "./FilterAdd";
 import SqlPreview from "./SqlPreview";
 import SortChips from "./SortChips";
-import StructurePane, { StructureBar, structureKey } from "./StructurePane";
+import StructurePane, { draftChanges, StructureBar, structureKey } from "./StructurePane";
 import SortPanel from "./SortPanel";
 import SortMenu, { defaultSortKey } from "./SortMenu";
 import { sortAdd, sortOnly, sortRemove } from "./tableSort";
@@ -643,6 +643,11 @@ export default function TableTab({
             onClick={() => useStore.getState().setSub(tab.id, s.key)}
           >
             {s.key === "ddl" ? s.label : t(s.label)}
+            {s.key === "structure" && tab.structEdit && (
+              <span className="subtab-badge" aria-label={t("{n} unsaved changes", { n: draftChanges(tab) })}>
+                {draftChanges(tab)}
+              </span>
+            )}
           </button>
         ))}
         <div className="spacer" />

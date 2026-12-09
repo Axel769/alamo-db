@@ -3,7 +3,8 @@
 // then says what changed to the catalog cache and to the open tabs.
 import type { QueryClient } from "@tanstack/react-query";
 import { openDdl } from "./DdlDialog";
-import { t } from "./i18n";
+import { locale, t } from "./i18n";
+import { ipc } from "./ipc";
 import { guardUnsaved } from "./pending";
 import { invalidateSchemas, invalidateTable } from "./schemaCache";
 import { closeLoss, closeTab, disconnectConn, releaseTabResults } from "./tabs";
@@ -30,10 +31,36 @@ export function renameTable(qc: QueryClient, connId: number, schema: string, nam
   });
 }
 
-export function truncateTable(qc: QueryClient, connId: number, schema: string, name: string): void {
+/// What goes with a table, said before it goes: its estimated rows and
+/// the foreign keys of other tables that point to it.
+async function tableStakes(qc: QueryClient, connId: number, schema: string, name: string, rows: number | null, fks: boolean) {
+  const parts: string[] = [];
+  if (rows !== null && rows > 0) parts.push(t("About {n} rows.", { n: rows.toLocaleString(locale()) }));
+  if (fks) {
+    try {
+      const all = await qc.fetchQuery({
+        queryKey: ["fks", connId, schema, name],
+        queryFn: () => ipc.schemaForeignKeys(connId, schema, name),
+        staleTime: Infinity,
+      });
+      const n = all.filter(
+        (f) => f.ref_schema === schema && f.ref_table === name && !(f.schema === schema && f.table === name)
+      ).length;
+      if (n > 0) parts.push(n === 1 ? t("1 foreign key points to it.") : t("{n} foreign keys point to it.", { n }));
+    } catch {
+      // Not known: the server says it if they stop the drop.
+    }
+  }
+  parts.push(t("It cannot be undone."));
+  return parts.join(" ");
+}
+
+export async function truncateTable(qc: QueryClient, connId: number, schema: string, name: string, rows: number | null): Promise<void> {
   openDdl({
     connId,
-    title: t("Empty table {name}", { name }),
+    title: t("Empty table {name}?", { name }),
+    detail: await tableStakes(qc, connId, schema, name, rows, false),
+    runLabel: t("Empty table"),
     confirmName: name,
     build: () => ({ kind: "truncate_table", schema, name }),
     onDone: (r) => {
@@ -50,10 +77,12 @@ export function truncateTable(qc: QueryClient, connId: number, schema: string, n
   });
 }
 
-export function dropTable(qc: QueryClient, connId: number, schema: string, name: string): void {
+export async function dropTable(qc: QueryClient, connId: number, schema: string, name: string, rows: number | null): Promise<void> {
   openDdl({
     connId,
-    title: t("Drop table {name}", { name }),
+    title: t("Drop table {name}?", { name }),
+    detail: await tableStakes(qc, connId, schema, name, rows, true),
+    runLabel: t("Drop table"),
     confirmName: name,
     cascade: true,
     build: (_, cascade) => ({ kind: "drop_table", schema, name, cascade }),
@@ -99,7 +128,9 @@ export function createDatabase(qc: QueryClient, connId: number, withCollation: b
 export function dropDatabase(qc: QueryClient, connId: number, name: string): void {
   openDdl({
     connId,
-    title: t("Drop database {name}", { name }),
+    title: t("Drop database {name}?", { name }),
+    detail: t("Every table in it goes, with its data. It cannot be undone."),
+    runLabel: t("Drop database"),
     confirmName: name,
     build: () => ({ kind: "drop_database", name }),
     onDone: (r) => {
@@ -114,7 +145,9 @@ export function dropDatabase(qc: QueryClient, connId: number, name: string): voi
 export function dropPgDatabase(qc: QueryClient, rootId: number, name: string): void {
   openDdl({
     connId: rootId,
-    title: t("Drop database {name}", { name }),
+    title: t("Drop database {name}?", { name }),
+    detail: t("Every table in it goes, with its data. It cannot be undone."),
+    runLabel: t("Drop database"),
     confirmName: name,
     beforeRun: async () => {
       const s = useStore.getState();
@@ -151,7 +184,9 @@ export function createSchema(qc: QueryClient, connId: number): void {
 export function dropSchema(qc: QueryClient, connId: number, name: string): void {
   openDdl({
     connId,
-    title: t("Drop schema {name}", { name }),
+    title: t("Drop schema {name}?", { name }),
+    detail: t("Every table in it goes, with its data. It cannot be undone."),
+    runLabel: t("Drop schema"),
     confirmName: name,
     cascade: true,
     build: (_, cascade) => ({ kind: "drop_schema", name, cascade }),
