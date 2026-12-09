@@ -11,7 +11,7 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
-## Unreleased
+## [0.1.0-alpha.23] - 2026-12-09
 
 - Table tab: the Structure view shows the indexes and the foreign keys (with their ON DELETE and ON UPDATE rules) under the columns, and for each column whether it is auto increment, its comment and, on MySQL and MariaDB, its collation, plus the table's engine, collation and comment. Generated columns show their expression.
 - Table tab: the Structure view is editable. Columns (name, type, not null, default, auto increment, comment, collation, order where the engine allows it), the primary key, indexes, foreign keys and the table's name, comment, engine and collation change in place; the SQL to run is shown live beside the editor, and Save (⌘S) shows it again, with a count of what changes, before running it. Changed, new and dropped columns are marked in place (a dropped one stays struck through until Save, with Restore), each changed column can be put back as it was, columns move by dragging ⋮⋮ or with the arrow keys, and the Structure sub-tab shows how many changes wait. On PostgreSQL the change runs in one transaction; on MySQL and MariaDB, where DDL cannot be rolled back, the outcome says which statements were applied.
