@@ -13,8 +13,16 @@ import {
   CompletionResult,
 } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, toggleComment } from "@codemirror/commands";
-import { sql, PostgreSQL, SQLNamespace } from "@codemirror/lang-sql";
-import { ensureSyntaxTree, getIndentUnit, HighlightStyle, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { keywordCompletionSource, PostgreSQL, schemaCompletionSource, SQLNamespace } from "@codemirror/lang-sql";
+import {
+  ensureSyntaxTree,
+  getIndentUnit,
+  HighlightStyle,
+  indentUnit,
+  LanguageSupport,
+  syntaxHighlighting,
+  syntaxTree,
+} from "@codemirror/language";
 import { highlightTree, tags } from "@lezer/highlight";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { completionSpace } from "./completionSpace";
@@ -441,14 +449,25 @@ let catalogCover: CatalogCover = { schemas: new Set(), whole: false };
 let catalogVersion = 0;
 
 function langExt(): Extension {
-  const s = sql({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema });
-  // The "bare" columns (see columnSource) are added to the lang-sql source
-  // on the same language: the results merge in the popup.
+  // lang-sql's parts, not `sql()`: its keyword source stays quiet only right
+  // after the dot, so `s.lat` ranked LATERAL and COLLATE above the columns
+  // of `s`. After `qualifier.` only names of that qualifier make sense.
+  const language = langDialect.language;
+  const keywords = keywordCompletionSource(langDialect);
+  // The "bare" columns (see columnSource) are added on the same language:
+  // the results merge in the popup.
   return [
-    s,
-    s.language.data.of({ autocomplete: columnSource }),
-    s.language.data.of({ autocomplete: tablesSource }),
-    s.language.data.of({ autocomplete: functionSource(() => nameSyntax) }),
+    new LanguageSupport(language),
+    language.data.of({
+      autocomplete: schemaCompletionSource({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema }),
+    }),
+    language.data.of({
+      autocomplete: (context: CompletionContext) =>
+        qualifierAt(context.state, context.pos) === null ? keywords(context) : null,
+    }),
+    language.data.of({ autocomplete: columnSource }),
+    language.data.of({ autocomplete: tablesSource }),
+    language.data.of({ autocomplete: functionSource(() => nameSyntax) }),
   ];
 }
 
