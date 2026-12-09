@@ -45,6 +45,7 @@ impl Driver for MyDriver {
             sql_syntax: "mysql",
             // MariaDB is recognised at the handshake; the capabilities are the same.
             capabilities: MyDialect::default().capabilities(),
+            column_types: MyDialect::default().column_types(),
         }
     }
 

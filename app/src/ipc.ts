@@ -489,6 +489,17 @@ export type EngineOut = {
   sql_syntax: string;
   can_change_database_in_session: boolean;
   transactional_ddl: boolean;
+  /// Structure editor (§9.5.8): columns can be placed anywhere (AFTER/FIRST).
+  column_order: boolean;
+  /// Engine and default collation per table.
+  table_options: boolean;
+  column_collation: boolean;
+  /// Schemas are created inside a database, apart from it (PG).
+  schemas_in_database: boolean;
+  /// DROP … CASCADE exists.
+  drop_cascade: boolean;
+  /// Common column types offered while typing one.
+  column_types: string[];
 };
 
 // Export and formatted copy (decision 11) — mirroring alamo-session/export.rs.

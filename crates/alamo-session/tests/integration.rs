@@ -851,6 +851,168 @@ async fn table_structure_postgres() {
     run_setup(&session, "DROP TABLE ts_child, ts_parent").await;
 }
 
+/// Runs the statements a dialect wrote for a structure change, one by one.
+async fn run_ddl(
+    session: &Session,
+    dialect: &dyn alamo_core::Dialect,
+    req: alamo_core::schema_edit::DdlRequest,
+) {
+    for sql in dialect.ddl(&req).expect("ddl") {
+        run_ok(session, &sql).await;
+    }
+}
+
+/// The SQL of each structure change is applied for real and the table read
+/// back: what the editor sends is what the server ends up with.
+#[tokio::test]
+async fn structure_edits_round_trip_postgres() {
+    use alamo_core::schema_edit::{ColumnDef, DdlRequest, FkAction, IndexDef, KeyDef, TableDef};
+    use alamo_core::schema_info::ForeignKey;
+    use alamo_core::Dialect;
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let d = alamo_driver_postgres::PgDialect::default();
+    run_setup(
+        &session,
+        "DROP TABLE IF EXISTS rt_child, rt_child2, rt_parent;
+         CREATE TABLE rt_parent (id int PRIMARY KEY);",
+    )
+    .await;
+    let col = |name: &str, ty: &str| ColumnDef {
+        origin: None,
+        name: name.into(),
+        data_type: ty.into(),
+        nullable: true,
+        default: None,
+        auto_increment: false,
+        generated: None,
+        on_update: None,
+        comment: None,
+        collation: None,
+    };
+    let mut id = col("id", "integer");
+    id.nullable = false;
+    id.auto_increment = true;
+    let mut code = col("code", "text");
+    code.default = Some("'it''s'".into());
+    code.comment = Some("the code".into());
+    let new = TableDef {
+        schema: "public".into(),
+        name: "rt_child".into(),
+        columns: vec![id, code, col("parent_id", "integer")],
+        primary_key: Some(KeyDef {
+            name: String::new(),
+            columns: vec!["id".into()],
+        }),
+        indexes: vec![IndexDef {
+            name: "rt_child_code".into(),
+            columns: vec!["code".into()],
+            unique: true,
+            method: None,
+            constraint: false,
+            advanced: false,
+            definition: String::new(),
+        }],
+        foreign_keys: vec![ForeignKey {
+            name: "rt_child_parent".into(),
+            schema: "public".into(),
+            table: "rt_child".into(),
+            columns: vec!["parent_id".into()],
+            ref_schema: "public".into(),
+            ref_table: "rt_parent".into(),
+            ref_columns: vec!["id".into()],
+            on_delete: FkAction::Cascade,
+            on_update: FkAction::NoAction,
+        }],
+        comment: Some("children".into()),
+        engine: None,
+        collation: None,
+    };
+    run_ddl(&session, &d, DdlRequest::CreateTable(new)).await;
+    let read = || async {
+        session
+            .table_structure("public", "rt_child")
+            .await
+            .expect("table_structure")
+    };
+    let before = read().await.expect("created");
+    assert_eq!(before.comment.as_deref(), Some("children"));
+    assert!(before.columns[0].auto_increment);
+    assert_eq!(before.columns[1].comment.as_deref(), Some("the code"));
+    assert!(before.columns[1]
+        .default
+        .as_deref()
+        .unwrap()
+        .starts_with("'it''s'"));
+    assert!(before
+        .indexes
+        .iter()
+        .any(|i| i.name == "rt_child_code" && i.unique));
+    assert_eq!(before.foreign_keys[0].on_delete, FkAction::Cascade);
+
+    // Rename, retype, not null + default, a new column with a comment, an
+    // index made plain, the key's rule changed, the table renamed.
+    let mut after = before.clone();
+    after.columns[1].name = "label".into();
+    after.indexes[0].columns = vec!["label".into()];
+    after.indexes[0].unique = false;
+    after.columns[2].data_type = "bigint".into();
+    after.columns[2].nullable = false;
+    after.columns[2].default = Some("0".into());
+    let mut extra = col("note", "character varying(20)");
+    extra.comment = Some("free text".into());
+    after.columns.push(extra);
+    after.foreign_keys[0].on_delete = FkAction::SetNull;
+    after.foreign_keys[0].columns = vec!["parent_id".into()];
+    after.comment = None;
+    after.name = "rt_child2".into();
+    run_ddl(&session, &d, DdlRequest::alter(before.clone(), after)).await;
+    assert!(read().await.is_none(), "renamed away");
+    let t = session
+        .table_structure("public", "rt_child2")
+        .await
+        .expect("table_structure")
+        .expect("renamed");
+    let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "label", "parent_id", "note"]);
+    assert_eq!(t.columns[1].comment.as_deref(), Some("the code"));
+    assert_eq!(t.columns[2].data_type, "bigint");
+    assert!(!t.columns[2].nullable);
+    assert_eq!(t.columns[2].default.as_deref(), Some("0"));
+    assert_eq!(t.columns[3].comment.as_deref(), Some("free text"));
+    let ix = t
+        .indexes
+        .iter()
+        .find(|i| i.name == "rt_child_code")
+        .unwrap();
+    assert!(!ix.unique && ix.columns == ["label"]);
+    assert_eq!(t.foreign_keys[0].on_delete, FkAction::SetNull);
+    assert!(t.comment.is_none());
+    // Read again and changed nothing: no SQL at all.
+    assert!(d
+        .ddl(&DdlRequest::alter(t.clone(), t.clone()))
+        .unwrap()
+        .is_empty());
+
+    run_ddl(
+        &session,
+        &d,
+        DdlRequest::DropTable {
+            schema: "public".into(),
+            name: "rt_parent".into(),
+            cascade: true,
+        },
+    )
+    .await;
+    let t = session
+        .table_structure("public", "rt_child2")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(t.foreign_keys.is_empty(), "CASCADE dropped the key");
+    run_setup(&session, "DROP TABLE rt_child2").await;
+}
+
 #[tokio::test]
 async fn introspection_runs_while_execution_streams() {
     // §3: introspection has its own connection — it must answer even
@@ -2687,6 +2849,7 @@ async fn table_structure_mysql() {
              flag bit(1) DEFAULT b'1',
              twice int AS (qty * 2) STORED,
              note varchar(5) DEFAULT NULL,
+             doc json,
              parent_id int,
              PRIMARY KEY (id),
              UNIQUE KEY ts_child_code (code),
@@ -2735,6 +2898,9 @@ async fn table_structure_mysql() {
     assert!(twice.stored && twice.expression.contains("qty"));
     assert!(col("twice").default.is_none());
     assert!(col("note").default.is_none());
+    // MariaDB keeps JSON as longtext with a check: read as json on both.
+    assert_eq!(col("doc").data_type, "json");
+    assert!(col("doc").collation.is_none());
 
     let pk = t.primary_key.as_ref().expect("pk");
     assert_eq!(pk.columns, ["id"]);
@@ -2753,6 +2919,135 @@ async fn table_structure_mysql() {
         (FkAction::Cascade, FkAction::SetNull)
     );
     run_setup(&session, "DROP TABLE ts_child, ts_parent").await;
+}
+
+#[tokio::test]
+async fn structure_edits_round_trip_mysql() {
+    use alamo_core::schema_edit::{ColumnDef, DdlRequest, FkAction, IndexDef, KeyDef, TableDef};
+    use alamo_core::schema_info::ForeignKey;
+    use alamo_core::Dialect;
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    let d = alamo_driver_mysql::MyDialect::default();
+    for sql in [
+        "DROP TABLE IF EXISTS rt_child, rt_child2, rt_parent",
+        "CREATE TABLE rt_parent (id int PRIMARY KEY)",
+    ] {
+        run_setup(&session, sql).await;
+    }
+    let col = |name: &str, ty: &str| ColumnDef {
+        origin: None,
+        name: name.into(),
+        data_type: ty.into(),
+        nullable: true,
+        default: None,
+        auto_increment: false,
+        generated: None,
+        on_update: None,
+        comment: None,
+        collation: None,
+    };
+    let mut id = col("id", "int");
+    id.nullable = false;
+    id.auto_increment = true;
+    let mut code = col("code", "varchar(20)");
+    code.default = Some("'it''s'".into());
+    code.comment = Some("the code".into());
+    code.collation = Some("utf8mb4_bin".into());
+    let mut at = col("at", "timestamp");
+    at.default = Some("CURRENT_TIMESTAMP".into());
+    at.on_update = Some("CURRENT_TIMESTAMP".into());
+    let new = TableDef {
+        schema: "alamo_bench".into(),
+        name: "rt_child".into(),
+        columns: vec![id, code, at, col("parent_id", "int")],
+        primary_key: Some(KeyDef {
+            name: "PRIMARY".into(),
+            columns: vec!["id".into()],
+        }),
+        indexes: vec![IndexDef {
+            name: "rt_child_code".into(),
+            columns: vec!["code".into()],
+            unique: true,
+            method: None,
+            constraint: false,
+            advanced: false,
+            definition: String::new(),
+        }],
+        foreign_keys: vec![ForeignKey {
+            name: "rt_child_parent".into(),
+            schema: "alamo_bench".into(),
+            table: "rt_child".into(),
+            columns: vec!["parent_id".into()],
+            ref_schema: "alamo_bench".into(),
+            ref_table: "rt_parent".into(),
+            ref_columns: vec!["id".into()],
+            on_delete: FkAction::Cascade,
+            on_update: FkAction::NoAction,
+        }],
+        comment: Some("children".into()),
+        engine: Some("InnoDB".into()),
+        collation: None,
+    };
+    run_ddl(&session, &d, DdlRequest::CreateTable(new)).await;
+    let read = |name: &'static str| {
+        let session = &session;
+        async move {
+            session
+                .table_structure("alamo_bench", name)
+                .await
+                .expect("table_structure")
+        }
+    };
+    let before = read("rt_child").await.expect("created");
+    assert_eq!(before.comment.as_deref(), Some("children"));
+    assert_eq!(before.columns[1].default.as_deref(), Some("'it''s'"));
+    assert_eq!(before.columns[1].collation.as_deref(), Some("utf8mb4_bin"));
+    assert!(before.columns[2].on_update.is_some());
+    assert_eq!(before.foreign_keys[0].on_delete, FkAction::Cascade);
+
+    // Rename a column and move another before it, after the renamed one's
+    // new name; a new column in between; nothing else of `code` (default,
+    // comment, collation) or `at` (ON UPDATE) may be lost.
+    let mut after = before.clone();
+    after.columns[1].name = "label".into();
+    after
+        .indexes
+        .iter_mut()
+        .find(|i| i.name == "rt_child_code")
+        .unwrap()
+        .columns = vec!["label".into()];
+    let parent = after.columns.remove(3);
+    after.columns.insert(1, parent);
+    let mut note = col("note", "varchar(5)");
+    note.comment = Some("free".into());
+    after.columns.insert(3, note);
+    after.foreign_keys[0].on_delete = FkAction::SetNull;
+    after.comment = Some("renamed".into());
+    after.name = "rt_child2".into();
+    run_ddl(&session, &d, DdlRequest::alter(before.clone(), after)).await;
+    assert!(read("rt_child").await.is_none());
+    let t = read("rt_child2").await.expect("renamed");
+    let names: Vec<&str> = t.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "parent_id", "label", "note", "at"]);
+    assert_eq!(t.columns[2].default.as_deref(), Some("'it''s'"));
+    assert_eq!(t.columns[2].comment.as_deref(), Some("the code"));
+    assert_eq!(t.columns[2].collation.as_deref(), Some("utf8mb4_bin"));
+    assert!(t.columns[4].on_update.is_some());
+    assert_eq!(t.columns[3].comment.as_deref(), Some("free"));
+    assert_eq!(t.foreign_keys[0].on_delete, FkAction::SetNull);
+    assert_eq!(t.comment.as_deref(), Some("renamed"));
+    assert!(t
+        .indexes
+        .iter()
+        .any(|i| i.name == "rt_child_code" && i.columns == ["label"]));
+    assert!(d
+        .ddl(&DdlRequest::alter(t.clone(), t.clone()))
+        .unwrap()
+        .is_empty());
+    for sql in ["DROP TABLE rt_child2", "DROP TABLE rt_parent"] {
+        run_setup(&session, sql).await;
+    }
 }
 
 #[tokio::test]

@@ -2616,6 +2616,13 @@ struct EngineOut {
     can_change_database_in_session: bool,
     /// §9.7.1: false on MySQL — rollback does not save you from DDL.
     transactional_ddl: bool,
+    /// Structure editor (§9.5.8): what the engine lets the user change.
+    column_order: bool,
+    table_options: bool,
+    column_collation: bool,
+    schemas_in_database: bool,
+    drop_cascade: bool,
+    column_types: &'static [&'static str],
 }
 
 /// The engines of this build (§2.2): the connection dialog lists them.
@@ -2636,6 +2643,12 @@ fn engines(state: State<'_, AppState>) -> Vec<EngineOut> {
             sql_syntax: e.sql_syntax,
             can_change_database_in_session: e.capabilities.can_change_database_in_session,
             transactional_ddl: e.capabilities.transactional_ddl,
+            column_order: e.capabilities.column_order,
+            table_options: e.capabilities.table_options,
+            column_collation: e.capabilities.column_collation,
+            schemas_in_database: e.capabilities.schemas_in_database,
+            drop_cascade: e.capabilities.drop_cascade,
+            column_types: e.column_types,
         })
         .collect()
 }

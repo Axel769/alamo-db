@@ -10,6 +10,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ddl;
 pub mod dialect;
 pub mod error;
 pub mod execute;

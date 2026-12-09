@@ -77,6 +77,8 @@ pub struct EngineInfo {
     /// The dialect's, before any connection: the entries that depend on the
     /// connection (`can_cancel`) are only known on a session.
     pub capabilities: Capabilities,
+    /// Common column types the structure editor offers (§9.5.8).
+    pub column_types: &'static [&'static str],
 }
 
 /// Where to connect, from a profile: the app knows the profiles, the driver
@@ -368,6 +370,7 @@ mod tests {
                 tls_modes: &[],
                 sql_syntax: self.0,
                 capabilities: PgDialect::default().capabilities(),
+                column_types: &[],
             }
         }
         fn conn_string(&self, _: &ConnectTarget<'_>) -> String {

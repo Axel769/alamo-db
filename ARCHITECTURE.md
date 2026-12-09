@@ -1178,6 +1178,24 @@ adds a second way of saving to learn.
 - **Indexes the column list cannot describe** (expressions, prefixes, descending
   parts, `WHERE`, `INCLUDE`) are `advanced`: shown with their definition and
   droppable, never rebuilt.
+- **SQL per dialect** (`Dialect::ddl`, from a `DdlRequest`): the compare and the
+  checks (names, keys on existing columns) are shared in `schema_edit`, each driver
+  writes the statements. A changed index, primary key or foreign key is dropped and
+  added again. The changes of a table go into **one `ALTER TABLE`** where the
+  engine allows it, so a large table is rebuilt once, not once per column:
+  - PostgreSQL: `DROP INDEX`, the `RENAME COLUMN`s (they cannot share an `ALTER
+    TABLE`), one `ALTER TABLE` with the rest (a type change adds `USING col::type`),
+    `CREATE INDEX`, `COMMENT ON`, the table rename last. Columns cannot be
+    reordered: new ones go at the end (`Capabilities::column_order` false).
+  - MySQL/MariaDB: `CHANGE COLUMN` with the whole definition and `FIRST`/`AFTER`
+    only where the column is not already in place. Foreign keys dropped in an
+    `ALTER TABLE` before the main one and added in one after it: dropping and
+    adding a key with the same name in one statement is refused. MariaDB's JSON
+    (`longtext` plus a `json_valid` check named after the column) is read as
+    `json`, or a `CHANGE COLUMN` would drop the check.
+- What the editor may show per engine comes from `Capabilities` (`column_order`,
+  `table_options`, `column_collation`, `schemas_in_database`, `drop_cascade`) and
+  the type suggestions from `Dialect::column_types`, both sent with the engine list.
 
 ### 9.6 Colouring by data type
 

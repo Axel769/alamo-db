@@ -9,6 +9,7 @@
 use crate::column::ColumnKind;
 use crate::error::{DbError, ErrorCategory};
 use crate::meta::{NativeType, SemanticClass};
+use crate::schema_edit::{DdlError, DdlRequest};
 
 /// What the dialect — and the concrete connection — can do.
 ///
@@ -69,6 +70,19 @@ pub struct Capabilities {
     /// only the failed statement. Where true, a script that goes on after an
     /// error (§6.4) puts a savepoint before each statement of a transaction.
     pub error_aborts_txn: bool,
+    /// A column can be placed anywhere in the table (`AFTER`/`FIRST`,
+    /// MySQL/MariaDB). Without it new columns go at the end and the order
+    /// cannot change (PG).
+    pub column_order: bool,
+    /// Storage engine and default collation per table (MySQL/MariaDB).
+    pub table_options: bool,
+    /// Collation per column in the structure editor (MySQL/MariaDB).
+    pub column_collation: bool,
+    /// Schemas live inside a database and are created apart from it (PG).
+    /// On MySQL/MariaDB a schema is a database.
+    pub schemas_in_database: bool,
+    /// `DROP … CASCADE` also drops what depends on the object (PG).
+    pub drop_cascade: bool,
 }
 
 pub trait Dialect: Send + Sync {
@@ -101,4 +115,11 @@ pub trait Dialect: Send + Sync {
     fn type_display(&self, native: &NativeType) -> String;
 
     fn classify_error(&self, error: &DbError) -> ErrorCategory;
+
+    /// The SQL of a structure change (§9.5.8), one statement per entry, in
+    /// the order to run them. The preview shows exactly these.
+    fn ddl(&self, req: &DdlRequest) -> Result<Vec<String>, DdlError>;
+
+    /// Common column types, offered while the user types one (§9.5.8).
+    fn column_types(&self) -> &'static [&'static str];
 }

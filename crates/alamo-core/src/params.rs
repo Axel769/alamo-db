@@ -305,6 +305,15 @@ mod tests {
         fn classify_error(&self, _: &DbError) -> ErrorCategory {
             unimplemented!()
         }
+        fn ddl(
+            &self,
+            _: &crate::schema_edit::DdlRequest,
+        ) -> Result<Vec<String>, crate::schema_edit::DdlError> {
+            unimplemented!()
+        }
+        fn column_types(&self) -> &'static [&'static str] {
+            unimplemented!()
+        }
     }
 
     #[test]

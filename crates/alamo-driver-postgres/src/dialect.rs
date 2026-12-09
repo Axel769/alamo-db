@@ -4,6 +4,7 @@ use alamo_core::column::ColumnKind;
 use alamo_core::dialect::{Capabilities, Dialect};
 use alamo_core::error::{DbError, ErrorCategory, ErrorCode};
 use alamo_core::meta::{NativeType, SemanticClass};
+use alamo_core::schema_edit::{DdlError, DdlRequest};
 
 use crate::oid;
 
@@ -60,7 +61,43 @@ impl Dialect for PgDialect {
             reports_error_position: true,
             async_notices: true,
             server_side_timeout: true,
+            column_order: false,
+            table_options: false,
+            column_collation: false,
+            schemas_in_database: true,
+            drop_cascade: true,
         }
+    }
+
+    fn ddl(&self, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
+        crate::ddl::ddl(self, req)
+    }
+
+    fn column_types(&self) -> &'static [&'static str] {
+        &[
+            "integer",
+            "bigint",
+            "smallint",
+            "numeric(12,2)",
+            "real",
+            "double precision",
+            "boolean",
+            "text",
+            "character varying(255)",
+            "character(1)",
+            "date",
+            "timestamp without time zone",
+            "timestamp with time zone",
+            "time without time zone",
+            "interval",
+            "uuid",
+            "jsonb",
+            "json",
+            "bytea",
+            "inet",
+            "integer[]",
+            "text[]",
+        ]
     }
 
     fn quote_identifier(&self, ident: &str) -> String {

@@ -303,7 +303,7 @@ pub async fn table_structure(
         .await
         .map_err(MyError::from)
         .and_then(rows_as)?;
-    let columns = rows
+    let mut columns: Vec<ColumnDef> = rows
         .into_iter()
         .enumerate()
         .map(
@@ -337,6 +337,10 @@ pub async fn table_structure(
             },
         )
         .collect();
+
+    if mariadb {
+        mariadb_json_columns(conn, schema, table, &mut columns).await?;
+    }
 
     let rows: Vec<IndexRow> = conn
         .exec::<Row, _, _>(
@@ -415,6 +419,38 @@ pub async fn table_structure(
         engine,
         collation,
     }))
+}
+
+/// MariaDB stores `JSON` as `longtext` with a `json_valid` check named after
+/// the column. Read back as `json`: a `CHANGE COLUMN` with `longtext` would
+/// drop the check, one with `json` writes it again.
+async fn mariadb_json_columns(
+    conn: &mut Conn,
+    schema: &str,
+    table: &str,
+    columns: &mut [ColumnDef],
+) -> Result<(), MyError> {
+    let checks: Vec<(String, String)> = conn
+        .exec::<Row, _, _>(
+            "SELECT constraint_name, check_clause
+             FROM information_schema.check_constraints
+             WHERE constraint_schema = ? AND table_name = ? AND level = 'Column'",
+            (schema, table),
+        )
+        .await
+        .map_err(MyError::from)
+        .and_then(rows_as)?;
+    for c in columns.iter_mut() {
+        let json_check = format!("json_valid({})", quote_ident(&c.name));
+        if checks
+            .iter()
+            .any(|(n, clause)| *n == c.name && *clause == json_check)
+        {
+            c.data_type = "json".into();
+            c.collation = None;
+        }
+    }
+    Ok(())
 }
 
 /// Writes the parts collected for the last index into its definition.

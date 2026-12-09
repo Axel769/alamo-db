@@ -43,6 +43,7 @@ impl Driver for PgDriver {
             ],
             sql_syntax: "postgres",
             capabilities: PgDialect::default().capabilities(),
+            column_types: PgDialect::default().column_types(),
         }
     }
 
