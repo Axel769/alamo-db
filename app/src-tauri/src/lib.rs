@@ -50,7 +50,7 @@ pub struct Extensions {
     pub plugins: Vec<Box<dyn tauri::plugin::Plugin<tauri::Wry>>>,
 }
 
-/// M3.5: several connections open at once (DBeaver model). Each `Session`
+/// M3.5: several connections open at once. Each `Session`
 /// is self-contained (result registry, introspection connection); only the
 /// id → session map lives here. Ids are never reused.
 pub struct AppState {
@@ -3777,7 +3777,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
         builder = builder.plugin_boxed(plugin);
     }
     // Size, position and maximized state of the window across launches, as
-    // in DataGrip and DBeaver. Not in e2e (same config folder as the everyday
+    // in any desktop tool. Not in e2e (same config folder as the everyday
     // app) nor in M0 auto mode (the measurements need the fixed config size).
     let remember_window = cfg!(not(feature = "e2e")) && !auto_mode_flag();
     if remember_window {

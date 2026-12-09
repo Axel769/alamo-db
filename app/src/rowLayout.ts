@@ -1,6 +1,6 @@
 // Rows of the table tab's grid: the rows of the view with the new (unsaved)
-// rows among them, each right below the row it was added under, like
-// DBeaver. Pure index arithmetic, called for every painted cell: no
+// rows among them, each right below the row it was added under.
+// Pure index arithmetic, called for every painted cell: no
 // allocation per call, a binary search over the new rows only.
 
 /// Where a new row goes: below view row `after` (-1 = at the top), at

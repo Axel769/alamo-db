@@ -3,7 +3,7 @@
 // would mean a cascade of re-renders on every scroll.
 //
 // M2: execution state is PER TAB (§9.5, single bar).
-// M3.5 (DBeaver model): several connections open together, every tab bound
+// M3.5: several connections open together, every tab bound
 // to its own via `connId`. The "one execution at a time" constraint is PER
 // connection (single sticky per session, §3): it is derived from the tabs'
 // `running` flags, no global counter.
@@ -48,7 +48,7 @@ export type StatementUi = {
   pinned?: boolean;
 };
 
-/// A result kept when its tab ran again (§9.5.7), as in DBeaver: its
+/// A result kept when its tab ran again (§9.5.7): its
 /// result set stays alive in the backend until it is unpinned or the tab
 /// closes. `sql`: its statement as it ran.
 export type PinnedResult = { id: number; st: StatementUi; sql: string; ranAt: number };
@@ -252,12 +252,12 @@ export type TabUi = {
   /// Cells modified in the grid and not yet saved (table tab): they are all
   /// written together with Save / Cmd+S.
   pending: PendingEdits;
-  /// New rows ("+ Row" / "Duplicate", like DBeaver) not yet saved: each
+  /// New rows ("+ Row" / "Duplicate") not yet saved: each
   /// right below the row it was added under (`rowLayout`), they become
   /// INSERTs with Save, after the UPDATEs. In screen order (`after`
   /// non-decreasing).
   newRows: NewRow[];
-  /// Rows marked for deletion (Del / "Delete", like DBeaver), not yet
+  /// Rows marked for deletion (Del / "Delete"), not yet
   /// saved: by PK id (`pendingRowId`) → key. They become DELETEs with Save,
   /// before everything else.
   deleted: Record<string, CellAssign[]>;

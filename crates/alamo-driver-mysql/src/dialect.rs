@@ -133,7 +133,7 @@ impl Dialect for MyDialect {
             // offset: tz=false for both, the difference stays in the
             // type_display.
             tc::DATETIME | tc::TIMESTAMP => ColumnKind::TimestampMicros { tz: false },
-            // BIT(1..64) is a number for the user (DBeaver shows 0/1): on
+            // BIT(1..64) is a number for the user (0/1): on
             // the wire it is a big-endian byte string, `push_value` decodes
             // it (`bit_of`), not the text parser.
             tc::BIT => ColumnKind::U64,

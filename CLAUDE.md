@@ -5,7 +5,7 @@ Dominant criterion: **performance on large result sets**.
 
 Alamo DB is a **professional tool for developers**, used by a team on Windows, macOS
 and Linux against real servers, not a side project that runs on one Mac. Every
-change is judged as in DataGrip or DBeaver: it works on every OS and on servers with
+change is judged as in a professional database tool: it works on every OS and on servers with
 limits (connections, privileges, thousands of tables), failures say what happened and
 what to do in the user's words, with the technical detail one click away and
 copyable, and nothing important hides behind a tooltip or a hover.

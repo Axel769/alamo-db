@@ -2,7 +2,7 @@
 //! found by the dialect's lexer — never inside strings, quoted names,
 //! comments or dollar-quoted bodies, never the `::` cast of PostgreSQL — and
 //! replaced by the values the user typed, as literals quoted by the dialect.
-//! The replacement is textual, as in DBeaver: it works for every statement
+//! The replacement is textual: it works for every statement
 //! and every engine, DDL included, where bound parameters would not.
 
 use std::collections::HashMap;

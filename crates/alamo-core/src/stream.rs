@@ -104,7 +104,7 @@ pub enum StreamControl {
     /// grants another increment.
     Resume,
     /// Scroll to the bottom of the grid: another `pause_after_rows` rows, then
-    /// paused again (pages on demand, like DBeaver).
+    /// paused again (pages on demand).
     ResumeRows,
     Stop(StopReason),
 }

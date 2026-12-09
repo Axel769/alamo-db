@@ -30,7 +30,7 @@ import { isMac, isSelectAll, isTextField, keyHint, selectAllScope, useAction } f
 import { ExportDialog } from "./ExportDialog";
 
 const HEADER_HEIGHT = 28;
-/// Right end of the header that sorts (like DBeaver's arrows): a click
+/// Right end of the header that sorts (the arrows): a click
 /// there sorts, a click on the rest of the header selects the column.
 const SORT_ZONE = 24;
 /// Right end of a foreign-key cell with the link arrow: a click there opens
@@ -122,7 +122,7 @@ type Props = {
   /// Brings on screen and selects a cell (row `rows + i` for the new ones):
   /// the row just added. Different `nonce` = new request.
   focusCell?: { col: number; row: number; nonce: number };
-  /// Row actions of the table tab, like DBeaver: rows in the caller's
+  /// Row actions of the table tab: rows in the caller's
   /// coordinates (view for the real ones, `rows + i` for the new ones).
   /// Keys: ⌥Insert adds, ⌃⌥Insert duplicates, Delete (or ⌥Delete) deletes;
   /// ⇧Delete sets NULL, the old Delete.
@@ -194,7 +194,7 @@ const selectedRects = (cur: NonNullable<GridSelection["current"]>): readonly Rec
 const inRect = (r: Rectangle, col: number, row: number) =>
   col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
 
-/// Text of a sparse selection (like DBeaver): one line per row from `from`
+/// Text of a sparse selection: one line per row from `from`
 /// to `to` with at least one selected cell, the columns side by side; a
 /// cell outside the selection copies empty.
 function sparseLines(
@@ -426,7 +426,7 @@ export default function GridView({
     [connId, resultId, cache]
   );
 
-  // Header menu, like DBeaver: opened by the sort zone at the right end of
+  // Header menu: opened by the sort zone at the right end of
   // the header and by the right click (decision 10); a click never sorts by
   // itself. Table tab: the caller's menu (server-side sort, filter). SQL tab:
   // ours, with the local sort.
@@ -543,7 +543,7 @@ export default function GridView({
     },
     [onPasteCells, modelRuns]
   );
-  /// Columns selected from the header (like DBeaver): the same value on
+  /// Columns selected from the header: the same value on
   /// every row on screen of each one, new rows included.
   const editColumns = useCallback(
     (cols: CompactSelection, value: PendingValue) => {
@@ -807,7 +807,7 @@ export default function GridView({
     [panelEditable, cellAt, pendingValue, toModelRow, onEditInPanel, data.max_cell_chars]
   );
 
-  // Edit in the panel (like DBeaver's value editor): any cell, from the
+  // Edit in the panel (value editor): any cell, from the
   // registry's key; before Glide, which would open its own editor.
   useAction("grid.edit_in_panel", () => {
     if (!wrapRef.current?.contains(document.activeElement)) return false;
@@ -949,7 +949,7 @@ export default function GridView({
     onSelectedRows?.(selectedRows(selection));
   }, [selection, selectedRows, onSelectedRows]);
 
-  // Row keys like DBeaver, before Glide (the dispatcher runs the grid
+  // Row keys, before Glide (the dispatcher runs the grid
   // actions in the capture phase): Delete deletes the rows of the selection
   // instead of setting NULL; NULL stays on ⇧Delete. Only with the focus in
   // this grid and rows that can change.
@@ -1353,7 +1353,7 @@ export default function GridView({
       const values = text === lastSingleCopy ? [[text]] : pasteValues(text, targets);
       e.preventDefault();
       if (values.length === 0) return;
-      // One value on several cells, like DBeaver and Excel: it goes into
+      // One value on several cells, as in a spreadsheet: it goes into
       // every selected cell (whole columns from the header included).
       const one = values.length === 1 && values[0].length === 1 ? values[0][0] : undefined;
       if (selection.columns.length > 0) {
@@ -1418,10 +1418,10 @@ export default function GridView({
         smoothScrollY
         // "clickable-number": same row number, but the click selects the
         // whole row (with "number" Glide ignores the click). Cmd+click adds,
-        // Shift+click extends, like in DBeaver.
+        // Shift+click extends.
         rowMarkers="clickable-number"
-        // ⌘/Ctrl+click (and drag) on cells adds them to the selection, like
-        // DBeaver: the previous rectangles go into `rangeStack`.
+        // ⌘/Ctrl+click (and drag) on cells adds them to the selection:
+        // the previous rectangles go into `rangeStack`.
         rangeSelect="multi-rect"
         width={width}
         height={height}
@@ -1459,7 +1459,7 @@ export default function GridView({
           } else if (cuts.size > 0) {
             setCuts(NO_CUTS);
           }
-          // Column selected from the header, like DBeaver: a current cell
+          // Column selected from the header: a current cell
           // in it, on the row the cursor was on (if on screen) — typing
           // opens the editor there and the value goes to the whole column
           // (onCellEdited). The clicked column, else the old one if still in.

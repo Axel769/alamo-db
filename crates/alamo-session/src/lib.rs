@@ -56,7 +56,7 @@ pub use txn::TxnStateOut;
 /// settings of the app default to the same ones (a test there checks it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitsIn {
-    /// SQL tab (like DBeaver): after this many rows the fetch stops;
+    /// SQL tab: after this many rows the fetch stops;
     /// scrolling to the bottom brings another page, "Load all" removes the
     /// pause. In a script only the last statement pauses (§5.1). The SQL is
     /// not rewritten (§5.2): no `LIMIT` added.
@@ -945,7 +945,7 @@ impl Session {
     /// if it dropped (server restarted, network) it is reopened transparently.
     /// §3.2: when the user's connection limit leaves no room for a lane of
     /// its own, nor one to reuse, the tree borrows the sticky while it runs
-    /// nothing — like DBeaver without "separate connection for metadata".
+    /// nothing.
     /// Statistics never borrow it: their query can keep the editor waiting
     /// for tens of seconds.
     async fn introspect_session(&self) -> Result<DbConn, Box<DbError>> {
@@ -997,7 +997,7 @@ impl Session {
     /// open auxiliary is reused instead — tree, table tabs and statistics
     /// end up on the same connection and wait for each other. The free
     /// slot is needed by the `KILL QUERY` of "Cancel" and by the user's
-    /// other programs (HeidiSQL, DBeaver). Same path if the server refuses
+    /// other programs. Same path if the server refuses
     /// the opening because the slots have already run out. The first
     /// auxiliary is kept anyway: without it, the tree does not open. The
     /// sticky is never shared (the user's transaction, paused results).

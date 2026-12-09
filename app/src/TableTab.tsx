@@ -223,7 +223,7 @@ export default function TableTab({
     if (connId !== null && tab.execId !== null) void ipc.cancel(connId, tab.execId);
   };
 
-  // Re-query on the same table (sort, filters, Reload): as in DBeaver the
+  // Re-query on the same table (sort, filters, Reload): the
   // data stays on screen until the new data arrives, then it is replaced —
   // no grid disappearing and reappearing. The old result set is released
   // only then (the grid is still reading it).

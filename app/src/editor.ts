@@ -60,7 +60,7 @@ import {
   ViewUpdate,
 } from "@codemirror/view";
 
-/// Tab as in DBeaver: spaces up to the next indent stop at the cursor; with a
+/// Tab: spaces up to the next indent stop at the cursor; with a
 /// selection, the selected lines are indented. Without it the browser moves
 /// focus out of the editor (to the result grid).
 const insertIndent: Command = (view) => {
@@ -608,7 +608,7 @@ function pickKey<T>(obj: Record<string, T>, key: string): T | undefined {
 
 // ------------------------------------------------- table names as links
 // ⌘-click (Ctrl-click on Windows and Linux) on a table name opens its table
-// tab, as in DBeaver; with the key held, the name under the mouse is
+// tab; with the key held, the name under the mouse is
 // underlined first. Only the catalog already loaded is read (§10): a name
 // it does not know is not a link.
 

@@ -1,5 +1,4 @@
-//! Filter on the databases of a profile (DBeaver "Databases / Catalogs"
-//! model; on MySQL/MariaDB the schemas, on PostgreSQL the server's
+//! Filter on the databases of a profile (on MySQL/MariaDB the schemas, on PostgreSQL the server's
 //! databases, §3.3): the same server split into several profiles, e.g.
 //! `*_test*` and `*_demo*` shown only in the test profile and hidden in the
 //! production one.

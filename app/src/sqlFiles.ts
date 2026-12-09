@@ -155,7 +155,7 @@ function suggestedName(title: string): string {
 
 /// ⌘S: the active SQL tab into its file (Save as for a tab without one).
 /// Not while the grid has changes to save or the focus: then ⌘S is the
-/// grid's (`table.save`, the user's choice of 2026-12-02, like DBeaver).
+/// grid's (`table.save`, the user's choice of 2026-12-02).
 export function saveActiveFile(as = false): boolean {
   const s = useStore.getState();
   const tab = s.tabs.find((x) => x.id === s.activeTabId);

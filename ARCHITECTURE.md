@@ -11,7 +11,7 @@ Living document. Sections marked `[TBD]` are open decisions; those marked
 
 ## 0. Goal and scope
 
-Desktop database editor/tool, an alternative to DBeaver with a modern interface.
+Desktop database editor/tool with a modern interface.
 
 **Supported dialects (v1):** PostgreSQL, MySQL, MariaDB.
 MySQL and MariaDB share the protocol: they are two dialects on top of a single driver.
@@ -238,10 +238,9 @@ as an automatic reset, only on explicit request.
 ### 3.2 User connection limit — the tree borrows the sticky
 
 Real servers cap the connections per user (`max_user_connections`, often 3),
-and the user's other programs (HeidiSQL, DBeaver) count against the same cap.
+and the user's other programs (other database tools, scripts) count against the same cap.
 When the server refuses the introspection lane and no other auxiliary lane is
-open to reuse, the tree **borrows the sticky** instead of failing, as DBeaver
-does with "separate connection for metadata" off:
+open to reuse, the tree **borrows the sticky** instead of failing:
 
 - only between executions: with one running or a paused fetch the tree fails
   at once with an explanation and Retry, it never queues behind the user's query;
@@ -282,7 +281,7 @@ timeout or an administrator frees them.
 ### 3.3 PostgreSQL — one connection per database
 
 A PG connection is bound to one database (`can_change_database_in_session`
-false), while the user sees the server's databases as DBeaver does
+false), while the user sees the server's databases
 (connection → databases → schemas → tables). Each other database is a
 **sibling connection**: a full session of its own (sticky, lanes, registry,
 transaction), opened lazily with `open_database` the first time it is used.
@@ -475,8 +474,8 @@ IPC sends only the prefix; `get_cell_full` reads from the arena.
 - **Local sort and filter do not move data**: they produce a permutation (`Vec<u32>` of
   global indices) through which the window is read. Zero buffer copies, and the
   future move to DataFusion requires no redesign.
-- **Rows inserted from the grid stay where they were added** (table tab, like
-  DBeaver): unsaved, the grid shows each new row right below the row it was
+- **Rows inserted from the grid stay where they were added** (table tab):
+  unsaved, the grid shows each new row right below the row it was
   added under (`rowLayout.ts`); on save the backend re-reads it, appends it to
   the chunks like any page and moves it in the view to the row the grid showed
   it on (`AppendTo.at`). The unsorted view then becomes an explicit order
@@ -492,7 +491,7 @@ IPC sends only the prefix; `get_cell_full` reads from the arena.
   page whose key (PK) is already in the view are hidden but **counted** in the
   `OFFSET` (`dups`): the server sent them and still has them. Only after an
   insert from the grid; inserts by other sessions remain the general limit of
-  `OFFSET` paging, as in DBeaver.
+  `OFFSET` paging.
 - **Memory**: every `Column` can report its own bytes (capacity of data + offsets + bitmap),
   the `Chunk` sums columns + arena, the `ResultSet` sums the chunks.
   **A property computed from the layout, never a hand-maintained counter** — hand-maintained
@@ -786,7 +785,7 @@ Pending → Running → (Completed | Failed | Cancelling → Cancelled)
 ### 7.3 Partial data
 
 **It is kept**, and the result set is **marked as incomplete** (behaviour
-expected by anyone coming from DataGrip).
+expected from a professional database tool).
 ⚠️ The flag must propagate to **local sort, filter and export**: otherwise false
 results are produced with the face of real ones.
 
@@ -884,7 +883,7 @@ SQLite (not localStorage). It is an implicit expectation for this category of to
 
 ### 9.5 Interaction model — tabs
 
-**Decision: single bar**, DataGrip style. Heterogeneous tabs (SQL, table, object
+**Decision: single bar**. Heterogeneous tabs (SQL, table, object
 editor) in the same strip, differentiated by icon.
 
 **Table tab** — contains sub-tabs: **Data / Structure / DDL / Indexes / Constraints / Triggers**.
@@ -941,7 +940,7 @@ in real use.
 recommended: keyset pagination, server-side `ORDER BY` on header click, per-column filters
 translated into `WHERE`.
 
-**Hand-written WHERE bar** (as in DBeaver): the user's text is ANDed with the
+**Hand-written WHERE bar**: the user's text is ANDed with the
 chip filters, in parentheses and closed by a line break (a trailing `-- comment` does not eat
 `LIMIT`). It is not rewritten, but it is user SQL inside an app SELECT that does not go
 through `execute`: before running it the session verifies that it remains **a single statement**
@@ -999,7 +998,7 @@ back its BOM and line endings.
   permissions, owner and links; the text is safe in the autosave meanwhile.
 - UTF-8 only (with or without BOM); another encoding is refused with what to do. Up to
   10 MB: past that the editor and the per-tab autosave slow down.
-- **⌘S** (the user's choice, 2026-12-02, like DBeaver): it saves the grid when the grid
+- **⌘S** (the user's choice, 2026-12-02): it saves the grid when the grid
   has changes to save or the focus, otherwise the file; a tab without a file asks where
   (Save as).
 - A file already open comes to the front instead of opening twice: two tabs saving the
@@ -1041,7 +1040,7 @@ one (the `::` cast, `a[1:n]` slices). Before a run a dialog asks each value once
 remembered per tab: Text (a literal quoted by `Dialect::quote_string_literal`), Number
 (checked, bare), NULL, or SQL as written (a table name, a list).
 
-- **Textual substitution, like DBeaver, not bound parameters.** The MySQL driver reads
+- **Textual substitution, not bound parameters.** The MySQL driver reads
   results with the text protocol only; bound parameters need prepared statements and
   the binary protocol, a second decoding path, and still cannot stand for a table name
   or appear in DDL, and some MySQL statements cannot be prepared. Substitution works on
@@ -1132,13 +1131,13 @@ lookup per name would cost more than it gives.
 - **Suggestions are ranked by us** (`completionRank.ts`, decided 2026-12-09): CodeMirror's
   fuzzy matcher scores a match inside a word (`template` for "lat") like one at a snake_case
   word start (`destination_lat`) and then prefers the shorter name. Every source (tables,
-  columns, functions, keywords) is merged into one list ranked as DataGrip does: name start,
+  columns, functions, keywords) is merged into one list ranked: name start,
   word start, inside, word initials (`dl`). After `qualifier.` keywords are not offered.
   Measured: 25,000 names ranked in 13 ms on the first letter, under 5 ms after.
 
 #### 9.5.7 Pinned results (decided 2026-12-03)
 
-As DBeaver's "Pin tab": "Pin result" (at the right of the Results handle, always in view)
+"Pin result" (at the right of the Results handle, always in view)
 marks the result on screen; the next run of the tab keeps it, as a tab with a pin at the
 head of the statements strip, and the new results come next to it. A kept result is
 read-only (its statement, its source and its pending edits belong to a run that is
@@ -1638,14 +1637,14 @@ strip, the editor border and the grid header.
    commit protects from distraction, read-only protects from the case where nothing
    should have been written at all.
 
-**Manual commit outside prod** (2026-10-28): a toolbar switch per connection,
-as in DBeaver, turns on the same regime (implicit BEGIN, grid edits in the
+**Manual commit outside prod** (2026-10-28): a toolbar switch per connection
+turns on the same regime (implicit BEGIN, grid edits in the
 transaction, Commit/Rollback, log, idle rollback) without the gates. It
 cannot change with a transaction open — switching would leave it neither
 committed nor rolled back — nor on prod (always manual) or read-only.
 Isolation level is left out until asked for.
 
-**Smart commit** (2026-11-26, as DBeaver's): in manual commit the implicit `BEGIN`
+**Smart commit** (2026-11-26): in manual commit the implicit `BEGIN`
 is sent right before the first statement of the batch that writes, is DDL or
 unknown (§9.7.3), or locks rows (`FOR UPDATE`/`FOR SHARE`/`LOCK IN SHARE MODE`, or
 a MySQL executable comment), never before a plain read or a control statement
@@ -1653,12 +1652,12 @@ a MySQL executable comment), never before a plain read or a control statement
 data under REPEATABLE READ (MySQL's default) — a second SELECT showed the snapshot
 of the first and missed what another program had committed in between, which on a
 production server is wrong data on screen. Once the transaction is open the reads
-stay inside it, as they must to see its uncommitted writes. Accepted risk, the same
-as DBeaver's: a SELECT calling a function with side effects (§9.7.3, an open gap of
+stay inside it, as they must to see its uncommitted writes. Accepted risk: a
+SELECT calling a function with side effects (§9.7.3, an open gap of
 `SELECT` itself) now runs in auto-commit, and Rollback does not undo it.
 
 **On every other profile** (2026-10-28): only `UPDATE`/`DELETE` without `WHERE`
-are confirmed, as DataGrip and DBeaver do — DDL stays free on development
+are confirmed — DDL stays free on development
 servers, where tables are dropped and recreated all day.
 
 **In the confirmation dialog**: profile name and colour, statement, and — if available —
@@ -1704,7 +1703,7 @@ Mitigations, all necessary:
 - **Visible timer** on the open transaction, with progressive warning
   ("open for 4 minutes").
 - **Automatic rollback when the tab is closed**, prompt when the app is closed.
-- **Transaction log** (2026-10-28, like DBeaver's): the tracker keeps the
+- **Transaction log** (2026-10-28): the tracker keeps the
   successful writes of the open transaction (editor and grid Save, rows
   affected), at most 500 of them and each cut at 2,000 characters — the count
   stays exact. Commit shows the count; on prod it opens the list first, since
@@ -1717,7 +1716,7 @@ Mitigations, all necessary:
   connection with an open transaction (prod or a hand-written `BEGIN`). The
   badge counts down the last 2 minutes; the UI says whether writes were lost.
   Client-side because MySQL has no server variable for it (and RDS MySQL is the
-  team's real server), as DBeaver does; idleness counts from the last
+  team's real server); idleness counts from the last
   statement, so a running or paused query never triggers it. Rollback, never
   commit: what nobody confirmed is not applied.
 - Server-side `idle_in_transaction_session_timeout` (PG) / `idle_transaction_timeout`
@@ -1842,8 +1841,8 @@ and the UI must warn, not silently make an open transaction disappear.
   connections, and so is its credential in the keychain. They are created,
   edited and deleted in their own manager (`SshProfilesDialog`), which shows
   who goes through each bastion, its confirmed host key and whether a
-  credential is saved; the connection's SSH tab only picks one (DataGrip
-  model). Rationale: a change to a bastion applies to every connection that
+  credential is saved; the connection's SSH tab only picks one.
+  Rationale: a change to a bastion applies to every connection that
   uses it, so it is made where that is visible, and deletion asks for
   confirmation listing the connections that fall back to a direct
   connection. "Test tunnel" (`alamo_tunnel::probe`) saves the profile first
@@ -2101,7 +2100,7 @@ become unreachable**.
 | 9b | ~~Typography~~ | **CLOSED**: §9.6.2 — mono on all cells, Inter for the chrome, 26px, 13px. The choice of the specific monospace remains, to be validated in the mock | ✅ |
 | 9c | ~~Component library~~ | **CLOSED**: §9.9 — Radix + Tailwind + selective shadcn | ✅ |
 | 9d | ~~Visual validation~~ | **CLOSED** (2026-07-30): §9.10 executed, mocks A/B/D approved — iter. 4 tokens confirmed | ✅ |
-| 10 | ~~Sort and filter: local or re-query?~~ | **CLOSED** (2026-07-30): staged. **M2**: local only on a permutation (§4.8), header click; on a truncated result set an explicit badge "only the N downloaded rows are sorted" (§7.3). **M3+**: server re-query as a separate action in the context menu, never the same gesture as the local sort. **Revised 2026-10-15** (real use, as in DBeaver): in the **table tab** the header click sorts **on the server** (Shift+click adds the column: multi-column `ORDER BY`, priority shown in the header), the local sort stays in the header menu ("Sort only the downloaded rows", ⇡/⇣ mark). The local sort on click led to sorting 1,000 rows out of 17,000 without noticing. In **SQL tabs** the click remains the local sort (the user's SQL is not rewritten, §5.2). The two gestures stay distinct per tab. **Revised 2026-12-02**: in both tabs the sort zone (and the right click) opens the header menu instead of sorting, as in DBeaver: a click must not re-query a large table by itself, and the gesture is the same everywhere, and the local sort is removed from the table tab: two sorts with different meanings on the same grid were confusing and the server one already covers it | ✅ |
+| 10 | ~~Sort and filter: local or re-query?~~ | **CLOSED** (2026-07-30): staged. **M2**: local only on a permutation (§4.8), header click; on a truncated result set an explicit badge "only the N downloaded rows are sorted" (§7.3). **M3+**: server re-query as a separate action in the context menu, never the same gesture as the local sort. **Revised 2026-10-15** (real use): in the **table tab** the header click sorts **on the server** (Shift+click adds the column: multi-column `ORDER BY`, priority shown in the header), the local sort stays in the header menu ("Sort only the downloaded rows", ⇡/⇣ mark). The local sort on click led to sorting 1,000 rows out of 17,000 without noticing. In **SQL tabs** the click remains the local sort (the user's SQL is not rewritten, §5.2). The two gestures stay distinct per tab. **Revised 2026-12-02**: in both tabs the sort zone (and the right click) opens the header menu instead of sorting: a click must not re-query a large table by itself, and the gesture is the same everywhere, and the local sort is removed from the table tab: two sorts with different meanings on the same grid were confusing and the server one already covers it | ✅ |
 | 11 | **Copy formats** — TSV for Excel, CSV, JSON, `INSERT`; with or without header | Grid semantics | Medium |
 | 12 | **Selection model** — cells, rows, columns, multiple ranges | Grid semantics | Medium |
 | 13 | **Split panes in v1?** (side-by-side comparison of two tables) | The tab group model allows it, the implementation does not | Low |
@@ -2288,7 +2287,7 @@ Linux; the test folder in the e2e build). Rust owns it because the session
 consumes most of the values and because the native menu needs the language
 before the webview exists. Rejected: the `kv` table of the SQLite database —
 already there, but not readable, editable or copyable by hand, which a
-configuration file of a professional tool must be (DataGrip, DBeaver).
+configuration file of a professional tool must be.
 
 - **Only non-default values are written**, plus `version`. A default can
   change in a later build without touching anybody's file; "Reset" is the
@@ -2378,7 +2377,7 @@ configuration file of a professional tool must be (DataGrip, DBeaver).
     on every OS. The presets (DBeaver, DataGrip) hold only the actions the
     two tools document with a default key; the rest keep Alamo's. Two
     actions on one key in the same context, or one of them global, are shown
-    in red and both kept: the user decides, as in DBeaver.
+    in red and both kept: the user decides.
 - **What is not a setting**: anything that rewrites the user's SQL or adds a
   `COUNT(*)` (§5.2); the confirmation of irreversible operations on
   production (§9.7 point 3), which no setting can turn off; telemetry.

@@ -135,7 +135,7 @@ struct MyConn {
 /// `old` may be killed from `fresh`: another connection, on the same server
 /// (same identity) in the same life (same start time, with a few seconds of
 /// tolerance for latency). After a restart the ids start over and the old
-/// one may belong to another live connection of the same user (HeidiSQL).
+/// one may belong to another live connection of the same user.
 fn killable(fresh: &ServerConnId, old: &ServerConnId) -> bool {
     const SAME_START_TOLERANCE_SECS: i64 = 5;
     fresh.id != old.id
@@ -364,7 +364,7 @@ impl Connection for MyConn {
     /// reaches the server and it keeps `old` in `Sleep` until `wait_timeout`
     /// (8 hours by default), counting it in the user's
     /// `max_user_connections` — at every reopening the zombies pile up until
-    /// the user cannot log in any more, not even from HeidiSQL. The `KILL` is
+    /// the user cannot log in any more, not even from another tool. The `KILL` is
     /// sent from this connection, without opening another one, only within
     /// the same server life (`killable`) and only to idle connections of the
     /// same user (`MySession::kill_idle`).

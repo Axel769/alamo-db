@@ -685,7 +685,7 @@ body,
   background: var(--state-alt);
 }
 
-/* M3.5: one root per connection (DBeaver-style multi-root). */
+/* M3.5: one root per connection (multi-root). */
 .tree-node.conn-root {
   font-weight: 600;
 }
@@ -1669,7 +1669,7 @@ body,
   font-size: 12px;
 }
 
-/* Hand-written WHERE bar (like DBeaver): full row, above the chips. */
+/* Hand-written WHERE bar: full row, above the chips. */
 .where-box {
   flex: 1 1 100%;
   display: flex;
@@ -5391,7 +5391,7 @@ button.profile-pill:hover {
   background: var(--state-error);
 }
 
-/* Row / Duplicate / Delete (like DBeaver): always visible on the data,
+/* Row / Duplicate / Delete: always visible on the data,
    next to the changes bar. */
 .row-actions {
   display: inline-flex;

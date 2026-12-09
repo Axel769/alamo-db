@@ -401,7 +401,7 @@ async fn dml_reports_affected_without_result_set() {
     assert_eq!(outcome.rows_affected, Some(3));
 }
 
-/// BIT columns reach the grid as numbers (0/1 like DBeaver), not as the
+/// BIT columns reach the grid as numbers (0/1), not as the
 /// raw `\x00`/`\x01` bytes the text protocol carries.
 #[tokio::test]
 async fn bit_columns_decode_as_numbers() {

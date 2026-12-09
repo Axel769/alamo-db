@@ -26,9 +26,9 @@ Before launching "Release (alpha)": bump `version` in
 
 ## [0.1.0-alpha.22] - 2026-12-03
 
-- SQL tab: "Pin result" (at the right of the Results bar) keeps the result on screen when you run the tab again, like DBeaver's pinned tabs, so you can compare it with the next one. The kept result gets a tab with a pin at the start of the results strip, says when it ran and is read-only; the × on its tab (or "Unpin result") lets it go and frees its memory. Kept results stay until you unpin them or close the tab.
+- SQL tab: "Pin result" (at the right of the Results bar) keeps the result on screen when you run the tab again, so you can compare it with the next one. The kept result gets a tab with a pin at the start of the results strip, says when it ran and is read-only; the × on its tab (or "Unpin result") lets it go and frees its memory. Kept results stay until you unpin them or close the tab.
 - SQL editor: tables and columns that do not exist get a wavy underline, with a tooltip saying which: a table after FROM, JOIN, UPDATE or INSERT INTO, a column written as table.column or alias.column, and the columns listed in an INSERT. The editor uses only the list of tables and columns it already has for its suggestions, so nothing extra is asked of the server, and a database whose list is incomplete (very large servers) is left alone rather than marked wrong. Tables created or altered in the same text are never marked, and after running a CREATE, ALTER or DROP the list is read again. Settings → Editor → "Underline unknown tables and columns" turns it off.
-- SQL editor: ⌘-click (Ctrl-click on Windows and Linux) on a table name opens its table tab, like in DBeaver; holding the key underlines the names that are tables. Written as `schema.table` or alone, in which case the current database (on PostgreSQL the public schema) comes first. Only the tables the editor already knows for its suggestions are links, so nothing extra is asked of the server.
+- SQL editor: ⌘-click (Ctrl-click on Windows and Linux) on a table name opens its table tab; holding the key underlines the names that are tables. Written as `schema.table` or alone, in which case the current database (on PostgreSQL the public schema) comes first. Only the tables the editor already knows for its suggestions are links, so nothing extra is asked of the server.
 - SQL editor: a ▶ in the margin next to the first line of every statement runs that statement with one click, whatever is selected; the one of the statement under the cursor is highlighted. It shows on tabs with a connection, where the editor knows where each statement starts and ends.
 - SQL editor: "Explain plan" (⇧⌘E, Ctrl+Shift+E on Windows and Linux; also in the menu next to Run and in the command palette) shows how the server would run the statement at the cursor, without running it, as a tree: every step with its estimated rows and cost, and a bar with the part of the whole it takes by itself, so the expensive steps stand out. "Explain analyze" runs it and adds the actual rows, loops and time of every step, and marks the estimates that missed by ten times or more; it is only for reads, so nothing gets written. "Copy plan" copies the server's own text, and "Rows" shows the rows it returned. PostgreSQL, MySQL 8.0.16 and later as a tree; MariaDB and older MySQL as their table, one step per table.
 - SQL editor: query parameters. A query with `:name` or `${name}` shows them in their own color as you type and asks, before it runs, the value of each one: Text (quoted for you), Number, NULL or SQL as written (for a table name or a list). The values are remembered in the tab for the next run, the Script tab shows the query with the values in it, and the history keeps it as written. Parameters are never looked for inside strings, quoted names or comments, and the `::` of PostgreSQL is not one. Settings → Editor → "Query parameters" turns them off, or adds `?`, which is off by default because on PostgreSQL it is also a JSON operator.
@@ -36,8 +36,8 @@ Before launching "Release (alpha)": bump `version` in
 - MySQL and MariaDB: scripts with DELIMITER run as in the mysql client. After `DELIMITER $$` (or `//`, or any other) a statement ends at that delimiter, so CREATE PROCEDURE, FUNCTION, TRIGGER and EVENT with a BEGIN … END body reach the server whole, and the DELIMITER lines are not sent. Before, the body was cut at every `;` inside it and the procedure could not be created from a script.
 - SQL editor: "Format SQL" (⇧⌘F, Ctrl+Shift+F on Windows and Linux; ⌥⌘L with the DataGrip keys) lays out the selection, or every statement of the script, in the style of the connection's engine, with one undo. Keywords become upper case when "Uppercase keywords" is on in Settings → Editor, and the indent follows the editor's. Comments and DELIMITER lines between statements stay as they are; a statement the formatter does not understand, and MySQL procedures, functions, triggers and events with a BEGIN … END body, are left as written and a message names their line. Also in the query bar (Format SQL) and in the command palette.
 - SQL files: a query tab can be opened from a .sql file (⌘O, Ctrl+O on Windows and Linux) and saved back to it (⌘S) or to a new one (Save as…, ⇧⌘S). The File menu at the right of the query bar has them, with the file's name and a dot while there are unsaved changes; the dot shows on the tab too, and its tooltip gives the full path. ⌘S saves the grid when the grid has changes to save or the focus, otherwise the file; a tab without a file asks where to save it. The file keeps its line endings (CRLF or LF) and its BOM. If another program changed the file after it was opened here, nothing is overwritten: a message offers Overwrite or Save as. Closing a tab with an unsaved file asks Save / Discard / Cancel; quitting the app does not, because the tab comes back with its unsaved changes. Files must be UTF-8 and at most 10 MB; a file already open comes to its tab instead of opening twice. The File menu and the command palette list the last 10 files opened or saved, and .sql files dragged onto the window open in new tabs. When a file tab comes back to the front, the app looks at the file: changed by another program and the tab has no unsaved changes, the tab shows the new text; with unsaved changes, or if the file was moved or deleted, a message says so and offers to reload it.
-- Table tab: pasting one value (⌘V, Ctrl+V on Windows and Linux) on several selected cells, or on a column selected from its header, puts it in every one of them, like in DBeaver and Excel. Before, it went only into the first cell, and on a whole column nothing happened. A block of several values pasted on a column starts from its first row.
-- Grid: clicking the sort arrows in a column header opens the column menu, like in DBeaver, instead of sorting at once; right click opens it too. Table tab: Sort ascending, Sort descending, Clear sort and Filter, always done by the server on the whole table (the "Sort only the fetched rows" items are gone). SQL tab: Sort ascending, Sort descending and Clear sort on the rows already fetched, as before.
+- Table tab: pasting one value (⌘V, Ctrl+V on Windows and Linux) on several selected cells, or on a column selected from its header, puts it in every one of them, as in a spreadsheet. Before, it went only into the first cell, and on a whole column nothing happened. A block of several values pasted on a column starts from its first row.
+- Grid: clicking the sort arrows in a column header opens the column menu instead of sorting at once; right click opens it too. Table tab: Sort ascending, Sort descending, Clear sort and Filter, always done by the server on the whole table (the "Sort only the fetched rows" items are gone). SQL tab: Sort ascending, Sort descending and Clear sort on the rows already fetched, as before.
 
 ## [0.1.0-alpha.21] - 2026-12-02
 
@@ -51,7 +51,7 @@ Before launching "Release (alpha)": bump `version` in
 
 ## [0.1.0-alpha.20] - 2026-11-26
 
-- Grid: ⌘+click (Ctrl+click on Windows and Linux) on a cell adds it to the selection instead of replacing it, like in DBeaver; ⌘+drag adds a block. ⌘C copies the selected cells in their rows and columns (the cells in between stay empty), and Set NULL (also ⇧Delete), Set DEFAULT, Generate UUID and a typed value apply to all of them.
+- Grid: ⌘+click (Ctrl+click on Windows and Linux) on a cell adds it to the selection instead of replacing it; ⌘+drag adds a block. ⌘C copies the selected cells in their rows and columns (the cells in between stay empty), and Set NULL (also ⇧Delete), Set DEFAULT, Generate UUID and a typed value apply to all of them.
 
 - Production connections (and manual commit): a SELECT always shows the current data. Before, the first query opened a transaction and the next SELECTs kept showing the data as it was then, missing what other programs had saved. The transaction now starts at the first change (UPDATE, INSERT, DELETE, DDL) or at a SELECT … FOR UPDATE, and Commit/Rollback work as before.
 
@@ -169,15 +169,15 @@ Before launching "Release (alpha)": bump `version` in
 
 ## [0.1.0-alpha.10] - 2026-10-27
 
-- PostgreSQL: the tree lists every database of the server, like DBeaver (connection → databases → schemas → tables). Expanding a database opens a connection to it, with the profile's credentials and SSH tunnel; its tables and new queries work on that database. Disconnecting closes them all. Favorites are kept per database.
+- PostgreSQL: the tree lists every database of the server (connection → databases → schemas → tables). Expanding a database opens a connection to it, with the profile's credentials and SSH tunnel; its tables and new queries work on that database. Disconnecting closes them all. Favorites are kept per database.
 - PostgreSQL connection page: it starts from the server's databases. Double click one to see its schemas and tables; "‹ Databases" (or Esc) goes back, the name next to it switches to another database. The database marker in the tab bar and "New query on this database" open that database.
 - PostgreSQL: after a restart or a reconnection, the tabs of another database go back to it when you switch to them (one connection per database, opened only when needed). If the database cannot be opened anymore, a message says why.
 - PostgreSQL: the profile's "Show only databases" / "Hide databases" filter now applies to the server's databases, as on MySQL; schemas are no longer filtered. A filter written for schemas may now hide every database: tree and page say so, change it in Profile….
 - "+" right after opening a table from the tree of another connection now opens the query on that table's connection.
 - Table tab: foreign-key cells show a ↗ arrow, like links. Click it to open the linked record in the same tab (⌥← brings you back), ⌘+click (Ctrl+click on Windows and Linux) to open it in a new tab. A click on the value still just selects the cell.
 - SQL editor and WHERE bar: picking a suggestion adds a space after it, ready for the next word ("user" → "username "). If you then type "." "," "(" ")" ";" or another space, it takes the space's place, so you get "username," or "count(" and never a double space.
-- Table tab: "+ Row" and "Duplicate" put the new row right below the selected one, like DBeaver, instead of at the bottom where it got lost in tables with many rows. After Save the row stays where you added it and the cursor stays on it. Scrolling to the next pages no longer shows it a second time.
-- Table tab, like DBeaver: click a column's name to select it, then type. The value goes to every loaded row of the column (to be written with Save); ⇧Del sets them all to NULL. The cursor stays on the row you were on.
+- Table tab: "+ Row" and "Duplicate" put the new row right below the selected one instead of at the bottom where it got lost in tables with many rows. After Save the row stays where you added it and the cursor stays on it. Scrolling to the next pages no longer shows it a second time.
+- Table tab: click a column's name to select it, then type. The value goes to every loaded row of the column (to be written with Save); ⇧Del sets them all to NULL. The cursor stays on the row you were on.
 - macOS: quotes and dashes stay as you type them. `"` no longer turns into curly quotes and `--` into a long dash in cells, SQL and filters.
 - Tabs are kept together by database: inside a connection each database has one block, its queries first and then its tables, so a database's name no longer shows up twice in the bar. A new tab joins its database's block; open tabs never move. Drag a tab anywhere inside its connection's group.
 
@@ -191,14 +191,14 @@ Before launching "Release (alpha)": bump `version` in
 - Drag a tab to reorder it, inside its connection's group and among tabs of its kind.
 - ⌘W (Ctrl+W on Windows and Linux) closes the active tab, asking first if it has unsaved changes. Pinned and running tabs stay open.
 - Servers with thousands of tables: right after connecting, the tree and the connection page no longer wait for the editor's autocomplete (up to 30 s before); the table list of a database opens in a fraction of a second.
-- Users with few connections (for example 3, with HeidiSQL open on the same user): the tree no longer fails, it shares the editor's connection like DBeaver; while a query runs it says so, and Retry loads it once the query ends.
+- Users with few connections (for example 3, with another tool open on the same user): the tree no longer fails, it shares the editor's connection; while a query runs it says so, and Retry loads it once the query ends.
 - When the databases or the tables cannot be read, "unavailable" now says why and what to do, with Retry and the server's error one click away, ready to copy.
 - Table tab: long or multi-line values of a new or duplicated row, not yet saved, are edited in the cell panel at the bottom, like those of the saved rows. Before they opened in a box over the cell that came out cut on the left in a small window.
 - MySQL: BIT columns show their number (0 or 1) instead of raw bytes like \x00, and can be edited in the grid.
 
 ## [0.1.0-alpha.8] - 2026-10-23
 
-- Grid: clicking a column header selects the whole column, like DBeaver (⌘/Ctrl+click adds a column, Shift+click extends); ⌘C copies all the downloaded rows of the selected columns. Sorting moved to the right end of the header: a "⇅" appears there on hover, click it to sort (⌘/Ctrl or Shift+click adds a sort column). "Sort ▾" and the right-click menu are unchanged.
+- Grid: clicking a column header selects the whole column (⌘/Ctrl+click adds a column, Shift+click extends); ⌘C copies all the downloaded rows of the selected columns. Sorting moved to the right end of the header: a "⇅" appears there on hover, click it to sort (⌘/Ctrl or Shift+click adds a sort column). "Sort ▾" and the right-click menu are unchanged.
 - Database and table tree: typing in the filter no longer freezes while the tree redraws, even with thousands of tables.
 - Tree filter on a server with many databases: the table names are read with one request instead of one per database (before, over a slow connection, every database showed "…" for a long time). While it runs the tree says "searching the tables…".
 - Connection page: favorites star on every database and table, and a "favorites only" button next to the filter, in both the database list and the table list. Same stars as the tree.
@@ -230,7 +230,7 @@ Before launching "Release (alpha)": bump `version` in
 ## [0.1.0-alpha.4] - 2026-10-21
 
 - Fixed a sudden crash of the app with MySQL/MariaDB after the Mac went to sleep or the network was slow to come back: the half-open connection is now reopened instead of being reused.
-- Favorite tables and databases, as in HeidiSQL: the star on the tree row marks them, the star button next to the filter shows only those.
+- Favorite tables and databases: the star on the tree row marks them, the star button next to the filter shows only those.
 - The panel below the grid with the cell value (useful for long JSON) resizes by dragging its top edge; double-click to go back to the normal height.
 - When the connection has dropped (VPN, network, Mac asleep) and Alamo DB is reopening it, you can now see it: a "Connecting to …" bar with the seconds, the Run button and the status bar saying "Connecting…", a spinner on "Refresh".
 - "Reconnect" from the right-click menu on the connection (left bar) and in the connection page: after a dropped VPN it immediately reopens SSH tunnels and connections, and reloads databases and tables. Old connections left hanging on the server are closed.
@@ -238,13 +238,13 @@ Before launching "Release (alpha)": bump `version` in
 
 ## [0.1.0-alpha.3] - 2026-10-21
 
-- MySQL/MariaDB users with few connections: Alamo DB uses at most 2 and always leaves one free for "Cancel" and for other programs (e.g. HeidiSQL). Tree, tables and statistics share a connection when needed.
+- MySQL/MariaDB users with few connections: Alamo DB uses at most 2 and always leaves one free for "Cancel" and for other programs. Tree, tables and statistics share a connection when needed.
 - After the PC went to sleep, a network change or a dropped VPN, Alamo DB closes the connections left hanging on the server instead of letting them occupy slots for hours.
 - Clearer message if the user has run out of connections anyway: what is occupying them and what to ask the administrator.
 
 ## [0.1.0-alpha.2] - 2026-10-20
 
-- Update window at startup, like DBeaver: release notes, "Skip this version", "Later", "Install and restart".
+- Update window at startup: release notes, "Skip this version", "Later", "Install and restart".
 - Import/export of connections to a JSON file, with encrypted passwords if you want.
 - Clear message when the database user exceeds its connection limit on the server (MySQL).
 - Security fixes in dependencies (rustls).

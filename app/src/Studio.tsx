@@ -1,5 +1,5 @@
 // M2: schema tree + multi-tab SQL + autocomplete (§9.5, §10, §15).
-// M3.5: several connections open together (DBeaver model) — the toolbar
+// M3.5: several connections open together — the toolbar
 // follows the active tab's connection; every connection has its sticky (§3).
 import { QueryClient, QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
 import { ProdTag } from "./ProdTag";
@@ -789,7 +789,7 @@ function StudioInner() {
     // TRUNCATE, DROP, UPDATE/DELETE without WHERE, SELECT … INTO OUTFILE.
     // UPDATE/DELETE without WHERE are listed as such, not as irreversible:
     // a Rollback undoes them. On the other profiles only UPDATE/DELETE
-    // without WHERE, as DataGrip and DBeaver do — and only there can the
+    // without WHERE — and only there can the
     // setting turn it off.
     const conn = connById(s, connId);
     if (conn && !conn.profile.is_production && !conn.profile.read_only && setting("editor.confirm_unfiltered_writes")) {
@@ -2376,8 +2376,8 @@ function condense(sql: string, max: number): string {
 
 /// A statement has a tab of its own only if there is something to look at:
 /// a result set (even incoming) or an error. SET, INSERT, UPDATE, DDL and
-/// the statements not executed all end up in the "Script" tab (like
-/// DBeaver's "Statistics"): a script with twenty SETs must not open twenty
+/// the statements not executed all end up in the "Script" tab: a
+/// script with twenty SETs must not open twenty
 /// empty tabs.
 function ownsTab(st: StatementUi): boolean {
   if (st.resultId !== null) return true;
@@ -2578,7 +2578,7 @@ function ResultsHandle({
   );
 }
 
-/// Pin of the result on screen (§9.5.7), as DBeaver's "Pin tab": a pinned
+/// Pin of the result on screen (§9.5.7): a pinned
 /// result stays when the tab runs again, and the new one comes next to it.
 function PinButton({ tab, shown }: { tab: TabUi; shown: PinnedResult | null }) {
   const unpin = useStore((s) => s.unpin);

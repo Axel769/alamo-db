@@ -397,7 +397,7 @@ const IT: Record<string, string> = {
   "Host not found: check the name, or enable the SSH tunnel if the server is behind a bastion.": "Host non trovato: controlla il nome, o attiva il tunnel SSH se il server è dietro un bastion.",
   "No server is listening on that host and port.": "Nessun server in ascolto su quell'host e quella porta.",
   "The problem is in the SSH tunnel.": "Il problema è nel tunnel SSH.",
-  "This database user has no free connections (max_user_connections). Other programs with the same user (e.g. HeidiSQL, DBeaver) count too, and so do connections left open after the PC slept: close them, or ask the database administrator to raise the limit.": "Questo utente del database non ha connessioni libere (max_user_connections). Contano anche altri programmi con lo stesso utente (es. HeidiSQL, DBeaver) e le connessioni rimaste aperte dopo la sospensione del PC: chiudili, o chiedi all'amministratore del database di alzare il limite.",
+  "This database user has no free connections (max_user_connections). Other programs with the same user (other database tools, scripts) count too, and so do connections left open after the PC slept: close them, or ask the database administrator to raise the limit.": "Questo utente del database non ha connessioni libere (max_user_connections). Contano anche altri programmi con lo stesso utente (altri strumenti per database, script) e le connessioni rimaste aperte dopo la sospensione del PC: chiudili, o chiedi all'amministratore del database di alzare il limite.",
   "Back to the list (Esc)": "Torna all'elenco (Esc)",
   "Schemas": "Schemi",
   "opens the list of its tables.": "apre l'elenco delle sue tabelle.",

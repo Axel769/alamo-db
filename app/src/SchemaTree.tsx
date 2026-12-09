@@ -3,13 +3,13 @@
 // on the dedicated connection (§3): the tree responds even while an
 // execution occupies the sticky one.
 //
-// M3.5 (DBeaver model): multi-root — one root node per open connection,
+// M3.5: multi-root — one root node per open connection,
 // with the profile's color and name. Every query key carries the connId.
 //
 // Interaction (§9.5): click on a table = preview tab, double click =
 // permanent. System schemas stay visible, collapsed at the bottom.
 //
-// Favorites (like HeidiSQL): star on databases/schemas and tables, per
+// Favorites: star on databases/schemas and tables, per
 // profile (not per session: the connId changes at every connection).
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ProdTag } from "./ProdTag";
@@ -167,7 +167,7 @@ function ConnRoot({
   );
 }
 
-/// PG (§3.3): the server's databases, like DBeaver. The profile's one is
+/// PG (§3.3): the server's databases. The profile's one is
 /// open from the start; the others open their connection when expanded.
 function DatabaseList({
   root,

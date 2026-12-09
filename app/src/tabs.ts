@@ -552,7 +552,7 @@ export function closeGroupTabs(gid: number): void {
 }
 
 /// From the menu of the connection label, which in the bar behaves like a
-/// tab (as on DBeaver): "others" are all the tabs, "to the right" its own
+/// tab: "others" are all the tabs, "to the right" its own
 /// and those of the connections after, "to the left" those of the
 /// connections before. The position is that of the groups (`groupOrder`),
 /// as the bar draws them. Same exemptions: pinned and executing ones stay.

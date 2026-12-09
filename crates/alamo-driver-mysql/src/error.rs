@@ -131,7 +131,7 @@ pub fn is_user_connection_limit(errno: u16, message: &str) -> bool {
     errno == 1203 || (errno == 1226 && message.contains("max_user_connections"))
 }
 
-const USER_CONNECTION_LIMIT: &str = "This database user has no free connections (max_user_connections). Other programs with the same user (e.g. HeidiSQL, DBeaver) count too, and so do connections left open after the PC slept: close them, or ask the database administrator to raise the limit.";
+const USER_CONNECTION_LIMIT: &str = "This database user has no free connections (max_user_connections). Other programs with the same user (other database tools, scripts) count too, and so do connections left open after the PC slept: close them, or ask the database administrator to raise the limit.";
 
 #[cfg(test)]
 mod tests {

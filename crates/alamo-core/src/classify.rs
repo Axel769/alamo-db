@@ -70,7 +70,7 @@ pub struct StatementInfo {
     /// though on PG they could be rolled back), `UPDATE`/`DELETE` without WHERE.
     pub irreversible: bool,
     /// `UPDATE`/`DELETE` without WHERE: touches every row of the table.
-    /// Confirmed on every profile, not only prod (as DataGrip and DBeaver do).
+    /// Confirmed on every profile, not only prod.
     pub unfiltered: bool,
 }
 

@@ -62,7 +62,7 @@ pub struct ConnectionBudget {
     /// MAX_USER_CONNECTIONS` one if present, otherwise the global one).
     pub limit: u32,
     /// Connections open with the same user name, from any program (other
-    /// profiles, HeidiSQL, DBeaver), including this one.
+    /// profiles, other database tools), including this one.
     pub in_use: u32,
 }
 

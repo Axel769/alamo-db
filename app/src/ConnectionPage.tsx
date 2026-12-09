@@ -4,7 +4,7 @@
 // database) with filter, numbers and "in use", and from there opens tables and queries.
 //
 // Names come from the tree's list (same cache, immediate); the
-// numbers from `schema_stats`, as in DBeaver only ON REQUEST (the
+// numbers from `schema_stats`, only ON REQUEST (the
 // "Compute sizes" button or sorting by size): on servers with many
 // databases it costs tens of seconds, and on a connection of its own (backend), so
 // list and tree never wait for it.

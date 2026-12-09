@@ -356,7 +356,7 @@ pub async fn kill(
 /// Server start instant in Unix seconds, from `Uptime` and the client's
 /// clock: two connections with close values talk to the same server
 /// lifetime. After a restart the connection ids start over, and an old id
-/// may belong to another connection of the same user (HeidiSQL): whoever
+/// may belong to another connection of the same user: whoever
 /// `KILL`s an old id compares this first. `None` if it cannot be read.
 async fn server_start(conn: &mut Conn) -> Option<i64> {
     let row: Option<(String, String)> = conn

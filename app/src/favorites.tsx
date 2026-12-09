@@ -1,4 +1,4 @@
-// Favorites (like HeidiSQL): star on databases/schemas and tables, per
+// Favorites: star on databases/schemas and tables, per
 // profile (not per session: the connId changes at every connection).
 // Shared by the schema tree and the connection page: same query key,
 // same optimistic toggle, so a star set in one place shows in the other.

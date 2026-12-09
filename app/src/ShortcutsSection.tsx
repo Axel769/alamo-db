@@ -4,7 +4,7 @@
 // shortcut; an action changed from the preset is marked and goes back
 // with its own button. Two actions on one key in the same context (or one
 // of them global) are both flagged, in red, and both kept: the user
-// decides, as in DBeaver. Found by the search like a setting.
+// decides. Found by the search like a setting.
 import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { searchText, t } from "./i18n";
 import { patchSettings, useSettings } from "./settings";

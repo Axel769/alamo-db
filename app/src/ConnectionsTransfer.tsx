@@ -1,4 +1,4 @@
-// Export/import of the saved connections (like DBeaver, our own format:
+// Export/import of the saved connections (our own format:
 // `transfer` module on the Rust side). Opened from the ⋯ menu of the
 // connections panel and from the command palette; file dialogs are native, in Rust.
 import { useQuery } from "@tanstack/react-query";
@@ -462,7 +462,7 @@ export function ImportConnectionsDialog({ onClose, onImported }: { onClose: () =
   );
 }
 
-/// What an importable file looks like: our format only (no DBeaver import),
+/// What an importable file looks like: our format only (no import from other tools),
 /// export from Alamo writes it, it can also be written by hand.
 function FileFormat({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const [copied, setCopied] = useState(false);

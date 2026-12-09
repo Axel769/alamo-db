@@ -268,7 +268,7 @@ fn migration_7_secret_tag(db: &Connection) -> rusqlite::Result<()> {
 }
 
 /// Step 8: per-profile database filter (same server split into prod/test
-/// profiles, like in DBeaver).
+/// profiles).
 fn migration_8_db_filter(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
         "ALTER TABLE profiles ADD COLUMN db_include TEXT NOT NULL DEFAULT '';
@@ -313,7 +313,7 @@ fn migration_10_default_sort_only(db: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Step 11: tree favorites (star, like HeidiSQL). Empty `table_name` = the
+/// Step 11: tree favorites (star). Empty `table_name` = the
 /// whole database/schema.
 fn migration_12_profile_settings(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("ALTER TABLE profiles ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}';")

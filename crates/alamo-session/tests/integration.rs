@@ -303,7 +303,7 @@ async fn row_pause_then_resume(session: &Session, sql: &str, total: u64) {
     assert_eq!((rows, state), (total, "complete"));
 }
 
-/// Pages on demand (SQL tab, like DBeaver): pause at 200, "more rows"
+/// Pages on demand (SQL tab): pause at 200, "more rows"
 /// up to 400 and to 600 — a double request does not skip a page — then
 /// "Load all" fetches the rest.
 async fn row_pages_then_all(session: &Session, sql: &str, total: u64) {
@@ -1567,7 +1567,7 @@ async fn mysql_lanes_fit_user_connection_limit() {
 }
 
 /// User with a single connection (`max_user_connections 1`, or the other
-/// slots held by HeidiSQL): the sticky takes it and no lane can open. The
+/// slots held by another tool): the sticky takes it and no lane can open. The
 /// tree borrows the sticky between executions (§3.2); during one it fails
 /// at once with the advice, instead of waiting for the end of the query.
 #[tokio::test]
@@ -1667,7 +1667,7 @@ async fn app_round(s: &Session, db: &str, table: &str) {
 /// The `mangeli` case: a user with 3 connections. The app round, twenty
 /// times, uses 2 connections and leaves the third free; "Cancel" on a
 /// long query works because the `KILL QUERY` finds that slot. Then the
-/// same round with another program (HeidiSQL) holding a connection:
+/// same round with another program holding a connection:
 /// everything still passes, on the tree connection.
 #[tokio::test]
 async fn mysql_tight_limit_app_flow() {
@@ -1734,18 +1734,18 @@ async fn mysql_tight_limit_app_flow() {
     );
     drop(s);
 
-    // HeidiSQL open with the same user.
+    // Another tool open with the same user.
     let limited = format!("mysql://alamo_tight_b:alamo@{server}/{db}");
-    let heidi = MySession::connect_plain(&limited).await.expect("HeidiSQL");
+    let other = MySession::connect_plain(&limited).await.expect("other");
     let s = Session::connect(&limited).await.expect("connection");
     for _ in 0..5 {
         app_round(&s, db, "alamo_tight").await;
     }
     assert!(
         MySession::connect_plain(&limited).await.is_err(),
-        "with HeidiSQL Alamo must use 2: slots exhausted"
+        "with another tool Alamo must use 2: slots exhausted"
     );
-    drop((s, heidi));
+    drop((s, other));
 
     run_ok(
         &admin,
@@ -1854,7 +1854,7 @@ async fn server_connections(url: &str, want: u32) -> u32 {
 /// change, VPN dropped): when reopening them, Alamo closes the old ones on the server.
 /// Without that, the zombies stay until `wait_timeout` (8 hours by default) and
 /// fill the user's limit: the colleague on Windows could not even get
-/// HeidiSQL in any more.
+/// another tool in any more.
 /// The server-life check (an old id after a restart may belong to another
 /// live connection) is unit-tested in the driver.
 #[tokio::test]

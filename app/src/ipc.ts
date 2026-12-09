@@ -171,7 +171,7 @@ export type Profile = {
   /// SSH tunnel (§12): reference to a saved SSH profile — the bastion
   /// is an entity of its own, shared by several database profiles. null = direct.
   ssh_profile_id: number | null;
-  /// Filter of the databases/schemas shown (DBeaver model): comma-separated
+  /// Filter of the databases/schemas shown: comma-separated
   /// masks, `*` = any text. Empty = all. Display only: everything stays
   /// reachable from SQL.
   db_include: string;
@@ -550,7 +550,7 @@ export type ImportOutcome = {
   warnings: string[];
 };
 
-// M3.5 (DBeaver model): several connections open at once. Every command that
+// M3.5: several connections open at once. Every command that
 // touches a session carries `connId`: exec_id and result_id are PER-session
 // counters, without the id the connections collide.
 /// A SQL file as a tab holds it (`sqlfile.rs`): "\n" endings, the

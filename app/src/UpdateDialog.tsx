@@ -1,4 +1,4 @@
-// Alpha updates, like DBeaver: at startup the backend is asked whether
+// Alpha updates: at startup the backend is asked whether
 // there is a new version; if so, a window with the news offers "Install and
 // restart". Errors of the check (no network, platform not published) are
 // silent: the app works the same and we try again at the next startup.

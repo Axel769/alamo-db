@@ -2,7 +2,7 @@
 // scores a match inside a word (`template` for "lat") like one at the start
 // of a snake_case word (`destination_lat`), and then the shorter name wins.
 // SQL names are snake_case: a word start is what the user means. The
-// sources are merged here and ranked as DataGrip does: name start, then a
+// sources are merged here and ranked: name start, then a
 // word start, then anywhere inside, then word initials (`dl` →
 // `destination_lat`).
 import type { Completion, CompletionContext, CompletionResult, CompletionSource } from "@codemirror/autocomplete";

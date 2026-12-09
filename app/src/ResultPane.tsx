@@ -117,7 +117,7 @@ export function StatementPane({
   // same cell.
   const focusGrid = () =>
     gridHost.current?.querySelector<HTMLElement>('canvas[tabindex="0"]')?.focus();
-  // Paged SQL tab (row pause, like DBeaver): scrolling to the bottom asks
+  // Paged SQL tab (row pause): scrolling to the bottom asks
   // for the next page. One request per page: `asked` remembers at how many
   // rows it was already asked.
   const asked = useRef<number | null>(null);
