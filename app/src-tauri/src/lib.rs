@@ -2808,6 +2808,22 @@ fn result_patch_cells(
 }
 
 /// DDL rebuilt from the catalog (DDL sub-tab, §9.5).
+/// The table for the structure editor (§9.5.8); `None` if it no longer exists.
+#[tauri::command]
+async fn table_structure(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    schema: String,
+    table: String,
+) -> Result<Option<alamo_session::introspect::TableDefOut>, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    let t = session
+        .table_structure(&schema, &table)
+        .await
+        .map_err(|e| ErrorOut::from(&*e))?;
+    Ok(t.map(Into::into))
+}
+
 #[tauri::command]
 async fn table_ddl(
     state: State<'_, AppState>,
@@ -3951,6 +3967,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             result_source,
             result_patch_cells,
             table_ddl,
+            table_structure,
             current_database,
             use_database,
             cancel,

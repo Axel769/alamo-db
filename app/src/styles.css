@@ -2134,6 +2134,22 @@ body,
   color: var(--cell-muted-fg);
 }
 
+.structure-head {
+  font-size: 12px;
+  font-weight: 600;
+  margin: 16px 0 6px;
+}
+
+.structure-head:first-child,
+.structure-options + .structure-head {
+  margin-top: 4px;
+}
+
+.structure-options {
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+
 /* "Script" tab (Studio): rows with their own tab lead to that tab. */
 .script-table tr.clickable {
   cursor: pointer;

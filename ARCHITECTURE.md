@@ -1156,6 +1156,29 @@ unpinned (× on its tab, "Unpin result") or the tab closes; a disconnect drops i
 the others. It counts against memory like any result set, so nothing is pinned without
 the user asking, and pins are not saved in the workspace: the rows live in the session.
 
+#### 9.5.8 Structure editing (decided 2026-12-09)
+
+Tables and databases are created, changed and dropped from the interface. The
+structure is changed where it is read: the Structure sub-tab of the table tab, with
+the same flow as row edits (changes pending, the SQL shown, then run). A dialog
+over the data was the alternative; it hides the rows while the user decides and
+adds a second way of saving to learn.
+
+- **One model, read and written** (`alamo-core::schema_edit::TableDef`): the
+  driver reads the table into it (`table_structure`), the editor changes a copy,
+  the SQL comes from comparing the two. A field the user did not touch comes back
+  as the server described it, so MySQL's full-definition `CHANGE COLUMN` does not
+  lose an `ON UPDATE`, a comment or a collation.
+- **Columns are matched by position as read** (`origin`), never by name (§4.3): a
+  rename is the same column, a new column has no origin.
+- **Defaults are SQL expressions** (`'abc'`, `0`, `CURRENT_TIMESTAMP`), the same on
+  every engine. PostgreSQL's catalog already gives them so, MariaDB too; MySQL
+  gives the bare value and marks expressions with `DEFAULT_GENERATED`, and the
+  driver rebuilds the SQL.
+- **Indexes the column list cannot describe** (expressions, prefixes, descending
+  parts, `WHERE`, `INCLUDE`) are `advanced`: shown with their definition and
+  droppable, never rebuilt.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.

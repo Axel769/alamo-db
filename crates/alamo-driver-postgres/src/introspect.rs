@@ -3,6 +3,7 @@
 //! connection dedicated to introspection (§3), never on the sticky one:
 //! browsing the schema during an open transaction must not block.
 
+use alamo_core::schema_edit::{ColumnDef, FkAction, Generated, IndexDef, KeyDef, TableDef};
 use alamo_core::schema_info::{
     ColumnInfo, ForeignKey, RelKind, RelationInfo, SchemaInfo, SchemaStats, AUTOCOMPLETE_CAP,
 };
@@ -125,7 +126,8 @@ pub async fn foreign_keys(
                     (SELECT array_agg(a.attname::text ORDER BY k.ord)
                      FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
                      JOIN pg_catalog.pg_attribute a
-                       ON a.attrelid = con.confrelid AND a.attnum = k.attnum)
+                       ON a.attrelid = con.confrelid AND a.attnum = k.attnum),
+                    con.confdeltype::text, con.confupdtype::text
              FROM pg_catalog.pg_constraint con
              JOIN pg_catalog.pg_class c ON c.oid = con.conrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -149,6 +151,8 @@ pub async fn foreign_keys(
             ref_schema: r.get(4),
             ref_table: r.get(5),
             ref_columns: r.get(6),
+            on_delete: FkAction::from_catalog(r.get(7)),
+            on_update: FkAction::from_catalog(r.get(8)),
         })
         .collect())
 }
@@ -395,6 +399,149 @@ pub async fn table_ddl(client: &Client, schema: &str, table: &str) -> Result<Str
     ddl.push(';');
     append_indexes(client, oid, &mut ddl).await?;
     Ok(ddl)
+}
+
+/// The table as the structure editor reads it (§9.5.8). `None` if the
+/// relation does not exist. Identity columns count as auto-increment;
+/// a generated column keeps its expression apart from the default.
+pub async fn table_structure(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> Result<Option<TableDef>, PgError> {
+    let Some(head) = client
+        .query_opt(
+            "SELECT c.oid, pg_catalog.obj_description(c.oid, 'pg_class')
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = $1 AND c.relname = $2",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(PgError::from)?
+    else {
+        return Ok(None);
+    };
+    let oid: u32 = head.get(0);
+    let comment: Option<String> = head.get(1);
+
+    let columns = client
+        .query(
+            "SELECT a.attname,
+                    pg_catalog.format_type(a.atttypid, a.atttypmod),
+                    NOT a.attnotnull,
+                    pg_catalog.pg_get_expr(d.adbin, d.adrelid),
+                    a.attidentity::text, a.attgenerated::text,
+                    pg_catalog.col_description(a.attrelid, a.attnum)
+             FROM pg_catalog.pg_attribute a
+             LEFT JOIN pg_catalog.pg_attrdef d
+                    ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+             WHERE a.attrelid = $1::pg_catalog.oid
+               AND a.attnum > 0 AND NOT a.attisdropped
+             ORDER BY a.attnum",
+            &[&oid],
+        )
+        .await
+        .map_err(PgError::from)?
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let expr: Option<String> = r.get(3);
+            let identity: String = r.get(4);
+            let generated = r.get::<_, String>(5) == "s";
+            ColumnDef {
+                origin: Some(i as u32),
+                name: r.get(0),
+                data_type: r.get(1),
+                nullable: r.get(2),
+                default: if generated { None } else { expr.clone() },
+                auto_increment: !identity.is_empty(),
+                generated: generated.then(|| Generated {
+                    expression: expr.unwrap_or_default(),
+                    stored: true,
+                }),
+                on_update: None,
+                comment: r.get(6),
+                collation: None,
+            }
+        })
+        .collect();
+
+    // Key columns by name in key order: 0 in `indkey` is an expression.
+    // `indoption` non-zero = DESC or NULLS FIRST, which the plain column
+    // list cannot say.
+    let mut primary_key = None;
+    let mut indexes = Vec::new();
+    for r in client
+        .query(
+            "SELECT ic.relname::text, i.indisprimary, i.indisunique, am.amname::text,
+                    (SELECT array_agg(a.attname::text ORDER BY k.ord)
+                     FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
+                     JOIN pg_catalog.pg_attribute a
+                       ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+                     WHERE k.ord <= i.indnkeyatts),
+                    i.indnkeyatts::int4, i.indnatts::int4,
+                    0 = ANY (i.indkey::int2[]),
+                    i.indpred IS NOT NULL,
+                    EXISTS (SELECT 1 FROM unnest(i.indoption::int2[]) o WHERE o <> 0),
+                    con.conname::text,
+                    pg_catalog.pg_get_indexdef(i.indexrelid, 0, true)
+             FROM pg_catalog.pg_index i
+             JOIN pg_catalog.pg_class ic ON ic.oid = i.indexrelid
+             JOIN pg_catalog.pg_am am ON am.oid = ic.relam
+             LEFT JOIN pg_catalog.pg_constraint con
+                    ON con.conindid = i.indexrelid AND con.conrelid = i.indrelid
+                   AND con.contype IN ('p', 'u')
+             WHERE i.indrelid = $1::pg_catalog.oid
+             ORDER BY ic.relname",
+            &[&oid],
+        )
+        .await
+        .map_err(PgError::from)?
+    {
+        let name: String = r.get(0);
+        let cols: Option<Vec<String>> = r.get(4);
+        let cols = cols.unwrap_or_default();
+        let constraint: Option<String> = r.get(10);
+        if r.get::<_, bool>(1) {
+            primary_key = Some(KeyDef {
+                name: constraint.unwrap_or(name),
+                columns: cols,
+            });
+            continue;
+        }
+        let advanced = r.get::<_, i32>(5) != r.get::<_, i32>(6)
+            || r.get::<_, bool>(7)
+            || r.get::<_, bool>(8)
+            || r.get::<_, bool>(9);
+        indexes.push(IndexDef {
+            constraint: constraint.is_some(),
+            name,
+            columns: cols,
+            unique: r.get(2),
+            method: Some(r.get(3)),
+            advanced,
+            definition: r.get(11),
+        });
+    }
+
+    let foreign_keys = foreign_keys(client, schema, table)
+        .await?
+        .into_iter()
+        .filter(|f| f.schema == schema && f.table == table)
+        .collect();
+
+    Ok(Some(TableDef {
+        schema: schema.to_owned(),
+        name: table.to_owned(),
+        columns,
+        primary_key,
+        indexes,
+        foreign_keys,
+        comment,
+        engine: None,
+        collation: None,
+    }))
 }
 
 /// Indexes that do not come from a constraint (those are already in the `CREATE`).

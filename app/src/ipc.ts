@@ -294,6 +294,52 @@ export type ForeignKeyOut = {
   ref_schema: string;
   ref_table: string;
   ref_columns: string[];
+  on_delete: FkAction;
+  on_update: FkAction;
+};
+
+export type FkAction = "no_action" | "restrict" | "cascade" | "set_null" | "set_default";
+
+/// A table as the structure editor reads it and sends it back (§9.5.8).
+/// `origin`: the column's position as read, null for a new one; changes are
+/// matched by it, never by name.
+export type ColumnDef = {
+  origin: number | null;
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  /// SQL expression: a string default comes quoted.
+  default: string | null;
+  auto_increment: boolean;
+  generated: { expression: string; stored: boolean } | null;
+  on_update: string | null;
+  comment: string | null;
+  collation: string | null;
+};
+
+/// `advanced`: expressions, prefixes, descending parts or a WHERE that the
+/// column list cannot say; `definition` shows it.
+export type IndexDef = {
+  name: string;
+  columns: string[];
+  unique: boolean;
+  method: string | null;
+  constraint: boolean;
+  advanced: boolean;
+  definition: string;
+};
+
+export type TableDef = {
+  schema: string;
+  name: string;
+  columns: ColumnDef[];
+  primary_key: { name: string; columns: string[] } | null;
+  indexes: IndexDef[];
+  /// Outgoing only.
+  foreign_keys: ForeignKeyOut[];
+  comment: string | null;
+  engine: string | null;
+  collation: string | null;
 };
 
 export type AutocompleteOut = { schema: string; table: string; column: string };
@@ -820,6 +866,9 @@ export const ipc = {
       resultId,
       updates,
     }),
+  /// Null if the table no longer exists.
+  tableStructure: (connId: number, schema: string, table: string) =>
+    invoke<TableDef | null>("table_structure", { connId, schema, table }),
   tableDdl: (connId: number, schema: string, table: string) =>
     invoke<string>("table_ddl", { connId, schema, table }),
   /// Close confirmed by the "pending writes" dialog (§9.7.2): exits

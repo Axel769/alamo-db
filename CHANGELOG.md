@@ -13,6 +13,7 @@ Before launching "Release (alpha)": bump `version` in
 
 ## Unreleased
 
+- Table tab: the Structure view shows the indexes and the foreign keys (with their ON DELETE and ON UPDATE rules) under the columns, and for each column whether it is auto increment, its comment and, on MySQL and MariaDB, its collation, plus the table's engine, collation and comment. Generated columns show their expression.
 - SQL editor: on servers with many databases the suggestions now list every database, also those past the first tens of thousands of columns, which were missing before (typing `g_transport_m` offered only look-alike names). The tables of such a database are read when you write its name followed by a dot, and show in the suggestions as soon as they arrive.
 - Connection page: the filter of the database list next to the name of the open database shows what you type again; on macOS the header of the tables list covered it.
 - Table tab: Enter in the WHERE bar or in a filter moves the keyboard to the grid, on the first cell, once the filtered rows arrive: the arrows move through the rows instead of the cursor in the text. If you click elsewhere while it loads, the focus stays where you put it.

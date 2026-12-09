@@ -37,6 +37,7 @@ import WhereInput, { WhereInputHandle } from "./WhereInput";
 import FilterAdd, { FilterAddHandle } from "./FilterAdd";
 import SqlPreview from "./SqlPreview";
 import SortChips from "./SortChips";
+import StructurePane, { structureKey } from "./StructurePane";
 import SortPanel from "./SortPanel";
 import SortMenu, { defaultSortKey } from "./SortMenu";
 import { sortAdd, sortOnly, sortRemove } from "./tableSort";
@@ -507,9 +508,13 @@ export default function TableTab({
   const metaKeys = [
     ["columns", connId, table.schema, table.name],
     ["ddl", connId, table.schema, table.name],
+    structureKey(connId, table),
   ];
   const metaFetching =
-    useIsFetching({ queryKey: metaKeys[0], exact: true }) + useIsFetching({ queryKey: metaKeys[1], exact: true }) > 0;
+    useIsFetching({ queryKey: metaKeys[0], exact: true }) +
+      useIsFetching({ queryKey: metaKeys[1], exact: true }) +
+      useIsFetching({ queryKey: metaKeys[2], exact: true }) >
+    0;
   const reloadMeta = () => {
     for (const queryKey of metaKeys) void qc.invalidateQueries({ queryKey, exact: true });
   };
@@ -1039,45 +1044,6 @@ function FilterChip({
         <IconX />
       </button>
     </span>
-  );
-}
-
-function StructurePane({ connId, table }: { connId: number; table: TableRef }) {
-  // Same query key as the tree: shared cache, ⟳ invalidates both.
-  const cols = useQuery({
-    queryKey: ["columns", connId, table.schema, table.name],
-    queryFn: () => ipc.schemaColumns(connId, table.schema, table.name),
-    staleTime: Infinity,
-  });
-  if (cols.isLoading) return <div className="hint">{t("loading…")}</div>;
-  if (cols.isError) return <div className="hint">{t("structure not available")}</div>;
-  return (
-    <div className="structure-pane">
-      <table className="structure-table">
-        <thead>
-          <tr>
-            <th>#</th>
-            <th></th>
-            <th>{t("Column")}</th>
-            <th>{t("Type")}</th>
-            <th>Nullable</th>
-            <th>Default</th>
-          </tr>
-        </thead>
-        <tbody>
-          {cols.data?.map((c) => (
-            <tr key={c.name}>
-              <td className="num">{c.ordinal}</td>
-              <td>{c.is_primary_key ? "⚿" : ""}</td>
-              <td className="mono">{c.name}</td>
-              <td className="mono">{c.type_display}</td>
-              <td>{c.nullable ? t("yes") : t("no")}</td>
-              <td className="mono muted">{c.default ?? ""}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 

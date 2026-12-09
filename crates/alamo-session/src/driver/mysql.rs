@@ -6,6 +6,7 @@ use std::sync::Arc;
 use alamo_core::dialect::Dialect;
 use alamo_core::error::DbError;
 use alamo_core::meta::ColumnSource;
+use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
 };
@@ -594,6 +595,19 @@ impl Connection for MyConn {
     fn table_ddl<'a>(&'a self, schema: &'a str, table: &'a str) -> BoxFuture<'a, DbResult<String>> {
         async move {
             introspect::table_ddl(&mut self.lock().await?.conn, schema, table)
+                .await
+                .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn table_structure<'a>(
+        &'a self,
+        schema: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, DbResult<Option<TableDef>>> {
+        async move {
+            introspect::table_structure(&mut self.lock().await?.conn, schema, table, self.mariadb)
                 .await
                 .map_err(boxed)
         }

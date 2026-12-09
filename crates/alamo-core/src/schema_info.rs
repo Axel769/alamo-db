@@ -5,6 +5,8 @@
 //! cache and the invalidation live in the frontend (TanStack Query, §9.2).
 //! Here only the common shape, without dependencies — constraint of §2.
 
+use crate::schema_edit::FkAction;
+
 /// Most rows of the flat autocomplete catalog (schema, table, column) a
 /// driver returns: the cap that keeps a pathological catalog from choking
 /// the editor. A catalog of exactly this size may be cut short.
@@ -23,8 +25,8 @@ pub struct SchemaInfo {
 
 /// A foreign key: `schema.table(columns)` points to
 /// `ref_schema.ref_table(ref_columns)`, columns in constraint order.
-/// It serves navigation between tables: from the child row to the parent
-/// record and from the parent to the child rows.
+/// It serves navigation between tables (from the child row to the parent
+/// record and from the parent to the child rows) and the structure editor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignKey {
     pub name: String,
@@ -34,6 +36,8 @@ pub struct ForeignKey {
     pub ref_schema: String,
     pub ref_table: String,
     pub ref_columns: Vec<String>,
+    pub on_delete: FkAction,
+    pub on_update: FkAction,
 }
 
 /// Numbers of a schema for the connection page: how many relations, how much

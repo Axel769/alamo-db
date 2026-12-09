@@ -32,6 +32,7 @@ use alamo_core::error::DbError;
 use std::collections::HashMap;
 
 use alamo_core::meta::ColumnSource;
+use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
     ColumnInfo, ForeignKey, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
 };
@@ -1350,6 +1351,19 @@ impl Session {
         self.introspect_session()
             .await?
             .table_ddl(schema, table)
+            .await
+    }
+
+    /// The table for the structure editor (§9.5.8), on introspection like
+    /// the DDL. `None` if it no longer exists.
+    pub async fn table_structure(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Option<TableDef>, Box<DbError>> {
+        self.introspect_session()
+            .await?
+            .table_structure(schema, table)
             .await
     }
 
