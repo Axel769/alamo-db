@@ -1129,6 +1129,12 @@ lookup per name would cost more than it gives.
   what is typed; those lang-sql already offers as keywords are left to it (no double
   entry). The list also colors as calls the built-ins the parser reads as keywords or types
   (`COUNT(`, `DATE(`), except in DDL and after `AS`, where `CHAR(10)` is a type.
+- **Suggestions are ranked by us** (`completionRank.ts`, decided 2026-12-09): CodeMirror's
+  fuzzy matcher scores a match inside a word (`template` for "lat") like one at a snake_case
+  word start (`destination_lat`) and then prefers the shorter name. Every source (tables,
+  columns, functions, keywords) is merged into one list ranked as DataGrip does: name start,
+  word start, inside, word initials (`dl`). After `qualifier.` keywords are not offered.
+  Measured: 25,000 names ranked in 13 ms on the first letter, under 5 ms after.
 
 #### 9.5.7 Pinned results (decided 2026-12-03)
 

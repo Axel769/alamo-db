@@ -21,6 +21,7 @@ Before launching "Release (alpha)": bump `version` in
 - SQL editor: function calls (`IFNULL(…)`, `DATE_FORMAT(…)`, your own functions) have their own color, in the editor and in the read-only previews. Before, most of them looked like column names.
 - SQL editor: the suggestions list the built-in functions of MySQL, MariaDB and PostgreSQL (IFNULL, DATE_FORMAT, JSON_EXTRACT, STRING_AGG and the others). Choosing one writes it with its brackets and puts the cursor inside them; typed in upper case, it is written in upper case.
 - SQL editor: after `alias.` (or `table.`) the suggestions list only the columns of that table. Before, keywords such as LATERAL and COLLATE came first as soon as you typed a few letters, above the columns.
+- SQL editor: suggestions are ordered by how the name matches what you typed: names that start with it first, then names with a word that starts with it (`lat` finds `destination_lat` before `template`), then names that only contain it. Word initials work too: `dl` finds `destination_lat`.
 
 ## [0.1.0-alpha.22] - 2026-12-03
 

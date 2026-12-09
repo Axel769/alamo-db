@@ -29,6 +29,7 @@ import { completionSpace } from "./completionSpace";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
 import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
 import { functionCalls, functionSource } from "./sqlFunctions";
+import { rankedSource } from "./completionRank";
 import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
@@ -454,20 +455,19 @@ function langExt(): Extension {
   // of `s`. After `qualifier.` only names of that qualifier make sense.
   const language = langDialect.language;
   const keywords = keywordCompletionSource(langDialect);
-  // The "bare" columns (see columnSource) are added on the same language:
-  // the results merge in the popup.
+  // The "bare" columns (see columnSource) and the functions join lang-sql's
+  // tables and keywords in one ranked list (completionRank.ts).
   return [
     new LanguageSupport(language),
     language.data.of({
-      autocomplete: schemaCompletionSource({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema }),
+      autocomplete: rankedSource([
+        schemaCompletionSource({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema }),
+        (context: CompletionContext) => (qualifierAt(context.state, context.pos) === null ? keywords(context) : null),
+        columnSource,
+        tablesSource,
+        functionSource(() => nameSyntax),
+      ]),
     }),
-    language.data.of({
-      autocomplete: (context: CompletionContext) =>
-        qualifierAt(context.state, context.pos) === null ? keywords(context) : null,
-    }),
-    language.data.of({ autocomplete: columnSource }),
-    language.data.of({ autocomplete: tablesSource }),
-    language.data.of({ autocomplete: functionSource(() => nameSyntax) }),
   ];
 }
 
