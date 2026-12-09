@@ -1123,6 +1123,12 @@ lookup per name would cost more than it gives.
   CTE there (`CREATE TABLE t (…)`, `INSERT INTO t (a)`, DDL `ON t (c)`). It covers the
   user's own functions, and a column named like a function (`date`, `position`) stays a
   column. lang-sql knows no functions: its MySQL keywords hold a few by chance.
+- **Built-in functions are a list per syntax** (`SqlSyntax.functions`): MySQL has no catalog
+  of its native functions to read, and a list costs the server nothing and works on a
+  disconnected tab. They are suggested as `name()` with the cursor inside, in the case of
+  what is typed; those lang-sql already offers as keywords are left to it (no double
+  entry). The list also colors as calls the built-ins the parser reads as keywords or types
+  (`COUNT(`, `DATE(`), except in DDL and after `AS`, where `CHAR(10)` is a type.
 
 #### 9.5.7 Pinned results (decided 2026-12-03)
 

@@ -19,6 +19,7 @@ Before launching "Release (alpha)": bump `version` in
 - Tab bar: an SQL tab that switches database moves next to the other tabs of that database, or to the end of its connection if that database has none. Before, it stayed where it was and the database it left showed twice.
 - Tab bar: a connection opened again after it was closed, with no tabs left, goes to the end of the bar like any connection you open. Before, it went back to the place it had earlier, in front of connections opened after it.
 - SQL editor: function calls (`IFNULL(…)`, `DATE_FORMAT(…)`, your own functions) have their own color, in the editor and in the read-only previews. Before, most of them looked like column names.
+- SQL editor: the suggestions list the built-in functions of MySQL, MariaDB and PostgreSQL (IFNULL, DATE_FORMAT, JSON_EXTRACT, STRING_AGG and the others). Choosing one writes it with its brackets and puts the cursor inside them; typed in upper case, it is written in upper case.
 
 ## [0.1.0-alpha.22] - 2026-12-03
 

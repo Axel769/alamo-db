@@ -20,7 +20,7 @@ import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from
 import { completionSpace } from "./completionSpace";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
 import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
-import { functionCalls } from "./sqlFunctions";
+import { functionCalls, functionSource } from "./sqlFunctions";
 import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
@@ -81,7 +81,7 @@ export const sqlHighlight = HighlightStyle.define([
   { tag: tags.typeName, color: "var(--syn-type)" },
   { tag: tags.standard(tags.name), color: "var(--syn-builtin)" },
   // Not from the parser: the names called as functions (sqlFunctions.ts).
-  { tag: tags.function(tags.variableName), color: "var(--syn-builtin)" },
+  { tag: tags.function(tags.variableName), color: "var(--syn-builtin)", fontWeight: "normal" },
   { tag: [tags.bool, tags.null], color: "var(--syn-keyword)" },
   { tag: tags.number, color: "var(--syn-number)" },
   { tag: tags.string, color: "var(--syn-string)" },
@@ -112,7 +112,9 @@ const functionCallPlugin = ViewPlugin.fromClass(
       const word = (from: number, to: number) => view.state.doc.sliceString(from, to);
       const mark = Decoration.mark({ class: FUNCTION_CLASS });
       return Decoration.set(
-        view.visibleRanges.flatMap((v) => functionCalls(tree, word, v.from, v.to).map((r) => mark.range(r.from, r.to))),
+        view.visibleRanges.flatMap((v) =>
+          functionCalls(tree, word, v.from, v.to, nameSyntax.functions).map((r) => mark.range(r.from, r.to))
+        ),
         true
       );
     }
@@ -132,12 +134,15 @@ export function sqlPieces(text: string, dialect: string): { text: string; cls: s
     document.head.appendChild(style);
     highlightMounted = true;
   }
-  const tree = sqlSyntax(dialect).lang.language.parser.parse(text);
+  const syntax = sqlSyntax(dialect);
+  const tree = syntax.lang.language.parser.parse(text);
+  const calls = functionCalls(tree, (from, to) => text.slice(from, to), 0, text.length, syntax.functions);
+  // A call is a whole token: it replaces the keyword or type mark it may
+  // have had (`COUNT`).
   const marks: { from: number; to: number; cls: string }[] = [];
-  highlightTree(tree, sqlHighlight, (from, to, cls) => marks.push({ from, to, cls }));
-  // The calls are names the highlighter leaves without a class: they go
-  // between its marks, never inside one.
-  const calls = functionCalls(tree, (from, to) => text.slice(from, to), 0, text.length);
+  highlightTree(tree, sqlHighlight, (from, to, cls) => {
+    if (!calls.some((c) => c.from < to && from < c.to)) marks.push({ from, to, cls });
+  });
   marks.push(...calls.map((r) => ({ ...r, cls: FUNCTION_CLASS })));
   marks.sort((a, b) => a.from - b.from);
   const out: { text: string; cls: string }[] = [];
@@ -429,7 +434,7 @@ let schemaNs: SQLNamespace | undefined;
 let langDialect = PostgreSQL;
 let langDefaultSchema: string | undefined = "public";
 let formatLang: SqlSyntax["formatter"] = "postgresql";
-let nameSyntax: NameFacts["syntax"] = sqlSyntax("postgres");
+let nameSyntax: SqlSyntax = sqlSyntax("postgres");
 /// How much of the server the catalog covers (unknownNames.ts); bumped
 /// with every change of catalog or dialect, so the marks are redone.
 let catalogCover: CatalogCover = { schemas: new Set(), whole: false };
@@ -439,7 +444,12 @@ function langExt(): Extension {
   const s = sql({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema });
   // The "bare" columns (see columnSource) are added to the lang-sql source
   // on the same language: the results merge in the popup.
-  return [s, s.language.data.of({ autocomplete: columnSource }), s.language.data.of({ autocomplete: tablesSource })];
+  return [
+    s,
+    s.language.data.of({ autocomplete: columnSource }),
+    s.language.data.of({ autocomplete: tablesSource }),
+    s.language.data.of({ autocomplete: functionSource(() => nameSyntax) }),
+  ];
 }
 
 // ------------------------------------------------- tables loaded on demand
@@ -904,9 +914,11 @@ export class SqlEditor {
         paramHighlight,
         tableLinks((schema, table) => this.onOpenTable?.(schema, table)),
         unknownNamesPlugin,
-        functionCallPlugin,
         this.langCompartment.of(langExt()),
         syntaxHighlighting(sqlHighlight),
+        // Above the highlighter (itself `Prec.high`): the call's span goes
+        // inside the keyword's, so `COUNT(` takes the call's color.
+        Prec.highest(functionCallPlugin),
         // Cmd+F: search (and replace) panel above the editor; the other
         // occurrences of the selected text highlight themselves.
         search({ top: true }),
