@@ -953,6 +953,8 @@ const IT: Record<string, string> = {
   "Autocomplete while typing": "Completamento automatico mentre scrivi",
   "Autocomplete delay (ms)": "Ritardo del completamento (ms)",
   "Uppercase keywords as you type": "Parole chiave in maiuscolo mentre scrivi",
+  "Suggest an alias for tables": "Alias consigliato per le tabelle",
+  "After FROM and JOIN, picking a table adds the initials of its name, without the prefix most tables of the database share (gt_services → s).": "Dopo FROM e JOIN, scegliendo una tabella si aggiungono le iniziali del nome, senza il prefisso che ha la maggior parte delle tabelle del database (gt_services → s).",
   "Underline unknown tables and columns": "Sottolinea tabelle e colonne sconosciute",
   "Names the schema cache does not know, as table.column or after FROM, JOIN, UPDATE and INSERT INTO. Only what is already loaded is read: no query is added, and a database whose list is incomplete is never judged.": "Nomi che la cache dello schema non conosce, come tabella.colonna o dopo FROM, JOIN, UPDATE e INSERT INTO. Si legge solo ciò che è già caricato: nessuna query in più, e un database con l'elenco incompleto non viene mai giudicato.",
   "When a space or a bracket closes a keyword; never inside strings, comments or quoted names.": "Quando uno spazio o una parentesi chiude la parola chiave; mai dentro stringhe, commenti o nomi tra virgolette.",

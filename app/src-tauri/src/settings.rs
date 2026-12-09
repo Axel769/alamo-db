@@ -301,6 +301,8 @@ settings! {
     editor: Editor ("Editor") {
         autocomplete: bool = true, "Autocomplete while typing";
         autocomplete_delay_ms: u32 [0..=2000] = 100, "Autocomplete delay (ms)";
+        table_alias: bool = true, "Suggest an alias for tables",
+            "After FROM and JOIN, picking a table adds the initials of its name, without the prefix most tables of the database share (gt_services → s).";
         uppercase_keywords: bool = false, "Uppercase keywords as you type",
             "When a space or a bracket closes a keyword; never inside strings, comments or quoted names.";
         tab_size: u32 [2..=8] = 2, "Indent width (spaces)";

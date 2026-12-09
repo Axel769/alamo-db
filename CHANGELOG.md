@@ -22,6 +22,7 @@ Before launching "Release (alpha)": bump `version` in
 - SQL editor: the suggestions list the built-in functions of MySQL, MariaDB and PostgreSQL (IFNULL, DATE_FORMAT, JSON_EXTRACT, STRING_AGG and the others). Choosing one writes it with its brackets and puts the cursor inside them; typed in upper case, it is written in upper case.
 - SQL editor: after `alias.` (or `table.`) the suggestions list only the columns of that table. Before, keywords such as LATERAL and COLLATE came first as soon as you typed a few letters, above the columns.
 - SQL editor: suggestions are ordered by how the name matches what you typed: names that start with it first, then names with a word that starts with it (`lat` finds `destination_lat` before `template`), then names that only contain it. Word initials work too: `dl` finds `destination_lat`.
+- SQL editor: choosing a table after FROM or JOIN adds an alias made of the initials of its name, leaving out the prefix most tables of the database share: `gt_services` becomes `gt_services s`, `gt_order_items` becomes `gt_order_items oi`. An alias already used in the query gets a number (`s2`). It can be turned off in Settings, Editor.
 - SQL editor: after `alias.` followed by an opening backtick (or double quote) not closed yet, the suggestions list the columns of that table, quoted. Before, the open quote hid the rest of the query and nothing was suggested. `FROM a x, b y` now reads both tables with their aliases.
 
 ## [0.1.0-alpha.22] - 2026-12-03

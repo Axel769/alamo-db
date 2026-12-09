@@ -7,6 +7,7 @@
 import {
   autocompletion,
   completionKeymap,
+  pickedCompletion,
   completionStatus,
   startCompletion,
   CompletionContext,
@@ -26,6 +27,7 @@ import {
 import { highlightTree, tags } from "@lezer/highlight";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { completionSpace } from "./completionSpace";
+import { aliasFor, sharedPrefix } from "./tableAlias";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
 import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
 import { functionCalls, functionSource } from "./sqlFunctions";
@@ -519,8 +521,8 @@ let catalogNs: Record<string, Record<string, readonly string[]>> | undefined;
 
 /// `FROM x`, `JOIN x`, `UPDATE x`, `INTO x`, with `x` = name, `sch.name`,
 /// quoted or not, and its alias. `start`/`end` = range of the reference in
-/// the text, alias included.
-type TableRef = { parts: string[]; alias?: string; start: number; end: number };
+/// the text, alias included; `head` = the keyword before it, lower case.
+type TableRef = { parts: string[]; alias?: string; start: number; end: number; head: string };
 
 /// Words that follow a table without being its alias.
 const NOT_ALIAS = new Set(
@@ -528,7 +530,7 @@ const NOT_ALIAS = new Set(
 );
 const REF_ALIAS = /\s+(?:as\s+)?(`[^`]+`|"[^"]+"|[\w$]+)/iy;
 
-const REF_HEAD = /\b(?:from|join|update|into)\s+/gi;
+const REF_HEAD = /\b(delete\s+from|from|join|update|into)\s+/gi;
 const REF_PART = /(`[^`]+`|"[^"]+"|[\w$]+)/y;
 
 function unquote(s: string): string {
@@ -537,7 +539,7 @@ function unquote(s: string): string {
 
 /// A table reference starting at `at` (after the keyword or a comma):
 /// part, optional `.part`. `null` if there is no name there.
-function readRef(text: string, at: number): TableRef | null {
+function readRef(text: string, at: number, head: string): TableRef | null {
   REF_PART.lastIndex = at;
   const first = REF_PART.exec(text);
   if (!first) return null;
@@ -556,22 +558,23 @@ function readRef(text: string, at: number): TableRef | null {
   REF_ALIAS.lastIndex = end;
   const alias = REF_ALIAS.exec(text);
   if (alias && !NOT_ALIAS.has(alias[1].toLowerCase())) {
-    return { parts, alias: unquote(alias[1]), start: at, end: REF_ALIAS.lastIndex };
+    return { parts, alias: unquote(alias[1]), start: at, end: REF_ALIAS.lastIndex, head };
   }
-  return { parts, start: at, end };
+  return { parts, start: at, end, head };
 }
 
 function collectRefs(text: string): TableRef[] {
   const out: TableRef[] = [];
   REF_HEAD.lastIndex = 0;
   for (let m = REF_HEAD.exec(text); m; m = REF_HEAD.exec(text)) {
-    let ref = readRef(text, m.index + m[0].length);
+    const head = m[1].toLowerCase().replace(/\s+/, " ");
+    let ref = readRef(text, m.index + m[0].length, head);
     while (ref) {
       out.push(ref);
       // `FROM a, b`: after a reference, the comma introduces another one.
       const comma = /\s*,\s*/y;
       comma.lastIndex = ref.end;
-      ref = comma.exec(text) ? readRef(text, comma.lastIndex) : null;
+      ref = comma.exec(text) ? readRef(text, comma.lastIndex, head) : null;
     }
   }
   return out;
@@ -789,6 +792,57 @@ function columnSource(context: CompletionContext): CompletionResult | null {
   return { from, options, validFor: /^[\w$]*$/ };
 }
 
+// ------------------------------------------------- alias of a picked table
+// A table picked from the suggestions after FROM or JOIN gets an alias
+// (tableAlias.ts), in the same transaction: one undo removes both. Not after
+// UPDATE, INTO or DELETE FROM, where older MySQL versions reject one.
+
+/// The shared prefix of each schema's tables, redone with the catalog.
+const prefixes = new Map<string, string | null>();
+let prefixesVersion = -1;
+
+function schemaPrefix(schema: string): string | null {
+  if (prefixesVersion !== catalogVersion) {
+    prefixes.clear();
+    prefixesVersion = catalogVersion;
+  }
+  let prefix = prefixes.get(schema);
+  if (prefix === undefined) {
+    prefix = sharedPrefix(Object.keys(catalogNs?.[schema] ?? {}));
+    prefixes.set(schema, prefix);
+  }
+  return prefix;
+}
+
+function isAliasKeyword(word: string): boolean {
+  return NOT_ALIAS.has(word) || ` ${langDialect.spec.keywords ?? ""} `.includes(` ${word} `);
+}
+
+/// Registered after `completionSpace` (CodeMirror runs the filters last to
+/// first): the alias goes in first, then the soft space after it.
+const tableAlias = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(pickedCompletion)?.type !== "type" || !catalogNs) return tr;
+  if (!setting("editor.table_alias")) return tr;
+  const sel = tr.newSelection.main;
+  if (!sel.empty) return tr;
+  // The statement around the pick, from the tree before it, mapped.
+  const node = syntaxTree(tr.startState).resolveInner(tr.startState.selection.main.head, -1);
+  let stmt = node as typeof node | null;
+  while (stmt && stmt.name !== "Statement") stmt = stmt.parent;
+  const from = stmt ? tr.changes.mapPos(stmt.from, -1) : 0;
+  const to = stmt ? tr.changes.mapPos(stmt.to, 1) : tr.newDoc.length;
+  const refs = collectRefs(tr.newDoc.sliceString(from, to));
+  const ref = refs.find((r) => from + r.end === sel.head);
+  if (!ref || ref.alias || (ref.head !== "from" && ref.head !== "join")) return tr;
+  // `FROM db` before its `.`: a database, not a table.
+  if (ref.parts.length === 1 && findKey(catalogNs, ref.parts[0]) !== undefined) return tr;
+  const hit = resolveTable(ref.parts);
+  if (!hit) return tr;
+  const taken = new Set(refs.filter((r) => r !== ref).flatMap((r) => [r.alias ?? "", r.parts[r.parts.length - 1]].map((n) => n.toLowerCase())));
+  const alias = aliasFor(hit.table, schemaPrefix(hit.schema), taken, isAliasKeyword);
+  return [tr, { changes: { from: sel.head, insert: ` ${alias}` }, selection: { anchor: sel.head + alias.length + 1 }, sequential: true }];
+});
+
 /// Keywords (and type names) in upper case as they are typed, when a
 /// space or a bracket closes the word. The syntax tree says what the word
 /// is: a `Keyword` inside a string, a comment or a quoted name is not one.
@@ -968,6 +1022,7 @@ export class SqlEditor {
         // (Ctrl-. by default) is the alternative nobody steals.
         this.editorSettingsCompartment.of(editorSettingsExt()),
         completionSpace(),
+        tableAlias,
         Prec.highest(keymap.of(completionKeymap.filter((b) => !b.mac?.startsWith("Alt-")))),
         // Run, Run all, Autocomplete, Find, Comment: from the registry.
         this.keymapCompartment.of(actionKeymap(onRun, () => this.onFormat?.())),

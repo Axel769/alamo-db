@@ -17,6 +17,7 @@ export type Settings = {
   editor: {
     autocomplete: boolean;
     autocomplete_delay_ms: number;
+    table_alias: boolean;
     uppercase_keywords: boolean;
     tab_size: number;
     line_wrap: boolean;
@@ -86,6 +87,7 @@ export type SettingValues = {
   "appearance.highlight_equal_values": boolean;
   "editor.autocomplete": boolean;
   "editor.autocomplete_delay_ms": number;
+  "editor.table_alias": boolean;
   "editor.uppercase_keywords": boolean;
   "editor.tab_size": number;
   "editor.line_wrap": boolean;
@@ -165,6 +167,7 @@ export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "appearance.highlight_equal_values", category: "appearance", kind: { kind: "bool" }, label: "Highlight equal values in the column", help: "Clicking a cell tints the other cells of its column with the same value." },
   { key: "editor.autocomplete", category: "editor", kind: { kind: "bool" }, label: "Autocomplete while typing", help: "" },
   { key: "editor.autocomplete_delay_ms", category: "editor", kind: { kind: "int", min: 0, max: 2000 }, label: "Autocomplete delay (ms)", help: "" },
+  { key: "editor.table_alias", category: "editor", kind: { kind: "bool" }, label: "Suggest an alias for tables", help: "After FROM and JOIN, picking a table adds the initials of its name, without the prefix most tables of the database share (gt_services → s)." },
   { key: "editor.uppercase_keywords", category: "editor", kind: { kind: "bool" }, label: "Uppercase keywords as you type", help: "When a space or a bracket closes a keyword; never inside strings, comments or quoted names." },
   { key: "editor.tab_size", category: "editor", kind: { kind: "int", min: 2, max: 8 }, label: "Indent width (spaces)", help: "" },
   { key: "editor.line_wrap", category: "editor", kind: { kind: "bool" }, label: "Wrap long lines", help: "" },
@@ -248,6 +251,7 @@ export const DEFAULTS: Settings = {
     "query_parameters": "named",
     "run_shortcut": "current",
     "tab_size": 2,
+    "table_alias": true,
     "unknown_names": true,
     "uppercase_keywords": false
   },
