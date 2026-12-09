@@ -79,8 +79,13 @@ export function rankedSource(sources: CompletionSource[]): CompletionSource {
     const same = results.filter((r) => r.from === from);
     const typed = context.state.sliceDoc(from, context.pos).toLowerCase();
     const ranked: Ranked[] = [];
+    // The same name from two sources (a column lang-sql also offers) once.
+    const seen = new Set<string>();
     for (const r of same) {
       for (const option of r.options) {
+        const id = option.label + "\u0000" + (option.type ?? "");
+        if (seen.has(id)) continue;
+        seen.add(id);
         const m = rank(option, typed);
         if (m) ranked.push(m);
       }

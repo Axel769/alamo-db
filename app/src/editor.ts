@@ -518,8 +518,15 @@ function tablesSource(context: CompletionContext): CompletionResult | null {
 let catalogNs: Record<string, Record<string, readonly string[]>> | undefined;
 
 /// `FROM x`, `JOIN x`, `UPDATE x`, `INTO x`, with `x` = name, `sch.name`,
-/// quoted or not. `start`/`end` = range of the reference in the text.
-type TableRef = { parts: string[]; start: number; end: number };
+/// quoted or not, and its alias. `start`/`end` = range of the reference in
+/// the text, alias included.
+type TableRef = { parts: string[]; alias?: string; start: number; end: number };
+
+/// Words that follow a table without being its alias.
+const NOT_ALIAS = new Set(
+  "where join inner left right full outer cross natural straight_join on using set group order having limit window union except intersect for lock into values select partition use force ignore as returning".split(" ")
+);
+const REF_ALIAS = /\s+(?:as\s+)?(`[^`]+`|"[^"]+"|[\w$]+)/iy;
 
 const REF_HEAD = /\b(?:from|join|update|into)\s+/gi;
 const REF_PART = /(`[^`]+`|"[^"]+"|[\w$]+)/y;
@@ -545,6 +552,11 @@ function readRef(text: string, at: number): TableRef | null {
       parts.push(unquote(second[1]));
       end = REF_PART.lastIndex;
     }
+  }
+  REF_ALIAS.lastIndex = end;
+  const alias = REF_ALIAS.exec(text);
+  if (alias && !NOT_ALIAS.has(alias[1].toLowerCase())) {
+    return { parts, alias: unquote(alias[1]), start: at, end: REF_ALIAS.lastIndex };
   }
   return { parts, start: at, end };
 }
@@ -739,8 +751,11 @@ function columnSource(context: CompletionContext): CompletionResult | null {
   const ident = quoted || node.name === "Identifier" || node.name === "Keyword";
   if (!ident && !context.explicit) return null;
   const from = ident ? node.from : pos;
-  // After "table." qualified columns are lang-sql's job: bail out here.
-  if (/\.\s*$/.test(state.sliceDoc(Math.max(0, from - 30), from))) return null;
+  // After "table." qualified columns are lang-sql's job, except in an open
+  // quote (`` s.`la ``): it swallows the rest of the text, FROM included,
+  // and lang-sql no longer sees the alias.
+  const qualifier = /\.\s*$/.test(state.sliceDoc(Math.max(0, from - 30), from)) ? qualifierAt(state, pos) : null;
+  if (qualifier !== null && !quoted) return null;
   // Current statement from the tree; with a broken parse (open quote) the
   // Statement node is there anyway, to be safe degrade to the whole document.
   let stmt = node as typeof node | null;
@@ -751,8 +766,9 @@ function columnSource(context: CompletionContext): CompletionResult | null {
   for (const r of refs) if (r.parts.length >= 2) wantTables(r.parts[0]);
   // The name AFTER the FROM is a table: columns have no place there.
   if (refs.some((r) => stmtFrom + r.start <= from && from <= stmtFrom + r.end)) return null;
+  const named = (r: TableRef) => (r.alias ?? r.parts[r.parts.length - 1]).toLowerCase() === qualifier!.toLowerCase();
   const cols = new Set<string>();
-  for (const r of refs) for (const c of refColumns(r)) cols.add(c);
+  for (const r of qualifier === null ? refs : refs.filter(named)) for (const c of refColumns(r)) cols.add(c);
   if (cols.size === 0) return null;
   // boost: the statement's columns above tables and keywords.
   const options = [...cols].map((label) => ({
