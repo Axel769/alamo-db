@@ -50,7 +50,7 @@ pub struct Extensions {
     pub plugins: Vec<Box<dyn tauri::plugin::Plugin<tauri::Wry>>>,
 }
 
-/// M3.5: several connections open at once (DBeaver model). Each `Session`
+/// M3.5: several connections open at once. Each `Session`
 /// is self-contained (result registry, introspection connection); only the
 /// id → session map lives here. Ids are never reused.
 pub struct AppState {
@@ -2616,6 +2616,13 @@ struct EngineOut {
     can_change_database_in_session: bool,
     /// §9.7.1: false on MySQL — rollback does not save you from DDL.
     transactional_ddl: bool,
+    /// Structure editor (§9.5.8): what the engine lets the user change.
+    column_order: bool,
+    table_options: bool,
+    column_collation: bool,
+    schemas_in_database: bool,
+    drop_cascade: bool,
+    column_types: &'static [&'static str],
 }
 
 /// The engines of this build (§2.2): the connection dialog lists them.
@@ -2636,6 +2643,12 @@ fn engines(state: State<'_, AppState>) -> Vec<EngineOut> {
             sql_syntax: e.sql_syntax,
             can_change_database_in_session: e.capabilities.can_change_database_in_session,
             transactional_ddl: e.capabilities.transactional_ddl,
+            column_order: e.capabilities.column_order,
+            table_options: e.capabilities.table_options,
+            column_collation: e.capabilities.column_collation,
+            schemas_in_database: e.capabilities.schemas_in_database,
+            drop_cascade: e.capabilities.drop_cascade,
+            column_types: e.column_types,
         })
         .collect()
 }
@@ -2808,6 +2821,51 @@ fn result_patch_cells(
 }
 
 /// DDL rebuilt from the catalog (DDL sub-tab, §9.5).
+/// The table for the structure editor (§9.5.8); `None` if it no longer exists.
+#[tauri::command]
+async fn table_structure(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    schema: String,
+    table: String,
+) -> Result<Option<alamo_session::introspect::TableDefOut>, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    let t = session
+        .table_structure(&schema, &table)
+        .await
+        .map_err(|e| ErrorOut::from(&*e))?;
+    Ok(t.map(Into::into))
+}
+
+/// SQL of a structure change (§9.5.8), from the same request `ddl_apply`
+/// then runs: the preview cannot differ from what runs.
+#[tauri::command]
+fn ddl_sql(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    request: alamo_session::introspect::DdlRequestIn,
+) -> Result<Vec<String>, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    session
+        .ddl_sql(&request.into())
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
+/// Runs a structure change (§9.5.8). Statement errors are in the outcome,
+/// with how many went through, as for the grid's writes.
+#[tauri::command]
+async fn ddl_apply(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    request: alamo_session::introspect::DdlRequestIn,
+) -> Result<alamo_session::BatchUpdateOut, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    session
+        .apply_ddl(&request.into())
+        .await
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
 #[tauri::command]
 async fn table_ddl(
     state: State<'_, AppState>,
@@ -3777,7 +3835,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
         builder = builder.plugin_boxed(plugin);
     }
     // Size, position and maximized state of the window across launches, as
-    // in DataGrip and DBeaver. Not in e2e (same config folder as the everyday
+    // in any desktop tool. Not in e2e (same config folder as the everyday
     // app) nor in M0 auto mode (the measurements need the fixed config size).
     let remember_window = cfg!(not(feature = "e2e")) && !auto_mode_flag();
     if remember_window {
@@ -3951,6 +4009,9 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             result_source,
             result_patch_cells,
             table_ddl,
+            table_structure,
+            ddl_sql,
+            ddl_apply,
             current_database,
             use_database,
             cancel,

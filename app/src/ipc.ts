@@ -171,7 +171,7 @@ export type Profile = {
   /// SSH tunnel (§12): reference to a saved SSH profile — the bastion
   /// is an entity of its own, shared by several database profiles. null = direct.
   ssh_profile_id: number | null;
-  /// Filter of the databases/schemas shown (DBeaver model): comma-separated
+  /// Filter of the databases/schemas shown: comma-separated
   /// masks, `*` = any text. Empty = all. Display only: everything stays
   /// reachable from SQL.
   db_include: string;
@@ -294,6 +294,65 @@ export type ForeignKeyOut = {
   ref_schema: string;
   ref_table: string;
   ref_columns: string[];
+  on_delete: FkAction;
+  on_update: FkAction;
+};
+
+export type FkAction = "no_action" | "restrict" | "cascade" | "set_null" | "set_default";
+
+/// A table as the structure editor reads it and sends it back (§9.5.8).
+/// `origin`: the column's position as read, null for a new one; changes are
+/// matched by it, never by name.
+export type ColumnDef = {
+  origin: number | null;
+  name: string;
+  data_type: string;
+  nullable: boolean;
+  /// SQL expression: a string default comes quoted.
+  default: string | null;
+  auto_increment: boolean;
+  generated: { expression: string; stored: boolean } | null;
+  on_update: string | null;
+  comment: string | null;
+  collation: string | null;
+};
+
+/// `advanced`: expressions, prefixes, descending parts or a WHERE that the
+/// column list cannot say; `definition` shows it.
+export type IndexDef = {
+  name: string;
+  columns: string[];
+  unique: boolean;
+  method: string | null;
+  constraint: boolean;
+  advanced: boolean;
+  definition: string;
+};
+
+/// A structure change (§9.5.8): `ddlSql` shows its statements, `ddlApply`
+/// runs the same ones.
+export type DdlRequest =
+  | { kind: "create_table"; table: TableDef }
+  | { kind: "alter_table"; before: TableDef; after: TableDef }
+  | { kind: "rename_table"; schema: string; from: string; to: string }
+  | { kind: "truncate_table"; schema: string; name: string }
+  | { kind: "drop_table"; schema: string; name: string; cascade: boolean }
+  | { kind: "create_database"; name: string; charset: string | null; collation: string | null }
+  | { kind: "drop_database"; name: string }
+  | { kind: "create_schema"; name: string }
+  | { kind: "drop_schema"; name: string; cascade: boolean };
+
+export type TableDef = {
+  schema: string;
+  name: string;
+  columns: ColumnDef[];
+  primary_key: { name: string; columns: string[] } | null;
+  indexes: IndexDef[];
+  /// Outgoing only.
+  foreign_keys: ForeignKeyOut[];
+  comment: string | null;
+  engine: string | null;
+  collation: string | null;
 };
 
 export type AutocompleteOut = { schema: string; table: string; column: string };
@@ -443,6 +502,17 @@ export type EngineOut = {
   sql_syntax: string;
   can_change_database_in_session: boolean;
   transactional_ddl: boolean;
+  /// Structure editor (§9.5.8): columns can be placed anywhere (AFTER/FIRST).
+  column_order: boolean;
+  /// Engine and default collation per table.
+  table_options: boolean;
+  column_collation: boolean;
+  /// Schemas are created inside a database, apart from it (PG).
+  schemas_in_database: boolean;
+  /// DROP … CASCADE exists.
+  drop_cascade: boolean;
+  /// Common column types offered while typing one.
+  column_types: string[];
 };
 
 // Export and formatted copy (decision 11) — mirroring alamo-session/export.rs.
@@ -550,7 +620,7 @@ export type ImportOutcome = {
   warnings: string[];
 };
 
-// M3.5 (DBeaver model): several connections open at once. Every command that
+// M3.5: several connections open at once. Every command that
 // touches a session carries `connId`: exec_id and result_id are PER-session
 // counters, without the id the connections collide.
 /// A SQL file as a tab holds it (`sqlfile.rs`): "\n" endings, the
@@ -820,6 +890,12 @@ export const ipc = {
       resultId,
       updates,
     }),
+  ddlSql: (connId: number, request: DdlRequest) => invoke<string[]>("ddl_sql", { connId, request }),
+  /// Statement errors are in the outcome, with how many went through.
+  ddlApply: (connId: number, request: DdlRequest) => invoke<BatchUpdateOut>("ddl_apply", { connId, request }),
+  /// Null if the table no longer exists.
+  tableStructure: (connId: number, schema: string, table: string) =>
+    invoke<TableDef | null>("table_structure", { connId, schema, table }),
   tableDdl: (connId: number, schema: string, table: string) =>
     invoke<string>("table_ddl", { connId, schema, table }),
   /// Close confirmed by the "pending writes" dialog (§9.7.2): exits

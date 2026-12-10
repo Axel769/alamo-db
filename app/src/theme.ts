@@ -16,7 +16,7 @@ export type Tokens = {
   stateSelection: string;
   /// Cell modified and not yet saved (--state-modified).
   stateModified: string;
-  /// New row not yet saved (--state-new): green, like DBeaver.
+  /// New row not yet saved (--state-new): green.
   stateNew: string;
   /// Row to delete on save (--state-error): red, struck through.
   stateDeleted: string;

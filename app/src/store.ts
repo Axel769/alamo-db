@@ -3,13 +3,13 @@
 // would mean a cascade of re-renders on every scroll.
 //
 // M2: execution state is PER TAB (§9.5, single bar).
-// M3.5 (DBeaver model): several connections open together, every tab bound
+// M3.5: several connections open together, every tab bound
 // to its own via `connId`. The "one execution at a time" constraint is PER
 // connection (single sticky per session, §3): it is derived from the tabs'
 // `running` flags, no global counter.
 import { create } from "zustand";
 import {
-  BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
+  BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableDef, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
@@ -48,7 +48,7 @@ export type StatementUi = {
   pinned?: boolean;
 };
 
-/// A result kept when its tab ran again (§9.5.7), as in DBeaver: its
+/// A result kept when its tab ran again (§9.5.7): its
 /// result set stays alive in the backend until it is unpinned or the tab
 /// closes. `sql`: its statement as it ran.
 export type PinnedResult = { id: number; st: StatementUi; sql: string; ranAt: number };
@@ -252,17 +252,20 @@ export type TabUi = {
   /// Cells modified in the grid and not yet saved (table tab): they are all
   /// written together with Save / Cmd+S.
   pending: PendingEdits;
-  /// New rows ("+ Row" / "Duplicate", like DBeaver) not yet saved: each
+  /// New rows ("+ Row" / "Duplicate") not yet saved: each
   /// right below the row it was added under (`rowLayout`), they become
   /// INSERTs with Save, after the UPDATEs. In screen order (`after`
   /// non-decreasing).
   newRows: NewRow[];
-  /// Rows marked for deletion (Del / "Delete", like DBeaver), not yet
+  /// Rows marked for deletion (Del / "Delete"), not yet
   /// saved: by PK id (`pendingRowId`) → key. They become DELETEs with Save,
   /// before everything else.
   deleted: Record<string, CellAssign[]>;
   /// Where the pending changes go, `null` without any.
   edit: EditTarget | null;
+  /// Structure being changed in the Structure sub-tab (§9.5.8), `null` =
+  /// nothing changed. Saved only from its tab, after the SQL is shown.
+  structEdit: StructEdit | null;
   /// SQL file the tab is bound to (§9.5.2), `null` for a plain query tab.
   file: TabFile | null;
   /// Last values given to the query parameters (§9.5.4), by name: the
@@ -272,6 +275,10 @@ export type TabUi = {
   /// text sent, go back to the editor's text through them.
   execSpans: BoundSpan[];
 };
+
+/// The table as read and the edited copy (§9.5.8). `before` null: a table
+/// that does not exist yet (New table).
+export type StructEdit = { before: TableDef | null; after: TableDef };
 
 /// A SQL tab's file (§9.5.2): where it is, how it was encoded (kept on
 /// save), the modification the tab last saw and whether the text differs.
@@ -307,6 +314,17 @@ export function unsavedCount(tab: Pick<TabUi, "pending" | "newRows" | "deleted">
   for (const [id, r] of Object.entries(tab.pending))
     if (!(id in tab.deleted)) cells += Object.keys(r.set).length;
   return cells + tab.newRows.length + Object.keys(tab.deleted).length;
+}
+
+/// A table tab whose table does not exist yet: only its draft (§9.5.8).
+export function isNewTable(tab: Pick<TabUi, "structEdit">): boolean {
+  return tab.structEdit !== null && tab.structEdit.before === null;
+}
+
+/// Anything closing the tab would lose: grid edits or a changed structure
+/// (§9.5.8).
+export function hasUnsaved(tab: TabUi): boolean {
+  return unsavedCount(tab) > 0 || tab.structEdit !== null;
 }
 
 export function emptyTab(
@@ -349,6 +367,7 @@ export function emptyTab(
     newRows: [],
     deleted: {},
     edit: null,
+    structEdit: null,
     file: null,
     params: {},
     execSpans: [],
@@ -412,6 +431,10 @@ type Store = {
   setNewRows: (id: string, newRows: NewRow[]) => void;
   setDeleted: (id: string, deleted: Record<string, CellAssign[]>) => void;
   setEdit: (id: string, edit: EditTarget | null) => void;
+  setStructEdit: (id: string, structEdit: StructEdit | null) => void;
+  /// The tab's results are gone (released by the caller): a table tab
+  /// loads its data again.
+  clearStatements: (id: string) => void;
   setFile: (id: string, file: TabFile | null) => void;
   setStatementSource: (tabId: string, resultId: number, source: ResultSourceOut | null) => void;
   /// Result set rows grown outside a load (inserted rows appended by the
@@ -426,6 +449,8 @@ type Store = {
   /// current stop in the history. The results must be released BEFORE by
   /// the caller; the view reloads by itself (empty statements).
   navigateTable: (id: string, table: TableRef, query: TableQuery) => void;
+  /// A table renamed from the app (§9.5.8): its tabs follow it.
+  tableRenamed: (connId: number, from: TableRef, to: TableRef) => void;
   /// Back (-1) / forward (+1) in the tab's history.
   navStep: (id: string, dir: -1 | 1) => void;
   setPinned: (id: string, pinned: boolean) => void;
@@ -544,7 +569,7 @@ function regroup(tabs: TabUi[], groupOrder: number[]): TabUi[] {
 /// Bar with `tab` added (§9.5): inside its connection's group, in the block
 /// of its database — an SQL tab after the block's last SQL tab or at its
 /// start, a table after the block's last tab. A database without tabs
-/// starts a block at the end of the group. No open tab moves.
+/// starts a block at the end of the group. No other open tab moves.
 export function placeTab(
   s: Pick<Store, "connections" | "groupOrder">,
   tabs: TabUi[],
@@ -571,10 +596,18 @@ export function placeTab(
   return { tabs: regroup([...tabs.slice(0, at), tab, ...tabs.slice(at)], groupOrder), groupOrder };
 }
 
-/// The group joins the end of the order the first time it appears (as a
-/// connection or as a tab) and from there it no longer moves.
+/// The group joins the end of the order when it appears (as a connection or
+/// as a tab) and from there it no longer moves while it is in the bar.
 function withGroup(order: number[], gid: number): number[] {
   return order.includes(gid) ? order : [...order, gid];
+}
+
+/// The groups still in the bar: an open connection or at least one tab. One
+/// that left it goes to the end when it comes back, not to its old place.
+function liveGroups(order: number[], connections: ConnUi[], tabs: TabUi[]): number[] {
+  return order.filter(
+    (gid) => profileConns(connections).some((c) => c.profile.id === gid) || tabs.some((t) => tabGroup(t) === gid)
+  );
 }
 
 /// The tab looks at another table: title, query and execution state start
@@ -597,6 +630,7 @@ function resetTableView(t: TabUi, table: TableRef, query: TableQuery): TabUi {
     newRows: [],
     deleted: {},
     edit: null,
+    structEdit: null,
   };
 }
 
@@ -676,6 +710,8 @@ export const useStore = create<Store>((set, get) => ({
       const roots = profileConns(connections);
       return {
         connections,
+        // A profile without tabs leaves the bar with its connection.
+        groupOrder: liveGroups(s.groupOrder, connections, s.tabs),
         connPage: s.connPage !== null && gone.has(s.connPage) ? null : s.connPage,
         activeConnId:
           s.activeConnId !== null && gone.has(s.activeConnId)
@@ -721,7 +757,13 @@ export const useStore = create<Store>((set, get) => ({
       if (conn && db !== null && conn.profile.id !== null && canSwitchDb(conn.profile.dialect)) {
         rememberDb(conn.profile.id, db);
       }
-      return { tabs: s.tabs.map((t) => (t.id === id ? { ...t, db } : t)) };
+      // An SQL tab joins its new database's block (§9.5): a database shows
+      // up once in the bar, never split around a tab that left it.
+      return placeTab(
+        s,
+        s.tabs.filter((t) => t.id !== id),
+        { ...tab, db }
+      );
     }),
 
   setManualCommit: (connId, on) =>
@@ -814,15 +856,16 @@ export const useStore = create<Store>((set, get) => ({
     set((s) => {
       const tabs = s.tabs.filter((t) => t.id !== id);
       const mru = s.mru.filter((x) => x !== id);
-      if (s.activeTabId !== id) return { tabs, mru };
+      const groupOrder = liveGroups(s.groupOrder, s.connections, tabs);
+      if (s.activeTabId !== id) return { tabs, mru, groupOrder };
       // MRU, not positional: back to where one was working (§9.5), the
       // connection page too when the tab was opened from there.
       const activeTabId = mru.find((x) => tabs.some((t) => t.id === x)) ?? tabs[0]?.id ?? "";
       const back = mru.find((x) => x === activeTabId || s.connections.some((c) => x === pageMru(c.connId)));
       const page = s.connPage === null ? s.connections.find((c) => back === pageMru(c.connId)) : undefined;
       return page
-        ? { tabs, mru, activeTabId, connPage: page.connId, activeConnId: page.connId }
-        : { tabs, mru, activeTabId };
+        ? { tabs, mru, groupOrder, activeTabId, connPage: page.connId, activeConnId: page.connId }
+        : { tabs, mru, groupOrder, activeTabId };
     }),
 
   makePermanent: (id) =>
@@ -844,6 +887,14 @@ export const useStore = create<Store>((set, get) => ({
 
   setEdit: (id, edit) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, edit } : t)) })),
+
+  setStructEdit: (id, structEdit) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, structEdit } : t)) })),
+
+  clearStatements: (id) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) => (t.id === id ? { ...t, statements: [], execId: null, execState: "idle" } : t)),
+    })),
 
   setFile: (id, file) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, file } : t)) })),
@@ -889,6 +940,15 @@ export const useStore = create<Store>((set, get) => ({
                   ? { ...t.tableQuery, order_by: order }
                   : t.tableQuery,
             }
+          : t
+      ),
+    })),
+
+  tableRenamed: (connId, from, to) =>
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.kind === "table" && t.connId === connId && t.table?.schema === from.schema && t.table.name === from.name
+          ? { ...t, table: to, title: to.name }
           : t
       ),
     })),

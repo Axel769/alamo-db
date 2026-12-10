@@ -20,6 +20,7 @@ use std::sync::Arc;
 use alamo_core::dialect::{Capabilities, Dialect};
 use alamo_core::error::DbError;
 use alamo_core::meta::ColumnSource;
+use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
 };
@@ -76,6 +77,8 @@ pub struct EngineInfo {
     /// The dialect's, before any connection: the entries that depend on the
     /// connection (`can_cancel`) are only known on a session.
     pub capabilities: Capabilities,
+    /// Common column types the structure editor offers (§9.5.8).
+    pub column_types: &'static [&'static str],
 }
 
 /// Where to connect, from a profile: the app knows the profiles, the driver
@@ -339,6 +342,13 @@ pub trait Connection: Send + Sync + 'static {
     ) -> BoxFuture<'a, DbResult<Vec<(String, String, String)>>>;
 
     fn table_ddl<'a>(&'a self, schema: &'a str, table: &'a str) -> BoxFuture<'a, DbResult<String>>;
+
+    /// The table for the structure editor (§9.5.8); `None` if it does not exist.
+    fn table_structure<'a>(
+        &'a self,
+        schema: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, DbResult<Option<TableDef>>>;
 }
 
 #[cfg(test)]
@@ -360,6 +370,7 @@ mod tests {
                 tls_modes: &[],
                 sql_syntax: self.0,
                 capabilities: PgDialect::default().capabilities(),
+                column_types: &[],
             }
         }
         fn conn_string(&self, _: &ConnectTarget<'_>) -> String {

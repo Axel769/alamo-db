@@ -1,7 +1,7 @@
 // Cell inspection panel (§4.7, §9.6.2): the full value is read here, not
 // in the grid — the grid truncates to 4KB on the wire and clamps the draw.
-// In an editable grid it is also where the long values are edited (like
-// DBeaver's value panel): every keystroke goes to pending, as the overlay.
+// In an editable grid it is also where the long values are edited (value
+// panel): every keystroke goes to pending, as the overlay.
 import { useEffect, useRef } from "react";
 import { locale, t } from "./i18n";
 import { ColumnOut, DEFAULT_CELL, PendingValue } from "./ipc";

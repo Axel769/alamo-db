@@ -165,10 +165,11 @@ async fn auth_failure_is_classified_authentication() {
 
 #[tokio::test]
 async fn user_connection_limit_has_hint() {
-    // Second connection over the user's limit: it is the error you see
-    // opening several profiles on the same server, and it must come with
-    // the hint, not just the server message. Two forms: account limit
-    // (1226) and global limit `@@max_user_connections` (1203).
+    // Second connection over the account's limit (1226): it is the error you
+    // see opening several profiles on the same server, and it must come with
+    // the hint, not just the server message. The global form (1203,
+    // `@@max_user_connections`) is covered by the unit test of `hint`: setting
+    // it here would refuse the other tests, which run in parallel as root.
     use mysql_async::prelude::Queryable;
     let url = require_url!(mysql_url(), MYSQL_VAR);
     let limited = match url.split_once("://").and_then(|(_, r)| r.split_once('@')) {
@@ -182,40 +183,37 @@ async fn user_connection_limit_has_hint() {
         .await
         .expect("admin connection")
         .conn;
-    for (errno, with, global) in [(1226u16, "WITH MAX_USER_CONNECTIONS 1", 0), (1203, "", 1)] {
-        admin
-            .query_drop(format!(
-                "DROP USER IF EXISTS 'alamo_limit'@'%';
-                 CREATE USER 'alamo_limit'@'%' IDENTIFIED BY 'alamo' {with};
-                 GRANT SELECT ON alamo_bench.* TO 'alamo_limit'@'%';
-                 SET GLOBAL max_user_connections = {global};"
-            ))
-            .await
-            .expect("user with limit");
-        let first = MySession::connect_plain(&limited).await;
-        let second = MySession::connect_plain(&limited).await.err();
-        drop(first);
-        admin
-            .query_drop(
-                "SET GLOBAL max_user_connections = 0;
-                 DROP USER IF EXISTS 'alamo_limit'@'%';",
-            )
-            .await
-            .expect("cleanup");
-        let db = second
-            .expect("second connection should have failed")
-            .into_db_error();
-        assert!(
-            matches!(db.code, alamo_core::error::ErrorCode::MySql { errno: e, .. } if e == errno),
-            "{db:?}"
-        );
-        assert!(
-            db.hint
-                .as_deref()
-                .is_some_and(|h| h.contains("max_user_connections")),
-            "{db:?}"
-        );
-    }
+    admin
+        .query_drop(
+            "DROP USER IF EXISTS 'alamo_limit'@'%';
+             CREATE USER 'alamo_limit'@'%' IDENTIFIED BY 'alamo' WITH MAX_USER_CONNECTIONS 1;
+             GRANT SELECT ON alamo_bench.* TO 'alamo_limit'@'%';",
+        )
+        .await
+        .expect("user with limit");
+    let first = MySession::connect_plain(&limited).await;
+    let second = MySession::connect_plain(&limited).await.err();
+    drop(first);
+    admin
+        .query_drop("DROP USER IF EXISTS 'alamo_limit'@'%';")
+        .await
+        .expect("cleanup");
+    let db = second
+        .expect("second connection should have failed")
+        .into_db_error();
+    assert!(
+        matches!(
+            db.code,
+            alamo_core::error::ErrorCode::MySql { errno: 1226, .. }
+        ),
+        "{db:?}"
+    );
+    assert!(
+        db.hint
+            .as_deref()
+            .is_some_and(|h| h.contains("max_user_connections")),
+        "{db:?}"
+    );
 }
 
 #[tokio::test]
@@ -401,7 +399,7 @@ async fn dml_reports_affected_without_result_set() {
     assert_eq!(outcome.rows_affected, Some(3));
 }
 
-/// BIT columns reach the grid as numbers (0/1 like DBeaver), not as the
+/// BIT columns reach the grid as numbers (0/1), not as the
 /// raw `\x00`/`\x01` bytes the text protocol carries.
 #[tokio::test]
 async fn bit_columns_decode_as_numbers() {

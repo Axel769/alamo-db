@@ -24,7 +24,7 @@ pub struct TableQuery {
     pub order_by: Vec<OrderBy>,
     #[serde(default)]
     pub filters: Vec<ColumnFilter>,
-    /// Condition written by hand by the user (WHERE bar, like DBeaver),
+    /// Condition written by hand by the user (WHERE bar),
     /// ANDed with the chip filters. Empty = none. It is user SQL inside an
     /// app SELECT: it is not rewritten, but before executing it
     /// `Session::check_table_query` verifies that it stays a single statement
@@ -163,7 +163,7 @@ pub struct RowUpdate {
 }
 
 /// One write of the table tab batch. UPDATEs are cell editing (decision 12);
-/// INSERTs are the new rows ("+ Row" / "Duplicate", like DBeaver); DELETEs
+/// INSERTs are the new rows ("+ Row" / "Duplicate"); DELETEs
 /// the deleted rows. Execution order in the batch: DELETE, UPDATE, INSERT —
 /// a PK freed by a DELETE or an UPDATE is immediately reusable afterwards.
 #[derive(Debug, Clone, Deserialize)]

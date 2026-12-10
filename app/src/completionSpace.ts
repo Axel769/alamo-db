@@ -1,4 +1,4 @@
-// Space after an accepted completion, as in DBeaver: `user` → pick
+// Space after an accepted completion: `user` → pick
 // `username` → `username |`, ready for the next word. Only at the end of the
 // line: in the middle of text the next character is already there.
 //

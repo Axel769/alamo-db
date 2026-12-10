@@ -4,6 +4,7 @@ use alamo_core::column::ColumnKind;
 use alamo_core::dialect::{Capabilities, Dialect};
 use alamo_core::error::{DbError, ErrorCategory, ErrorCode};
 use alamo_core::meta::{NativeType, SemanticClass};
+use alamo_core::schema_edit::{DdlError, DdlRequest};
 
 use crate::typecode as tc;
 
@@ -87,7 +88,46 @@ impl Dialect for MyDialect {
             async_notices: false,
             // `MAX_EXECUTION_TIME` exists but only for SELECT (§2.1).
             server_side_timeout: true,
+            column_order: true,
+            table_options: true,
+            column_collation: true,
+            schemas_in_database: false,
+            drop_cascade: false,
         }
+    }
+
+    fn ddl(&self, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
+        crate::ddl::ddl(self, req)
+    }
+
+    fn column_types(&self) -> &'static [&'static str] {
+        &[
+            "int",
+            "bigint",
+            "smallint",
+            "tinyint",
+            "tinyint(1)",
+            "decimal(12,2)",
+            "float",
+            "double",
+            "varchar(255)",
+            "char(1)",
+            "text",
+            "mediumtext",
+            "longtext",
+            "date",
+            "datetime",
+            "timestamp",
+            "time",
+            "year",
+            "json",
+            "blob",
+            "longblob",
+            "binary(16)",
+            "varbinary(255)",
+            "enum('a','b')",
+            "bit(1)",
+        ]
     }
 
     fn quote_identifier(&self, ident: &str) -> String {
@@ -133,7 +173,7 @@ impl Dialect for MyDialect {
             // offset: tz=false for both, the difference stays in the
             // type_display.
             tc::DATETIME | tc::TIMESTAMP => ColumnKind::TimestampMicros { tz: false },
-            // BIT(1..64) is a number for the user (DBeaver shows 0/1): on
+            // BIT(1..64) is a number for the user (0/1): on
             // the wire it is a big-endian byte string, `push_value` decodes
             // it (`bit_of`), not the text parser.
             tc::BIT => ColumnKind::U64,

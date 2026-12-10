@@ -1,8 +1,8 @@
-// "Sort ▾" in the table tab bar, like DBeaver's Sort/Filter panel: all
+// "Sort ▾" in the table tab bar, a Sort/Filter panel: all
 // the columns in a list, the sorted ones with their priority at the top,
 // the others below to add with ↑ or ↓. The priority is changed by dragging
 // the sorted rows (or ⌥↑/⌥↓ from the keyboard). The choices stay a draft
-// until Apply is pressed (a single query, like DBeaver's OK); Esc or Cancel
+// until Apply is pressed (a single query); Esc or Cancel
 // leave the sort as it was.
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "./i18n";

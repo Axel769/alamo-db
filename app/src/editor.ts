@@ -7,18 +7,32 @@
 import {
   autocompletion,
   completionKeymap,
+  pickedCompletion,
+  completionStatus,
   startCompletion,
   CompletionContext,
   CompletionResult,
 } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore, toggleComment } from "@codemirror/commands";
-import { sql, PostgreSQL, SQLNamespace } from "@codemirror/lang-sql";
-import { ensureSyntaxTree, getIndentUnit, HighlightStyle, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { keywordCompletionSource, PostgreSQL, schemaCompletionSource, SQLNamespace } from "@codemirror/lang-sql";
+import {
+  ensureSyntaxTree,
+  getIndentUnit,
+  HighlightStyle,
+  indentUnit,
+  LanguageSupport,
+  syntaxHighlighting,
+  syntaxTree,
+} from "@codemirror/language";
 import { highlightTree, tags } from "@lezer/highlight";
 import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import { completionSpace } from "./completionSpace";
+import { aliasFor, sharedPrefix } from "./tableAlias";
 import { SqlSyntax, sqlSyntax } from "./sqlSyntax";
-import { CatalogCover, findKey, NameFacts, unknownNames } from "./unknownNames";
+import { CatalogCover, findKey, NameFacts, SKIP_HEADS, unknownNames } from "./unknownNames";
+import { statementOf } from "./sqlTree";
+import { functionCalls, functionSource } from "./sqlFunctions";
+import { rankedSource } from "./completionRank";
 import { lang, t } from "./i18n";
 import { setting, useSettings } from "./settings";
 import { Settings, SettingValues } from "./settingsSchema";
@@ -49,7 +63,7 @@ import {
   ViewUpdate,
 } from "@codemirror/view";
 
-/// Tab as in DBeaver: spaces up to the next indent stop at the cursor; with a
+/// Tab: spaces up to the next indent stop at the cursor; with a
 /// selection, the selected lines are indented. Without it the browser moves
 /// focus out of the editor (to the result grid).
 const insertIndent: Command = (view) => {
@@ -78,6 +92,8 @@ export const sqlHighlight = HighlightStyle.define([
   { tag: tags.keyword, color: "var(--syn-keyword)", fontWeight: "600" },
   { tag: tags.typeName, color: "var(--syn-type)" },
   { tag: tags.standard(tags.name), color: "var(--syn-builtin)" },
+  // Not from the parser: the names called as functions (sqlFunctions.ts).
+  { tag: tags.function(tags.variableName), color: "var(--syn-builtin)", fontWeight: "normal" },
   { tag: [tags.bool, tags.null], color: "var(--syn-keyword)" },
   { tag: tags.number, color: "var(--syn-number)" },
   { tag: tags.string, color: "var(--syn-string)" },
@@ -87,6 +103,36 @@ export const sqlHighlight = HighlightStyle.define([
   { tag: tags.operator, color: "var(--syn-operator)" },
   { tag: [tags.punctuation, tags.paren, tags.brace, tags.squareBracket], color: "var(--cell-muted-fg)" },
 ]);
+
+const FUNCTION_CLASS = sqlHighlight.style([tags.function(tags.variableName)]) ?? "";
+
+/// Function calls in the color of the highlighter's function tag, over the
+/// part of the text on screen; redone when the tree or the viewport moves.
+const functionCallPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = this.compute(view);
+    }
+    update(u: ViewUpdate) {
+      if (u.docChanged || u.viewportChanged || syntaxTree(u.state) !== syntaxTree(u.startState)) {
+        this.decorations = this.compute(u.view);
+      }
+    }
+    compute(view: EditorView): DecorationSet {
+      const tree = syntaxTree(view.state);
+      const word = (from: number, to: number) => view.state.doc.sliceString(from, to);
+      const mark = Decoration.mark({ class: FUNCTION_CLASS });
+      return Decoration.set(
+        view.visibleRanges.flatMap((v) =>
+          functionCalls(tree, word, v.from, v.to, nameSyntax.functions).map((r) => mark.range(r.from, r.to))
+        ),
+        true
+      );
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
 
 /// Highlighted SQL outside the editor (read-only previews): pieces of
 /// text with the classes of `sqlHighlight`. CodeMirror mounts those classes
@@ -100,14 +146,24 @@ export function sqlPieces(text: string, dialect: string): { text: string; cls: s
     document.head.appendChild(style);
     highlightMounted = true;
   }
-  const tree = sqlSyntax(dialect).lang.language.parser.parse(text);
+  const syntax = sqlSyntax(dialect);
+  const tree = syntax.lang.language.parser.parse(text);
+  const calls = functionCalls(tree, (from, to) => text.slice(from, to), 0, text.length, syntax.functions);
+  // A call is a whole token: it replaces the keyword or type mark it may
+  // have had (`COUNT`).
+  const marks: { from: number; to: number; cls: string }[] = [];
+  highlightTree(tree, sqlHighlight, (from, to, cls) => {
+    if (!calls.some((c) => c.from < to && from < c.to)) marks.push({ from, to, cls });
+  });
+  marks.push(...calls.map((r) => ({ ...r, cls: FUNCTION_CLASS })));
+  marks.sort((a, b) => a.from - b.from);
   const out: { text: string; cls: string }[] = [];
   let at = 0;
-  highlightTree(tree, sqlHighlight, (from, to, cls) => {
-    if (from > at) out.push({ text: text.slice(at, from), cls: "" });
-    out.push({ text: text.slice(from, to), cls });
-    at = to;
-  });
+  for (const m of marks) {
+    if (m.from > at) out.push({ text: text.slice(at, m.from), cls: "" });
+    out.push({ text: text.slice(m.from, m.to), cls: m.cls });
+    at = m.to;
+  }
   if (at < text.length) out.push({ text: text.slice(at), cls: "" });
   return out;
 }
@@ -390,17 +446,66 @@ let schemaNs: SQLNamespace | undefined;
 let langDialect = PostgreSQL;
 let langDefaultSchema: string | undefined = "public";
 let formatLang: SqlSyntax["formatter"] = "postgresql";
-let nameSyntax: NameFacts["syntax"] = sqlSyntax("postgres");
+let nameSyntax: SqlSyntax = sqlSyntax("postgres");
 /// How much of the server the catalog covers (unknownNames.ts); bumped
 /// with every change of catalog or dialect, so the marks are redone.
 let catalogCover: CatalogCover = { schemas: new Set(), whole: false };
 let catalogVersion = 0;
 
 function langExt(): Extension {
-  const s = sql({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema });
-  // The "bare" columns (see columnSource) are added to the lang-sql source
-  // on the same language: the results merge in the popup.
-  return [s, s.language.data.of({ autocomplete: columnSource })];
+  // lang-sql's parts, not `sql()`: its keyword source stays quiet only right
+  // after the dot, so `s.lat` ranked LATERAL and COLLATE above the columns
+  // of `s`. After `qualifier.` only names of that qualifier make sense.
+  const language = langDialect.language;
+  const keywords = keywordCompletionSource(langDialect);
+  // The "bare" columns (see columnSource) and the functions join lang-sql's
+  // tables and keywords in one ranked list (completionRank.ts).
+  return [
+    new LanguageSupport(language),
+    language.data.of({
+      autocomplete: rankedSource([
+        schemaCompletionSource({ dialect: langDialect, schema: schemaNs, defaultSchema: langDefaultSchema }),
+        (context: CompletionContext) => (qualifierAt(context.state, context.pos) === null ? keywords(context) : null),
+        columnSource,
+        tablesSource,
+        functionSource(() => nameSyntax),
+      ]),
+    }),
+  ];
+}
+
+// ------------------------------------------------- tables loaded on demand
+// The whole-server catalog stops at a cap (§10): the databases past it are
+// known by name only. When the text points into one (`db.`, `FROM db.t`)
+// the Studio loads its tables, and the popup is asked again.
+
+let wantSchema: ((schema: string) => void) | null = null;
+/// The last schema asked for: when its tables arrive, `setSchema` asks the
+/// popup again.
+let wantedLast: string | null = null;
+
+/// A schema the catalog does not hold whole: ask for its tables.
+function wantTables(schema: string): void {
+  if (!catalogNs || !wantSchema) return;
+  const key = findKey(catalogNs, schema);
+  if (key === undefined || catalogCover.schemas.has(key)) return;
+  wantedLast = key;
+  wantSchema(key);
+}
+
+/// The qualifier of `db.` or `db.ta` before the cursor.
+function qualifierAt(state: EditorState, pos: number): string | null {
+  const before = state.sliceDoc(Math.max(0, pos - 200), pos);
+  const m = /(`[^`]+`|"[^"]+"|[\w$]+)\s*\.\s*[`"]?[\w$]*$/.exec(before);
+  return m ? unquote(m[1]) : null;
+}
+
+/// No options of its own: it only asks for the tables of the qualifier
+/// (lang-sql offers them once they are there).
+function tablesSource(context: CompletionContext): CompletionResult | null {
+  const q = qualifierAt(context.state, context.pos);
+  if (q !== null) wantTables(q);
+  return null;
 }
 
 // ------------------------------------------------- columns from FROM tables
@@ -416,10 +521,17 @@ function langExt(): Extension {
 let catalogNs: Record<string, Record<string, readonly string[]>> | undefined;
 
 /// `FROM x`, `JOIN x`, `UPDATE x`, `INTO x`, with `x` = name, `sch.name`,
-/// quoted or not. `start`/`end` = range of the reference in the text.
-type TableRef = { parts: string[]; start: number; end: number };
+/// quoted or not, and its alias. `start`/`end` = range of the reference in
+/// the text, alias included; `head` = the keyword before it, lower case.
+type TableRef = { parts: string[]; alias?: string; start: number; end: number; head: string };
 
-const REF_HEAD = /\b(?:from|join|update|into)\s+/gi;
+/// Words that follow a table without being its alias.
+const NOT_ALIAS = new Set(
+  "where join inner left right full outer cross natural straight_join on using set group order having limit window union except intersect for lock into values select partition use force ignore as returning".split(" ")
+);
+const REF_ALIAS = /\s+(?:as\s+)?(`[^`]+`|"[^"]+"|[\w$]+)/iy;
+
+const REF_HEAD = /\b(from|join|update|into)\s+/gi;
 const REF_PART = /(`[^`]+`|"[^"]+"|[\w$]+)/y;
 
 function unquote(s: string): string {
@@ -428,7 +540,7 @@ function unquote(s: string): string {
 
 /// A table reference starting at `at` (after the keyword or a comma):
 /// part, optional `.part`. `null` if there is no name there.
-function readRef(text: string, at: number): TableRef | null {
+function readRef(text: string, at: number, head: string): TableRef | null {
   REF_PART.lastIndex = at;
   const first = REF_PART.exec(text);
   if (!first) return null;
@@ -444,20 +556,26 @@ function readRef(text: string, at: number): TableRef | null {
       end = REF_PART.lastIndex;
     }
   }
-  return { parts, start: at, end };
+  REF_ALIAS.lastIndex = end;
+  const alias = REF_ALIAS.exec(text);
+  if (alias && !NOT_ALIAS.has(alias[1].toLowerCase())) {
+    return { parts, alias: unquote(alias[1]), start: at, end: REF_ALIAS.lastIndex, head };
+  }
+  return { parts, start: at, end, head };
 }
 
 function collectRefs(text: string): TableRef[] {
   const out: TableRef[] = [];
   REF_HEAD.lastIndex = 0;
   for (let m = REF_HEAD.exec(text); m; m = REF_HEAD.exec(text)) {
-    let ref = readRef(text, m.index + m[0].length);
+    const head = m[1].toLowerCase();
+    let ref = readRef(text, m.index + m[0].length, head);
     while (ref) {
       out.push(ref);
       // `FROM a, b`: after a reference, the comma introduces another one.
       const comma = /\s*,\s*/y;
       comma.lastIndex = ref.end;
-      ref = comma.exec(text) ? readRef(text, comma.lastIndex) : null;
+      ref = comma.exec(text) ? readRef(text, comma.lastIndex, head) : null;
     }
   }
   return out;
@@ -494,7 +612,7 @@ function pickKey<T>(obj: Record<string, T>, key: string): T | undefined {
 
 // ------------------------------------------------- table names as links
 // ⌘-click (Ctrl-click on Windows and Linux) on a table name opens its table
-// tab, as in DBeaver; with the key held, the name under the mouse is
+// tab; with the key held, the name under the mouse is
 // underlined first. Only the catalog already loaded is read (§10): a name
 // it does not know is not a link.
 
@@ -637,19 +755,23 @@ function columnSource(context: CompletionContext): CompletionResult | null {
   const ident = quoted || node.name === "Identifier" || node.name === "Keyword";
   if (!ident && !context.explicit) return null;
   const from = ident ? node.from : pos;
-  // After "table." qualified columns are lang-sql's job: bail out here.
-  if (/\.\s*$/.test(state.sliceDoc(Math.max(0, from - 30), from))) return null;
+  // After "table." qualified columns are lang-sql's job, except in an open
+  // quote (`` s.`la ``): it swallows the rest of the text, FROM included,
+  // and lang-sql no longer sees the alias.
+  const qualifier = /\.\s*$/.test(state.sliceDoc(Math.max(0, from - 30), from)) ? qualifierAt(state, pos) : null;
+  if (qualifier !== null && !quoted) return null;
   // Current statement from the tree; with a broken parse (open quote) the
   // Statement node is there anyway, to be safe degrade to the whole document.
-  let stmt = node as typeof node | null;
-  while (stmt && stmt.name !== "Statement") stmt = stmt.parent;
+  const stmt = statementOf(node);
   const stmtFrom = stmt?.from ?? 0;
   const text = state.sliceDoc(stmtFrom, stmt?.to ?? state.doc.length);
   const refs = collectRefs(text);
+  for (const r of refs) if (r.parts.length >= 2) wantTables(r.parts[0]);
   // The name AFTER the FROM is a table: columns have no place there.
   if (refs.some((r) => stmtFrom + r.start <= from && from <= stmtFrom + r.end)) return null;
+  const named = (r: TableRef) => (r.alias ?? r.parts[r.parts.length - 1]).toLowerCase() === qualifier!.toLowerCase();
   const cols = new Set<string>();
-  for (const r of refs) for (const c of refColumns(r)) cols.add(c);
+  for (const r of qualifier === null ? refs : refs.filter(named)) for (const c of refColumns(r)) cols.add(c);
   if (cols.size === 0) return null;
   // boost: the statement's columns above tables and keywords.
   const options = [...cols].map((label) => ({
@@ -669,6 +791,63 @@ function columnSource(context: CompletionContext): CompletionResult | null {
   }
   return { from, options, validFor: /^[\w$]*$/ };
 }
+
+// ------------------------------------------------- alias of a picked table
+// A table picked from the suggestions after FROM or JOIN gets an alias
+// (tableAlias.ts), in the same transaction: one undo removes both. Not after
+// UPDATE or INTO, nor in a DELETE (older MySQL versions reject one, and a
+// multi-table DELETE must name its targets by alias) or a statement whose
+// FROM names no table (`SHOW COLUMNS FROM t`).
+
+/// The shared prefix of each schema's tables, redone with the catalog.
+const prefixes = new Map<string, string | null>();
+let prefixesVersion = -1;
+
+function schemaPrefix(schema: string): string | null {
+  if (prefixesVersion !== catalogVersion) {
+    prefixes.clear();
+    prefixesVersion = catalogVersion;
+  }
+  let prefix = prefixes.get(schema);
+  if (prefix === undefined) {
+    prefix = sharedPrefix(Object.keys(catalogNs?.[schema] ?? {}));
+    prefixes.set(schema, prefix);
+  }
+  return prefix;
+}
+
+function isAliasKeyword(word: string): boolean {
+  return NOT_ALIAS.has(word) || ` ${langDialect.spec.keywords ?? ""} `.includes(` ${word} `);
+}
+
+/// Registered after `completionSpace` (CodeMirror runs the filters last to
+/// first): the alias goes in first, then the soft space after it.
+const tableAlias = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(pickedCompletion)?.type !== "type" || !catalogNs) return tr;
+  if (!setting("editor.table_alias")) return tr;
+  const sel = tr.newSelection.main;
+  if (!sel.empty) return tr;
+  // The statement around the pick, from the tree before it, mapped.
+  const stmt = statementOf(syntaxTree(tr.startState).resolveInner(tr.startState.selection.main.head, -1));
+  const first = stmt?.firstChild;
+  const verb = first?.name === "Keyword" ? tr.startState.sliceDoc(first.from, first.to).toUpperCase() : "";
+  if (verb === "DELETE" || SKIP_HEADS.has(verb)) return tr;
+  const from = stmt ? tr.changes.mapPos(stmt.from, -1) : 0;
+  const to = stmt ? tr.changes.mapPos(stmt.to, 1) : tr.newDoc.length;
+  const text = tr.newDoc.sliceString(from, to);
+  const ref = collectRefs(text).find((r) => from + r.end === sel.head);
+  if (!ref || ref.alias || (ref.head !== "from" && ref.head !== "join")) return tr;
+  // `FROM db` before its `.`: a database, not a table.
+  if (ref.parts.length === 1 && findKey(catalogNs, ref.parts[0]) !== undefined) return tr;
+  const hit = resolveTable(ref.parts);
+  if (!hit) return tr;
+  // Every word of the statement counts as taken: the aliases of subqueries
+  // and CTEs are not in `collectRefs`. A needless number costs less than a
+  // duplicate alias, which the server rejects.
+  const taken = new Set(Array.from(text.matchAll(/[\p{L}\p{N}_$]+/gu), (m) => m[0].toLowerCase()));
+  const alias = aliasFor(hit.table, schemaPrefix(hit.schema), taken, isAliasKeyword);
+  return [tr, { changes: { from: sel.head, insert: ` ${alias}` }, selection: { anchor: sel.head + alias.length + 1 }, sequential: true }];
+});
 
 /// Keywords (and type names) in upper case as they are typed, when a
 /// space or a bracket closes the word. The syntax tree says what the word
@@ -777,6 +956,11 @@ export class SqlEditor {
   /// "Format SQL" from the editor's shortcut: the Studio runs `format` and
   /// says what was left as written.
   onFormat: (() => void) | null = null;
+  /// A database known by name only is used in the text: the Studio loads
+  /// its tables for the autocomplete (then `setSchema` again).
+  set onWantSchema(f: ((schema: string) => void) | null) {
+    wantSchema = f;
+  }
   private lastContext: RunContext = { hasSelection: false, statements: 0 };
 
   constructor(parent: HTMLElement, onRun: (mode: RunMode) => void, initialDoc = "", onDocChanged?: () => void) {
@@ -827,6 +1011,9 @@ export class SqlEditor {
         unknownNamesPlugin,
         this.langCompartment.of(langExt()),
         syntaxHighlighting(sqlHighlight),
+        // Above the highlighter (itself `Prec.high`): the call's span goes
+        // inside the keyword's, so `COUNT(` takes the call's color.
+        Prec.highest(functionCallPlugin),
         // Cmd+F: search (and replace) panel above the editor; the other
         // occurrences of the selected text highlight themselves.
         search({ top: true }),
@@ -841,6 +1028,7 @@ export class SqlEditor {
         // (Ctrl-. by default) is the alternative nobody steals.
         this.editorSettingsCompartment.of(editorSettingsExt()),
         completionSpace(),
+        tableAlias,
         Prec.highest(keymap.of(completionKeymap.filter((b) => !b.mac?.startsWith("Alt-")))),
         // Run, Run all, Autocomplete, Find, Comment: from the registry.
         this.keymapCompartment.of(actionKeymap(onRun, () => this.onFormat?.())),
@@ -1021,6 +1209,20 @@ export class SqlEditor {
     catalogCover = cover ?? { schemas: new Set(), whole: false };
     catalogVersion++;
     this.applySchema();
+    // Tables of a database loaded on demand: ask again while the popup is
+    // open (columns of `FROM db.t`) or the cursor is still after `db.` (the
+    // popup closed for lack of options), so they show without another key.
+    const tables = wantedLast !== null ? ns?.[wantedLast] : undefined;
+    if (tables && Object.keys(tables).length > 0) {
+      const { state } = this.view;
+      const q = qualifierAt(state, state.selection.main.head);
+      const after = q !== null && q.toLowerCase() === wantedLast!.toLowerCase();
+      wantedLast = null;
+      // The focus in the page, not `hasFocus`: that also wants the window
+      // in front, and the tables may arrive while it is not.
+      const focused = document.activeElement === this.view.contentDOM;
+      if (focused && (after || completionStatus(state) !== null)) startCompletion(this.view);
+    }
   }
 
   /// Connection or current-database change: reconfigure the autocomplete's

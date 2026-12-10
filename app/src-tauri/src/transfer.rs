@@ -1,4 +1,4 @@
-//! Export/import of the saved connections (like DBeaver, our own format): a
+//! Export/import of the saved connections (our own format): a
 //! readable JSON with the database profiles and the SSH bastions they use.
 //!
 //! Local ids (`id`, `secret_tag`), usage order, default sorts and the
@@ -1124,7 +1124,7 @@ mod tests {
     fn rejected_files() {
         let err = |s: &str| parse(s.as_bytes(), &Drivers::builtin()).unwrap_err();
         assert!(err("not json").contains("JSON"));
-        assert!(err(r#"{"format":"dbeaver"}"#).contains("not an Alamo connections export"));
+        assert!(err(r#"{"format":"other-tool"}"#).contains("not an Alamo connections export"));
         assert!(err(r#"{"format":"alamo-connections","version":2}"#).contains("newer version"));
 
         let base = |profile: &str, ssh: &str| {

@@ -255,6 +255,8 @@ export type GridEditing = {
   /// for deletion (the Delete button becomes Restore).
   selRows: number[];
   selAllDeleted: boolean;
+  /// Selects a cell and gives the grid the keyboard focus.
+  focusAt: (row: number, col: number) => void;
   /// The props of `StatementPane` that make the grid editable.
   paneProps: {
     editable: boolean;
@@ -308,8 +310,8 @@ export function useGridEditing({
   const [saving, setSaving] = useState(false);
   const [selRows, setSelRows] = useState<number[]>([]);
   const [focusCell, setFocusCell] = useState<{ col: number; row: number; nonce: number } | undefined>();
-  /// The grid's rows: where new rows go (below the selection, like
-  /// DBeaver) and where the cursor lands after a save.
+  /// The grid's rows: where new rows go (below the selection)
+  /// and where the cursor lands after a save.
   const gridRows = useRef<RowsHandle | null>(null);
 
   // Another table (navigation inside the tab): the dialog of the previous
@@ -694,7 +696,7 @@ export function useGridEditing({
     setFocusCell({ col: 0, row: st.rows + slot.index, nonce: Date.now() });
   };
 
-  /// "+ Row" (⌥Insert, like DBeaver): a new row below the selected one, to
+  /// "+ Row" (⌥Insert): a new row below the selected one, to
   /// fill in; it becomes an INSERT with Save. Starts with DEFAULT where
   /// the server knows what to put (declared default, PK/identity) and NULL
   /// elsewhere.
@@ -707,7 +709,7 @@ export function useGridEditing({
     pushNewRows([values]);
   };
 
-  /// "Duplicate" (⌃⌥Insert, like DBeaver): copies of the selected rows
+  /// "Duplicate" (⌃⌥Insert): copies of the selected rows
   /// below them, with the values as seen (pending changes included) and
   /// the PK at DEFAULT, otherwise the INSERT would repeat the key.
   const duplicateRows = async (rowsSel: number[]) => {
@@ -752,7 +754,7 @@ export function useGridEditing({
     pushNewRows(added);
   };
 
-  /// "Delete" (Delete key, like DBeaver): the real rows are marked for
+  /// "Delete" (Delete key): the real rows are marked for
   /// deletion (red and struck through, DELETE with Save); the unsaved new
   /// rows disappear right away. If they are all already marked, restores them.
   const deleteRows = async (rowsSel: number[]) => {
@@ -906,6 +908,7 @@ export function useGridEditing({
     deletedAt,
     selRows,
     selAllDeleted,
+    focusAt: (row, col) => setFocusCell({ col, row, nonce: Date.now() }),
     paneProps: {
       editable,
       cellEditable,

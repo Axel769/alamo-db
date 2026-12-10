@@ -56,8 +56,8 @@ type Drag = { id: string; target: string; side: "before" | "after"; same: boolea
 const DRAG_THRESHOLD_PX = 4;
 
 /// Where a tab dragged to `x` would land: among the tabs of its group only,
-/// so groups stay contiguous. Across blocks too: an SQL tab moved to another
-/// database goes back to that database's block by hand.
+/// so groups stay contiguous. Across blocks too: the order inside the group
+/// is the user's.
 /// Before the first tab whose middle is past the pointer, otherwise after
 /// the last one.
 function dropSlot(strip: HTMLElement, id: string, x: number): Drag {
@@ -147,7 +147,8 @@ export default function TabBar() {
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: ipc.profilesList });
   // Groups in the order they appeared in the bar (store.groupOrder): a
   // connection keeps its place even when it opens the first tab or closes
-  // the last — no reordering under the mouse.
+  // the last — no reordering under the mouse. One that left the bar comes
+  // back at the end.
   const groupOrder = useStore((s) => s.groupOrder);
   const groups = groupOrder
     .map((gid) => ({
@@ -164,6 +165,9 @@ export default function TabBar() {
   // Database of every tab, for the ▾ list: two "gt_events" on different
   // databases must be told apart there too.
   const contextOf = new Map(groups.flatMap((g) => g.tabs.map((tab, i) => [tab.id, g.subs[i]] as const)));
+  // An SQL tab that switches database moves to that database's block: the
+  // bar follows it as when it is activated.
+  const activeIndex = tabs.findIndex((tab) => tab.id === active);
   const stripRef = useRef<HTMLDivElement | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [listOpen, setListOpen] = useState(false);
@@ -241,7 +245,7 @@ export default function TabBar() {
     el.scrollIntoView({ inline: "nearest", block: "nearest" });
     const covered = coverRight(el) - el.getBoundingClientRect().left;
     if (covered > 0) strip.scrollLeft -= covered;
-  }, [active]);
+  }, [active, activeIndex]);
 
   // Markers follow every scroll and every change of the bar.
   useLayoutEffect(() => {

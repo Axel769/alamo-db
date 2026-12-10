@@ -1,11 +1,11 @@
 // M2: schema tree + multi-tab SQL + autocomplete (§9.5, §10, §15).
-// M3.5: several connections open together (DBeaver model) — the toolbar
+// M3.5: several connections open together — the toolbar
 // follows the active tab's connection; every connection has its sticky (§3).
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
 import { ProdTag } from "./ProdTag";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ipc, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
+import { ipc, AutocompleteCatalog, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
 import { keyHint, useAction, withKey } from "./keymap";
@@ -21,6 +21,7 @@ import {
   profileDatabase,
   rootConnId,
   savedOpenedDb,
+  hasUnsaved,
   unsavedCount,
   stickyRunningTab,
   isPaused,
@@ -77,6 +78,7 @@ import { connColor } from "./connColor";
 import logoUrl from "../src-tauri/icons/icon.png";
 import DbPicker from "./DbPicker";
 import UnsavedDialog from "./UnsavedDialog";
+import DdlDialog from "./DdlDialog";
 import ParamsDialog from "./ParamsDialog";
 import { bindForRun, toWritten } from "./queryParams";
 import UpdateDialog from "./UpdateDialog";
@@ -354,7 +356,7 @@ function StudioInner() {
   useEffect(() => {
     let last = false;
     return useStore.subscribe((s) => {
-      const any = s.tabs.some((t) => unsavedCount(t) > 0);
+      const any = s.tabs.some(hasUnsaved);
       if (any === last) return;
       last = any;
       void ipc.setUnsavedEdits(any).catch(() => {});
@@ -789,7 +791,7 @@ function StudioInner() {
     // TRUNCATE, DROP, UPDATE/DELETE without WHERE, SELECT … INTO OUTFILE.
     // UPDATE/DELETE without WHERE are listed as such, not as irreversible:
     // a Rollback undoes them. On the other profiles only UPDATE/DELETE
-    // without WHERE, as DataGrip and DBeaver do — and only there can the
+    // without WHERE — and only there can the
     // setting turn it off.
     const conn = connById(s, connId);
     if (conn && !conn.profile.is_production && !conn.profile.read_only && setting("editor.confirm_unfiltered_writes")) {
@@ -962,7 +964,7 @@ function StudioInner() {
     // With the connections to the server's other databases (§3.3).
     const family = connFamily(useStore.getState().connections, connId);
     if (!(await guardUnsaved(dirtyTabIds((tb) => tb.connId !== null && family.has(tb.connId))))) return false;
-    disconnectConn(connId);
+    void disconnectConn(connId);
     // Drop the introspection cache of THESE connections: the others stay
     // warm (keys ["...", connId, ...]).
     queryClient.removeQueries({ predicate: (q) => family.has(q.queryKey[1] as number) });
@@ -1101,6 +1103,28 @@ function StudioInner() {
     staleTime: Infinity,
   });
   const dbCatalogData = dbCatalogOn ? dbCatalog.data : undefined;
+  // Databases past the cap of the whole catalogue are known by name only:
+  // their tables load when the text points into one (`db.`, `FROM db.t`),
+  // with the same per-database query (shared cache).
+  const [wantedDbs, setWantedDbs] = useState<Record<number, string[]>>({});
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.onWantSchema =
+      activeConnId === null
+        ? null
+        : (db) =>
+            setWantedDbs((w) => (w[activeConnId]?.includes(db) ? w : { ...w, [activeConnId]: [...(w[activeConnId] ?? []), db] }));
+  }, [activeConnId]);
+  const wantedCatalogs = useQueries({
+    queries: (activeConnId !== null ? (wantedDbs[activeConnId] ?? []) : []).map((db) => ({
+      queryKey: ["autocomplete", activeConnId, db],
+      queryFn: () => ipc.autocompleteCatalog(activeConnId!, db),
+      staleTime: Infinity,
+    })),
+  });
+  // A new array at every render: the effect follows when the data changed.
+  const wantedStamp = wantedCatalogs.map((q) => q.dataUpdatedAt).join();
   useEffect(() => {
     if (!editorRef.current) return;
     if ((!catalog.data && !dbCatalogData) || activeConnId === null) {
@@ -1124,16 +1148,25 @@ function StudioInner() {
       const last = truncated ? entries[entries.length - 1]?.schema : undefined;
       for (const sch of Object.keys(ns)) if (sch !== last) whole.add(sch);
     }
-    if (dbCatalogData && currentDb !== null) {
-      // The current database counts in full from its own query: the one
-      // in the general catalogue may be truncated by the cap.
-      delete ns[currentDb];
-      add(dbCatalogData.entries);
-      if (dbCatalogData.truncated) whole.delete(currentDb);
-      else whole.add(currentDb);
-    }
+    // A database read on its own counts in full from its query: the one in
+    // the general catalogue may be truncated by the cap, or missing.
+    const addDb = (db: string, data: AutocompleteCatalog) => {
+      delete ns[db];
+      add(data.entries);
+      if (data.truncated) whole.delete(db);
+      else whole.add(db);
+    };
+    if (dbCatalogData && currentDb !== null) addDb(currentDb, dbCatalogData);
+    const wanted = activeConnId !== null ? (wantedDbs[activeConnId] ?? []) : [];
+    wanted.forEach((db, i) => {
+      const data = wantedCatalogs[i]?.data;
+      if (data) addDb(db, data);
+    });
+    // Every database by name, even those whose tables are past the cap.
+    for (const s of schemas.data ?? []) ns[s.name] ??= {};
     editorRef.current.setSchema(ns, { schemas: whole, whole: catalog.data !== undefined && !catalog.data.truncated });
-  }, [catalog.data, dbCatalogData, currentDb, activeConnId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- wantedStamp stands for wantedCatalogs
+  }, [catalog.data, dbCatalogData, currentDb, activeConnId, schemas.data, wantedDbs, wantedStamp]);
 
   // Dialect and current database to the autocomplete: on MySQL unqualified
   // names resolve in the sticky's database (USE included), on PG in
@@ -2085,6 +2118,7 @@ function StudioInner() {
         })()}
 
       <UnsavedDialog />
+      <DdlDialog />
       <ParamsDialog />
 
       {quitBlocked && (
@@ -2345,8 +2379,8 @@ function condense(sql: string, max: number): string {
 
 /// A statement has a tab of its own only if there is something to look at:
 /// a result set (even incoming) or an error. SET, INSERT, UPDATE, DDL and
-/// the statements not executed all end up in the "Script" tab (like
-/// DBeaver's "Statistics"): a script with twenty SETs must not open twenty
+/// the statements not executed all end up in the "Script" tab: a
+/// script with twenty SETs must not open twenty
 /// empty tabs.
 function ownsTab(st: StatementUi): boolean {
   if (st.resultId !== null) return true;
@@ -2547,7 +2581,7 @@ function ResultsHandle({
   );
 }
 
-/// Pin of the result on screen (§9.5.7), as DBeaver's "Pin tab": a pinned
+/// Pin of the result on screen (§9.5.7): a pinned
 /// result stays when the tab runs again, and the new one comes next to it.
 function PinButton({ tab, shown }: { tab: TabUi; shown: PinnedResult | null }) {
   const unpin = useStore((s) => s.unpin);

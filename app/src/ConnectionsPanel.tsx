@@ -66,7 +66,7 @@ export default function ConnectionsPanel({ onOpenDialog, onTransfer }: Props) {
     setArmedId(null);
     // Unsaved grid edits on its tabs: the question comes first.
     if (!(await guardUnsaved(dirtyTabIds((t) => t.connId === connId)))) return true;
-    disconnectConn(connId);
+    void disconnectConn(connId);
     // Drop the introspection cache of THIS connection (keys
     // ["...", connId, ...]) — as in Studio.
     qc.removeQueries({ predicate: (q) => q.queryKey[1] === connId });

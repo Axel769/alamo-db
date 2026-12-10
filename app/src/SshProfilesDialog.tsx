@@ -1,7 +1,7 @@
 // SSH profiles manager (§12): the bastion is an entity shared by several
 // database profiles, so it is created, edited and deleted HERE, where one
-// sees who goes through it — the connection's SSH tab only picks one
-// (DataGrip model). Credentials: typed for "Test tunnel", in the keychain
+// sees who goes through it — the connection's SSH tab only picks one.
+// Credentials: typed for "Test tunnel", in the keychain
 // afterwards if asked; never on disk.
 import { useCallback, useEffect, useState } from "react";
 import { t, tMsg } from "./i18n";

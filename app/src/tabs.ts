@@ -8,7 +8,7 @@ import { EditorState } from "@codemirror/state";
 import { guardUnsaved } from "./pending";
 import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
-import { ipc, normalizeTableQuery, ParamValue, TableQuery } from "./ipc";
+import { ipc, normalizeTableQuery, ParamValue, TableDef, TableQuery } from "./ipc";
 import { dropCache } from "./rowCache";
 import { connForDatabase, openDatabasePageOn } from "./databases";
 import {
@@ -17,6 +17,7 @@ import {
   connFamily,
   emptyTab,
   familyWrites,
+  isNewTable,
   openedDbByConn,
   placeTab,
   profileDatabase,
@@ -144,7 +145,7 @@ export function persistWorkspace(): void {
     // restart, not resurrect the previous tabs.
     const s = useStore.getState();
     const ws: Workspace = {
-      tabs: s.tabs.map((t) => ({
+      tabs: s.tabs.filter((t) => !isNewTable(t)).map((t) => ({
         id: t.id,
         title: t.title,
         preview: t.preview,
@@ -431,6 +432,46 @@ export function newTableTab(connId: number, schema: string, name: string, previe
   return id;
 }
 
+/// "New table" from the tree (§9.5.8): a table tab on the Structure
+/// sub-tab, with a draft table of one column. Nothing is read until Save
+/// creates it; not kept in the workspace before then.
+export function newTableDraft(connId: number, schema: string, columnType: string): void {
+  saveActiveState();
+  const s = useStore.getState();
+  const id = String(s.nextTabId);
+  const name = "new_table";
+  const after: TableDef = {
+    schema,
+    name,
+    columns: [
+      {
+        origin: null,
+        name: "id",
+        data_type: columnType,
+        nullable: false,
+        default: null,
+        auto_increment: true,
+        generated: null,
+        on_update: null,
+        comment: null,
+        collation: null,
+      },
+    ],
+    primary_key: { name: "", columns: ["id"] },
+    indexes: [],
+    foreign_keys: [],
+    comment: null,
+    engine: null,
+    collation: null,
+  };
+  useStore.setState({ nextTabId: s.nextTabId + 1 });
+  useStore.getState().addTab({
+    ...emptyTab(id, tableTitle(schema, name), false, "table", { schema, name }, connId, profileIdOf(connId), pgDbOf(connId)),
+    sub: "structure",
+    structEdit: { before: null, after },
+  });
+}
+
 /// Click from the tree (§9.5): preview table tab, only one — the next click
 /// replaces it. Double click makes it permanent. The data is loaded by the
 /// view (shared lane of ITS connection, §3.1).
@@ -552,7 +593,7 @@ export function closeGroupTabs(gid: number): void {
 }
 
 /// From the menu of the connection label, which in the bar behaves like a
-/// tab (as on DBeaver): "others" are all the tabs, "to the right" its own
+/// tab: "others" are all the tabs, "to the right" its own
 /// and those of the connections after, "to the left" those of the
 /// connections before. The position is that of the groups (`groupOrder`),
 /// as the bar draws them. Same exemptions: pinned and executing ones stay.
@@ -595,15 +636,15 @@ export function closeLoss(s: { connections: ConnUi[]; tabs: TabUi[] }, rootId: n
 /// (which remain, disconnected) and closes the session in Rust, with those
 /// to its server's other databases (§3.3). A query still running ends
 /// there: it is the way out of one stuck on the server (§7.2).
-export function disconnectConn(connId: number): void {
+export function disconnectConn(connId: number): Promise<void> {
   const s = useStore.getState();
   const family = connFamily(s.connections, connId);
   for (const t of s.tabs) {
     if (t.connId !== null && family.has(t.connId)) releaseTabResults(t);
   }
   s.removeConnection(connId);
-  void ipc.disconnect(connId);
   persistWorkspace();
+  return ipc.disconnect(connId);
 }
 
 export function cyclePositional(delta: 1 | -1): void {

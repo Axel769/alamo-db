@@ -4,6 +4,7 @@
 // standard SQL, with every name that is not plain lowercase quoted.
 import { MySQL, PostgreSQL, SQLDialect, StandardSQL } from "@codemirror/lang-sql";
 import { engineOf } from "./engines";
+import { MYSQL_FUNCTIONS, POSTGRES_FUNCTIONS } from "./sqlFunctions";
 
 export type SqlSyntax = {
   lang: SQLDialect;
@@ -22,6 +23,9 @@ export type SqlSyntax = {
   builtinTables: RegExp | null;
   /// Columns every table has without declaring them.
   systemColumns: RegExp | null;
+  /// Built-in functions, lowercase: suggested, and colored as calls even
+  /// where the parser reads them as keywords (sqlFunctions.ts).
+  functions: ReadonlySet<string>;
 };
 
 const SYNTAXES: Record<string, SqlSyntax> = {
@@ -37,6 +41,7 @@ const SYNTAXES: Record<string, SqlSyntax> = {
     bareTables: "path",
     builtinTables: /^pg_/i,
     systemColumns: /^(?:ctid|xmin|xmax|cmin|cmax|tableoid|oid)$/i,
+    functions: POSTGRES_FUNCTIONS,
   },
   mysql: {
     lang: MySQL,
@@ -47,6 +52,7 @@ const SYNTAXES: Record<string, SqlSyntax> = {
     bareTables: "current",
     builtinTables: /^dual$/i,
     systemColumns: /^_rowid$/i,
+    functions: MYSQL_FUNCTIONS,
   },
 };
 
@@ -59,6 +65,7 @@ const STANDARD: SqlSyntax = {
   bareTables: "path",
   builtinTables: null,
   systemColumns: null,
+  functions: new Set(),
 };
 
 /// The syntax of a profile's engine.

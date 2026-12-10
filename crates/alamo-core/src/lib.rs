@@ -27,6 +27,7 @@ pub mod lob;
 pub mod meta;
 pub mod params;
 pub mod result_set;
+pub mod schema_edit;
 pub mod schema_info;
 pub mod sort;
 pub mod splitter;

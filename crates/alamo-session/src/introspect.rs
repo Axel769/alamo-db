@@ -5,8 +5,11 @@
 //! The types serialized towards the UI live here too, so `app` stays pure
 //! wiring (same pact as `events.rs`).
 
+use alamo_core::schema_edit::{
+    ColumnDef, DatabaseDef, DdlRequest, FkAction, Generated, IndexDef, KeyDef, TableDef,
+};
 use alamo_core::schema_info::{ColumnInfo, ForeignKey, RelationInfo, SchemaInfo, SchemaStats};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SchemaOut {
@@ -46,7 +49,9 @@ impl From<SchemaStats> for SchemaStatsOut {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// A foreign key, both ways: the navigation and the structure editor read
+/// it, and the editor sends it back inside a [`TableDefOut`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForeignKeyOut {
     pub name: String,
     pub schema: String,
@@ -55,6 +60,9 @@ pub struct ForeignKeyOut {
     pub ref_schema: String,
     pub ref_table: String,
     pub ref_columns: Vec<String>,
+    /// `no_action | restrict | cascade | set_null | set_default`.
+    pub on_delete: String,
+    pub on_update: String,
 }
 
 impl From<ForeignKey> for ForeignKeyOut {
@@ -67,6 +75,256 @@ impl From<ForeignKey> for ForeignKeyOut {
             ref_schema: f.ref_schema,
             ref_table: f.ref_table,
             ref_columns: f.ref_columns,
+            on_delete: f.on_delete.as_str().to_owned(),
+            on_update: f.on_update.as_str().to_owned(),
+        }
+    }
+}
+
+impl From<ForeignKeyOut> for ForeignKey {
+    fn from(f: ForeignKeyOut) -> Self {
+        ForeignKey {
+            name: f.name,
+            schema: f.schema,
+            table: f.table,
+            columns: f.columns,
+            ref_schema: f.ref_schema,
+            ref_table: f.ref_table,
+            ref_columns: f.ref_columns,
+            on_delete: FkAction::parse(&f.on_delete).unwrap_or_default(),
+            on_update: FkAction::parse(&f.on_update).unwrap_or_default(),
+        }
+    }
+}
+
+/// [`TableDef`] for the UI, and back from it: the editor starts from what
+/// was read and returns the changed copy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TableDefOut {
+    pub schema: String,
+    pub name: String,
+    pub columns: Vec<ColumnDefOut>,
+    pub primary_key: Option<KeyDefOut>,
+    pub indexes: Vec<IndexDefOut>,
+    pub foreign_keys: Vec<ForeignKeyOut>,
+    pub comment: Option<String>,
+    pub engine: Option<String>,
+    pub collation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ColumnDefOut {
+    pub origin: Option<u32>,
+    pub name: String,
+    pub data_type: String,
+    pub nullable: bool,
+    pub default: Option<String>,
+    pub auto_increment: bool,
+    pub generated: Option<GeneratedOut>,
+    pub on_update: Option<String>,
+    pub comment: Option<String>,
+    pub collation: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GeneratedOut {
+    pub expression: String,
+    pub stored: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyDefOut {
+    pub name: String,
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IndexDefOut {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+    pub method: Option<String>,
+    pub constraint: bool,
+    pub advanced: bool,
+    pub definition: String,
+}
+
+impl From<TableDef> for TableDefOut {
+    fn from(t: TableDef) -> Self {
+        TableDefOut {
+            schema: t.schema,
+            name: t.name,
+            columns: t
+                .columns
+                .into_iter()
+                .map(|c| ColumnDefOut {
+                    origin: c.origin,
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    default: c.default,
+                    auto_increment: c.auto_increment,
+                    generated: c.generated.map(|g| GeneratedOut {
+                        expression: g.expression,
+                        stored: g.stored,
+                    }),
+                    on_update: c.on_update,
+                    comment: c.comment,
+                    collation: c.collation,
+                })
+                .collect(),
+            primary_key: t.primary_key.map(|k| KeyDefOut {
+                name: k.name,
+                columns: k.columns,
+            }),
+            indexes: t
+                .indexes
+                .into_iter()
+                .map(|i| IndexDefOut {
+                    name: i.name,
+                    columns: i.columns,
+                    unique: i.unique,
+                    method: i.method,
+                    constraint: i.constraint,
+                    advanced: i.advanced,
+                    definition: i.definition,
+                })
+                .collect(),
+            foreign_keys: t.foreign_keys.into_iter().map(Into::into).collect(),
+            comment: t.comment,
+            engine: t.engine,
+            collation: t.collation,
+        }
+    }
+}
+
+impl From<TableDefOut> for TableDef {
+    fn from(t: TableDefOut) -> Self {
+        TableDef {
+            schema: t.schema,
+            name: t.name,
+            columns: t
+                .columns
+                .into_iter()
+                .map(|c| ColumnDef {
+                    origin: c.origin,
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    default: c.default,
+                    auto_increment: c.auto_increment,
+                    generated: c.generated.map(|g| Generated {
+                        expression: g.expression,
+                        stored: g.stored,
+                    }),
+                    on_update: c.on_update,
+                    comment: c.comment,
+                    collation: c.collation,
+                })
+                .collect(),
+            primary_key: t.primary_key.map(|k| KeyDef {
+                name: k.name,
+                columns: k.columns,
+            }),
+            indexes: t
+                .indexes
+                .into_iter()
+                .map(|i| IndexDef {
+                    name: i.name,
+                    columns: i.columns,
+                    unique: i.unique,
+                    method: i.method,
+                    constraint: i.constraint,
+                    advanced: i.advanced,
+                    definition: i.definition,
+                })
+                .collect(),
+            foreign_keys: t.foreign_keys.into_iter().map(Into::into).collect(),
+            comment: t.comment,
+            engine: t.engine,
+            collation: t.collation,
+        }
+    }
+}
+
+/// A structure change from the UI (§9.5.8), by `kind`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DdlRequestIn {
+    CreateTable {
+        table: Box<TableDefOut>,
+    },
+    AlterTable {
+        before: Box<TableDefOut>,
+        after: Box<TableDefOut>,
+    },
+    RenameTable {
+        schema: String,
+        from: String,
+        to: String,
+    },
+    TruncateTable {
+        schema: String,
+        name: String,
+    },
+    DropTable {
+        schema: String,
+        name: String,
+        #[serde(default)]
+        cascade: bool,
+    },
+    CreateDatabase {
+        name: String,
+        charset: Option<String>,
+        collation: Option<String>,
+    },
+    DropDatabase {
+        name: String,
+    },
+    CreateSchema {
+        name: String,
+    },
+    DropSchema {
+        name: String,
+        #[serde(default)]
+        cascade: bool,
+    },
+}
+
+impl From<DdlRequestIn> for DdlRequest {
+    fn from(r: DdlRequestIn) -> Self {
+        match r {
+            DdlRequestIn::CreateTable { table } => DdlRequest::CreateTable((*table).into()),
+            DdlRequestIn::AlterTable { before, after } => {
+                DdlRequest::alter((*before).into(), (*after).into())
+            }
+            DdlRequestIn::RenameTable { schema, from, to } => {
+                DdlRequest::RenameTable { schema, from, to }
+            }
+            DdlRequestIn::TruncateTable { schema, name } => {
+                DdlRequest::TruncateTable { schema, name }
+            }
+            DdlRequestIn::DropTable {
+                schema,
+                name,
+                cascade,
+            } => DdlRequest::DropTable {
+                schema,
+                name,
+                cascade,
+            },
+            DdlRequestIn::CreateDatabase {
+                name,
+                charset,
+                collation,
+            } => DdlRequest::CreateDatabase(DatabaseDef {
+                name,
+                charset,
+                collation,
+            }),
+            DdlRequestIn::DropDatabase { name } => DdlRequest::DropDatabase { name },
+            DdlRequestIn::CreateSchema { name } => DdlRequest::CreateSchema { name },
+            DdlRequestIn::DropSchema { name, cascade } => DdlRequest::DropSchema { name, cascade },
         }
     }
 }

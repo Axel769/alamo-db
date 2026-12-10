@@ -19,7 +19,7 @@ import {
   ipc,
   TableQuery,
 } from "./ipc";
-import { useStore, connById, sharedBusyTab, tableMayHaveMore, TableRef, TableSub, TabUi, StatementUi } from "./store";
+import { useStore, connById, isNewTable, sharedBusyTab, tableMayHaveMore, TableRef, TableSub, TabUi, StatementUi } from "./store";
 import { t, tMsg } from "./i18n";
 import { isTextField, useAction, withKey } from "./keymap";
 import { useCopy } from "./copy";
@@ -37,6 +37,7 @@ import WhereInput, { WhereInputHandle } from "./WhereInput";
 import FilterAdd, { FilterAddHandle } from "./FilterAdd";
 import SqlPreview from "./SqlPreview";
 import SortChips from "./SortChips";
+import StructurePane, { draftChanges, StructureBar, structureKey } from "./StructurePane";
 import SortPanel from "./SortPanel";
 import SortMenu, { defaultSortKey } from "./SortMenu";
 import { sortAdd, sortOnly, sortRemove } from "./tableSort";
@@ -105,6 +106,8 @@ export default function TableTab({
   const [whereDraft, setWhereDraft] = useState(tq.where_sql);
   useEffect(() => setWhereDraft(tq.where_sql), [tq.where_sql]);
   const conn = useStore((s) => (connId !== null ? connById(s, connId) : undefined));
+  // A table still to create (§9.5.8): only its Structure, nothing read.
+  const creating = isNewTable(tab);
 
   // PK from introspection (same query key as the tree and Structure):
   // decides whether the grid is editable (decision 6: without a PK,
@@ -113,7 +116,7 @@ export default function TableTab({
     queryKey: ["columns", connId, table.schema, table.name],
     queryFn: () => ipc.schemaColumns(connId!, table.schema, table.name),
     staleTime: Infinity,
-    enabled: connId !== null,
+    enabled: connId !== null && !creating,
   });
   // §9.7 point 4: in read-only mode editing does not start at all — the
   // backend would refuse anyway, but the overlay must not even open.
@@ -174,7 +177,7 @@ export default function TableTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab.applyDefaultSort, connId, profileId, table.schema, table.name]);
 
-  const needLoad = connId !== null && !busy && tab.statements.length === 0 && !tab.applyDefaultSort;
+  const needLoad = connId !== null && !creating && !busy && tab.statements.length === 0 && !tab.applyDefaultSort;
   // Load refused before starting (e.g. WHERE written with a `;`): shown in
   // place of "loading…". `attempt` restarts the effect with Reload even if
   // nothing else changed.
@@ -223,7 +226,7 @@ export default function TableTab({
     if (connId !== null && tab.execId !== null) void ipc.cancel(connId, tab.execId);
   };
 
-  // Re-query on the same table (sort, filters, Reload): as in DBeaver the
+  // Re-query on the same table (sort, filters, Reload): the
   // data stays on screen until the new data arrives, then it is replaced —
   // no grid disappearing and reappearing. The old result set is released
   // only then (the grid is still reading it).
@@ -261,12 +264,7 @@ export default function TableTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => () => releaseStale(), []);
 
-  const clearStatements = () =>
-    useStore.setState((prev) => ({
-      tabs: prev.tabs.map((t) =>
-        t.id === tab.id ? { ...t, statements: [], execId: null, execState: "idle" } : t
-      ),
-    }));
+  const clearStatements = () => useStore.getState().clearStatements(tab.id);
 
   const reload = (keep = false) => {
     if (keep) keepOnScreen();
@@ -310,18 +308,20 @@ export default function TableTab({
   /// the Save / Discard / Cancel question. The data stays on screen until
   /// the new data arrives.
   const userReload = async () => {
-    if (!(await guardUnsaved([tab.id]))) return;
+    if (!(await guardUnsaved([tab.id], false, true))) return;
     reload(true);
   };
 
   /// Applies a new server-side query: releases the results and reloads.
+  /// False when nothing started (load running, Save/Discard cancelled).
   const applyQuery = async (next: TableQuery) => {
-    if (tab.running) return;
-    if (!(await guardUnsaved([tab.id]))) return;
+    if (tab.running) return false;
+    if (!(await guardUnsaved([tab.id], false, true))) return false;
     keepOnScreen();
     useStore.getState().setTableQuery(tab.id, next);
     clearStatements();
     persistWorkspace();
+    return true;
   };
 
   // ------------------------------------------------- next pages
@@ -352,7 +352,7 @@ export default function TableTab({
     queryKey: ["fks", connId, table.schema, table.name],
     queryFn: () => ipc.schemaForeignKeys(connId!, table.schema, table.name),
     staleTime: Infinity,
-    enabled: connId !== null,
+    enabled: connId !== null && !creating,
   });
   const isHere = (schema: string, name: string) => schema === table.schema && name === table.name;
   const outgoing = (fks.data ?? []).filter((f) => isHere(f.schema, f.table));
@@ -505,9 +505,13 @@ export default function TableTab({
   const metaKeys = [
     ["columns", connId, table.schema, table.name],
     ["ddl", connId, table.schema, table.name],
+    structureKey(connId, table),
   ];
   const metaFetching =
-    useIsFetching({ queryKey: metaKeys[0], exact: true }) + useIsFetching({ queryKey: metaKeys[1], exact: true }) > 0;
+    useIsFetching({ queryKey: metaKeys[0], exact: true }) +
+      useIsFetching({ queryKey: metaKeys[1], exact: true }) +
+      useIsFetching({ queryKey: metaKeys[2], exact: true }) >
+    0;
   const reloadMeta = () => {
     for (const queryKey of metaKeys) void qc.invalidateQueries({ queryKey, exact: true });
   };
@@ -534,20 +538,48 @@ export default function TableTab({
     return true;
   });
 
+  // Enter in the WHERE or in a filter: the keyboard goes to the grid, on
+  // the first cell, so the arrows move in the rows. After a re-query only
+  // when its rows arrive, and only if the focus is still on the bar (or
+  // lost with the field disabled during the load): a click elsewhere wins.
+  const gridAfterLoad = useRef(false);
+  const focusGrid = () => {
+    const a = document.activeElement;
+    const fromBar = a === null || a === document.body || a.closest(".table-query-bar") !== null;
+    if (fromBar && st && st.rows > 0) e.focusAt(0, 0);
+  };
+  const applyThenGrid = async (next: TableQuery, toGrid: boolean) => {
+    if ((await applyQuery(next)) && toGrid) gridAfterLoad.current = true;
+  };
+  useEffect(() => {
+    if (!gridAfterLoad.current) return;
+    if (loadError !== null) gridAfterLoad.current = false;
+    if (!fresh || loaded.resultId === null) return;
+    gridAfterLoad.current = false;
+    focusGrid();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fresh, loaded?.resultId, loadError]);
+
   // Trailing whitespace does not count: Enter would remove it without redoing anything.
   const whereDirty = whereDraft.trim() !== tq.where_sql;
-  const commitWhere = (text: string) => {
+  const commitWhere = (text: string, toGrid = false) => {
     const where_sql = text.trim();
     setWhereDraft(where_sql);
-    if (where_sql !== tq.where_sql) applyQuery({ ...tq, where_sql });
+    if (where_sql !== tq.where_sql) void applyThenGrid({ ...tq, where_sql }, toGrid);
+    else if (toGrid) focusGrid();
   };
 
-  const commitFilter = (index: number | null, f: ColumnFilter) => {
+  const commitFilter = (index: number | null, f: ColumnFilter, toGrid = false) => {
+    const old = index === null ? null : tq.filters[index];
+    setDraft(null);
+    if (old && old.op === f.op && old.value === f.value) {
+      if (toGrid) focusGrid();
+      return;
+    }
     const filters = [...tq.filters];
     if (index === null) filters.push(f);
     else filters[index] = f;
-    setDraft(null);
-    applyQuery({ ...tq, filters });
+    void applyThenGrid({ ...tq, filters }, toGrid);
   };
 
   // Always visible on the data: "+ Filter" must be found without knowing
@@ -604,13 +636,18 @@ export default function TableTab({
             </span>
           </span>
         )}
-        {SUBS.map((s) => (
+        {SUBS.filter((s) => !creating || s.key === "structure").map((s) => (
           <button
             key={s.key}
             className={"subtab" + (tab.sub === s.key ? " active" : "")}
             onClick={() => useStore.getState().setSub(tab.id, s.key)}
           >
             {s.key === "ddl" ? s.label : t(s.label)}
+            {s.key === "structure" && tab.structEdit && (
+              <span className="subtab-badge" aria-label={t("{n} unsaved changes", { n: draftChanges(tab) })}>
+                {draftChanges(tab)}
+              </span>
+            )}
           </button>
         ))}
         <div className="spacer" />
@@ -618,6 +655,7 @@ export default function TableTab({
           <RowActionButtons e={e} disabled={connId === null || tab.running || !st?.columns} />
         )}
         {tab.sub === "data" && <PendingBar e={e} />}
+        {tab.sub === "structure" && <StructureBar tab={tab} connId={connId} />}
         {tab.sub === "data" && more?.loading && (
           <span className="more-status muted" role="status">
             {t("loading more rows…")}
@@ -690,7 +728,7 @@ export default function TableTab({
                 t("Enter applies, Shift+Enter adds a line, Esc cancels. Ctrl+. shows the columns.")
               }
               onChange={setWhereDraft}
-              onCommit={commitWhere}
+              onCommit={(text) => commitWhere(text, true)}
               onCancel={() => setWhereDraft(tq.where_sql)}
             />
             {/* Draft not applied: the dashed border is not enough to say what
@@ -730,7 +768,7 @@ export default function TableTab({
                 key={`${f.column}:${i}`}
                 filter={f}
                 disabled={tab.running}
-                onCommit={(next) => commitFilter(i, next)}
+                onCommit={(next, enter) => commitFilter(i, next, enter)}
                 onDraftChange={null}
                 onRemove={() => applyQuery({ ...tq, filters: tq.filters.filter((_, j) => j !== i) })}
               />
@@ -740,7 +778,7 @@ export default function TableTab({
                 filter={draft}
                 disabled={tab.running}
                 autoFocus
-                onCommit={(next) => commitFilter(null, next)}
+                onCommit={(next, enter) => commitFilter(null, next, enter)}
                 onDraftChange={setDraft}
                 onRemove={() => setDraft(null)}
               />
@@ -867,7 +905,7 @@ export default function TableTab({
         ))}
       {tab.sub === "structure" &&
         (connId !== null ? (
-          <StructurePane connId={connId} table={table} />
+          <StructurePane connId={connId} tab={tab} />
         ) : (
           <div className="hint">{t("connection closed — reconnect the profile")}</div>
         ))}
@@ -950,7 +988,8 @@ function FilterChip({
   filter: ColumnFilter;
   disabled: boolean;
   autoFocus?: boolean;
-  onCommit: (f: ColumnFilter) => void;
+  /// `enter`: confirmed with Enter, the keyboard then goes to the grid.
+  onCommit: (f: ColumnFilter, enter: boolean) => void;
   /// Present only on the draft: updates without a re-query.
   onDraftChange: ((f: ColumnFilter) => void) | null;
   onRemove: () => void;
@@ -959,10 +998,10 @@ function FilterChip({
   useEffect(() => setValue(filter.value), [filter.value]);
   const isDraft = onDraftChange !== null;
 
-  const commitValue = () => {
+  const commitValue = (enter: boolean) => {
     if (isDraft && value.trim() === "") return; // empty draft: stays a draft
-    if (!isDraft && value === filter.value) return; // nothing to redo
-    onCommit({ ...filter, value });
+    if (!enter && !isDraft && value === filter.value) return; // nothing to redo
+    onCommit({ ...filter, value }, enter);
   };
 
   return (
@@ -973,9 +1012,9 @@ function FilterChip({
         disabled={disabled}
         onChange={(e) => {
           const op = e.target.value as FilterOp;
-          if (!needsValue(op)) onCommit({ ...filter, op, value: "" });
+          if (!needsValue(op)) onCommit({ ...filter, op, value: "" }, false);
           else if (isDraft) onDraftChange({ ...filter, op });
-          else onCommit({ ...filter, op, value });
+          else onCommit({ ...filter, op, value }, false);
         }}
       >
         {OPS.map((o) => (
@@ -993,9 +1032,9 @@ function FilterChip({
           placeholder={t("value")}
           onChange={(e) => setValue(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") commitValue();
+            if (e.key === "Enter") commitValue(true);
           }}
-          onBlur={commitValue}
+          onBlur={() => commitValue(false)}
         />
       )}
       <button
@@ -1008,45 +1047,6 @@ function FilterChip({
         <IconX />
       </button>
     </span>
-  );
-}
-
-function StructurePane({ connId, table }: { connId: number; table: TableRef }) {
-  // Same query key as the tree: shared cache, ⟳ invalidates both.
-  const cols = useQuery({
-    queryKey: ["columns", connId, table.schema, table.name],
-    queryFn: () => ipc.schemaColumns(connId, table.schema, table.name),
-    staleTime: Infinity,
-  });
-  if (cols.isLoading) return <div className="hint">{t("loading…")}</div>;
-  if (cols.isError) return <div className="hint">{t("structure not available")}</div>;
-  return (
-    <div className="structure-pane">
-      <table className="structure-table">
-        <thead>
-          <tr>
-            <th>#</th>
-            <th></th>
-            <th>{t("Column")}</th>
-            <th>{t("Type")}</th>
-            <th>Nullable</th>
-            <th>Default</th>
-          </tr>
-        </thead>
-        <tbody>
-          {cols.data?.map((c) => (
-            <tr key={c.name}>
-              <td className="num">{c.ordinal}</td>
-              <td>{c.is_primary_key ? "⚿" : ""}</td>
-              <td className="mono">{c.name}</td>
-              <td className="mono">{c.type_display}</td>
-              <td>{c.nullable ? t("yes") : t("no")}</td>
-              <td className="mono muted">{c.default ?? ""}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 
