@@ -11,6 +11,10 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
+## Unreleased
+
+- SQL editor: the Script results table has a Copy button: every statement with its outcome and time, ready to paste into a spreadsheet or a message.
+
 ## [0.1.0-alpha.23] - 2026-12-09
 
 - Table tab: the Structure view shows the indexes and the foreign keys (with their ON DELETE and ON UPDATE rules) under the columns, and for each column whether it is auto increment, its comment and, on MySQL and MariaDB, its collation, plus the table's engine, collation and comment. Generated columns show their expression.
