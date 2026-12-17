@@ -35,7 +35,8 @@ import { connColor } from "./connColor";
 
 // Context menu: on a tab (close / others / to the right / to the left,
 // inside its connection; then all; then pin and file), on the connection
-// label (close its tabs / the other connections' tabs), or on a database
+// label (close its tabs / the other connections' / those of the
+// connections to the right or to the left), or on a database
 // marker (new query on it / close its tabs, the other databases', those to
 // the right or to the left, inside the connection).
 type Menu = { x: number; y: number } & ({ tabId: string } | { gid: number } | { dbGid: number; db: string });
@@ -512,6 +513,16 @@ export default function TabBar() {
           <MenuItem
             label={t("Close the other connections' tabs")}
             ids={closableInGroups(menuGroup.gid, "others")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the tabs of the connections to the right")}
+            ids={closableInGroups(menuGroup.gid, "right")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the tabs of the connections to the left")}
+            ids={closableInGroups(menuGroup.gid, "left")}
             onPick={closeMenu}
           />
         </div>

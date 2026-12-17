@@ -216,6 +216,8 @@ const IT: Record<string, string> = {
   "Close all tabs, of every connection": "Chiudi tutte le tab, di ogni connessione",
   "Close this connection's tabs": "Chiudi le tab di questa connessione",
   "Close the other connections' tabs": "Chiudi le tab delle altre connessioni",
+  "Close the tabs of the connections to the right": "Chiudi le tab delle connessioni a destra",
+  "Close the tabs of the connections to the left": "Chiudi le tab delle connessioni a sinistra",
   "Pin tab (it can't be closed by mistake)": "Fissa la tab (non si chiude per sbaglio)",
   "Unpin tab": "Togli il fissaggio",
   "Close the database's tabs": "Chiudi le tab del database",

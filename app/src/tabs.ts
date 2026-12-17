@@ -579,13 +579,29 @@ export function closableNear(ids: string[], which: "others" | "left" | "right"):
 }
 
 /// Tabs a connection's label closes: its own ("mine"), those of every
-/// other connection ("others"), or the whole bar ("all"). The connections
-/// stay open. Same exemptions.
-export function closableInGroups(gid: number, which: "mine" | "others" | "all"): string[] {
-  return useStore
-    .getState()
-    .tabs.filter((t) => (which === "all" || (tabGroup(t) === gid) === (which === "mine")) && !t.pinned && !t.running)
-    .map((t) => t.id);
+/// other connection ("others"), of the connections after or before it in
+/// the bar ("right", "left": `groupOrder`, as the bar draws them, its own
+/// excluded), or the whole bar ("all"). The connections stay open. Same
+/// exemptions.
+export function closableInGroups(gid: number, which: "mine" | "others" | "right" | "left" | "all"): string[] {
+  const s = useStore.getState();
+  const at = s.groupOrder.indexOf(gid);
+  const pick = (g: number) => {
+    const j = s.groupOrder.indexOf(g);
+    switch (which) {
+      case "all":
+        return true;
+      case "mine":
+        return g === gid;
+      case "others":
+        return g !== gid;
+      case "right":
+        return j > at;
+      case "left":
+        return j >= 0 && j < at;
+    }
+  };
+  return s.tabs.filter((t) => pick(tabGroup(t)) && !t.pinned && !t.running).map((t) => t.id);
 }
 
 /// Ctrl+Tab: MRU, not positional (§9.5). `Ctrl+PgUp/PgDn` do the
