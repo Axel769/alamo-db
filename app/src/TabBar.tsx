@@ -175,6 +175,24 @@ export default function TabBar() {
   // A drag ends with a click on the dragged tab (the pointer is captured):
   // that click must not activate it.
   const justDragged = useRef(false);
+  // Closing with the mouse (× or middle click) freezes the width of every
+  // tab slot until the pointer leaves the bar, as browsers do: the tab that
+  // slides into the closed one's place takes its width, so its × lands
+  // under the pointer and the next click closes it too. Without it the
+  // others grow at once and the × runs away. By position, in DOM order.
+  const [frozen, setFrozen] = useState<number[] | null>(null);
+  const closeByMouse = (id: string) => {
+    const strip = stripRef.current;
+    if (strip) setFrozen([...strip.querySelectorAll(".tab")].map((el) => el.getBoundingClientRect().width));
+    void closeTabsGuarded([id]);
+  };
+  // A tab that arrives meanwhile (shortcut, tree) gets the natural layout
+  // back: frozen slots would give it some other tab's width.
+  const tabCount = useRef(tabs.length);
+  useEffect(() => {
+    if (tabs.length > tabCount.current) setFrozen(null);
+    tabCount.current = tabs.length;
+  }, [tabs.length]);
 
   const startDrag = (e: React.PointerEvent, id: string) => {
     const strip = stripRef.current;
@@ -191,6 +209,7 @@ export default function TabBar() {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_THRESHOLD_PX) return;
         moving = true;
         justDragged.current = true;
+        setFrozen(null);
         // Capture: the move goes on even outside the window. Synthetic
         // events (tests) have no active pointer: the capture fails, the
         // drag works anyway.
@@ -289,10 +308,16 @@ export default function TabBar() {
   return (
     // On the bar the webview's native menu makes no sense: either ours,
     // or nothing.
-    <div className="tabbar-row" onContextMenu={(e) => e.preventDefault()}>
+    <div
+      className="tabbar-row"
+      onContextMenu={(e) => e.preventDefault()}
+      onPointerLeave={() => setFrozen(null)}
+    >
       <div className={"tabbar" + (drag ? " dragging" : "")} role="tablist" ref={stripRef}>
-        {groups.map((g) => {
+        {groups.map((g, gi) => {
           const { conn, profile, subs } = g;
+          // Slot of the group's first tab in the strip, for `frozen`.
+          const firstSlot = groups.slice(0, gi).reduce((n, x) => n + x.tabs.length, 0);
           const style = { "--conn": connColor(profile) } as CSSProperties;
           return (
             <Fragment key={g.gid}>
@@ -355,9 +380,11 @@ export default function TabBar() {
                     style={style}
                     context={subs[i]}
                     active={connPage === null && tab.id === active}
+                    width={frozen?.[firstSlot + i]}
                     dragging={drag?.id === tab.id}
                     drop={drag && !drag.same && drag.target === tab.id ? drag.side : null}
                     onMenu={(e) => setMenu({ tabId: tab.id, ...menuAt(e) })}
+                    onClose={() => closeByMouse(tab.id)}
                     onPointerDown={(e) => startDrag(e, tab.id)}
                     onActivate={() => {
                       if (!justDragged.current) activateTab(tab.id);
@@ -593,9 +620,11 @@ function Tab({
   active,
   context,
   style,
+  width,
   dragging,
   drop,
   onMenu,
+  onClose,
   onPointerDown,
   onActivate,
 }: {
@@ -605,9 +634,13 @@ function Tab({
   /// shows it, maybe shortened).
   context: string;
   style: CSSProperties;
+  /// Width frozen after a close with the mouse, until the pointer leaves
+  /// the bar.
+  width: number | undefined;
   dragging: boolean;
   drop: "before" | "after" | null;
   onMenu: (e: React.MouseEvent) => void;
+  onClose: () => void;
   onPointerDown: (e: React.PointerEvent) => void;
   onActivate: () => void;
 }) {
@@ -629,13 +662,13 @@ function Tab({
         (dragging ? " dragging" : "") +
         (drop ? ` drop-${drop}` : "")
       }
-      style={style}
+      style={width === undefined ? style : { ...style, flex: "none", boxSizing: "border-box", width, minWidth: width, maxWidth: width }}
       onPointerDown={onPointerDown}
       onClick={onActivate}
       onDoubleClick={() => makePermanent(tab.id)}
       onContextMenu={onMenu}
       onAuxClick={(e) => {
-        if (e.button === 1 && !tab.pinned) void closeTabsGuarded([tab.id]);
+        if (e.button === 1 && !tab.pinned) onClose();
       }}
       title={
         tab.kind === "table" && tab.table
@@ -670,7 +703,7 @@ function Tab({
           title={withKey(t("Close"), "tab.close")}
           onClick={(e) => {
             e.stopPropagation();
-            void closeTabsGuarded([tab.id]);
+            onClose();
           }}
         >
           <IconX />
