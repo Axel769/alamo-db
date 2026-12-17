@@ -555,19 +555,26 @@ export async function closeTabsGuarded(ids: string[]): Promise<void> {
   for (const id of ids) closeTab(id);
 }
 
-/// What "close others / to the right / to the left" in a tab's menu close
-/// (§9.5): only tabs of the same connection group — the other connections
-/// are left alone, they have their own label for that. Spares the pinned
-/// ones and those executing: an execution occupies its connection and must
-/// be cancelled first. `tabs` in the store is in bar order.
-export function closableNear(id: string, which: "others" | "left" | "right"): string[] {
+/// What "close others / to the right / to the left" close from the menu of
+/// a tab or of a database marker (§9.5): `ids` is the tab, or the run of
+/// the database's tabs, all in one connection group. Only tabs of that
+/// group — the other connections are left alone, they have their own label
+/// for that. Spares the pinned ones and those executing: an execution
+/// occupies its connection and must be cancelled first. `tabs` in the
+/// store is in bar order.
+export function closableNear(ids: string[], which: "others" | "left" | "right"): string[] {
   const tabs = useStore.getState().tabs;
-  const me = tabs.find((t) => t.id === id);
-  if (!me) return [];
-  const peers = tabs.filter((t) => tabGroup(t) === tabGroup(me));
-  const i = peers.indexOf(me);
+  const mine = tabs.filter((t) => ids.includes(t.id));
+  if (mine.length === 0) return [];
+  const peers = tabs.filter((t) => tabGroup(t) === tabGroup(mine[0]));
+  const first = peers.indexOf(mine[0]);
+  const last = peers.indexOf(mine[mine.length - 1]);
   const picked =
-    which === "others" ? peers.filter((t) => t !== me) : which === "right" ? peers.slice(i + 1) : peers.slice(0, i);
+    which === "others"
+      ? peers.filter((t) => !ids.includes(t.id))
+      : which === "right"
+        ? peers.slice(last + 1)
+        : peers.slice(0, first);
   return picked.filter((t) => !t.pinned && !t.running).map((t) => t.id);
 }
 

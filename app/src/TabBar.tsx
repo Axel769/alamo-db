@@ -36,7 +36,8 @@ import { connColor } from "./connColor";
 // Context menu: on a tab (close / others / to the right / to the left,
 // inside its connection; then all; then pin and file), on the connection
 // label (close its tabs / the other connections' tabs), or on a database
-// marker (new query on it / close its tabs).
+// marker (new query on it / close its tabs, the other databases', those to
+// the right or to the left, inside the connection).
 type Menu = { x: number; y: number } & ({ tabId: string } | { gid: number } | { dbGid: number; db: string });
 
 function menuAt(e: React.MouseEvent): { x: number; y: number } {
@@ -301,9 +302,7 @@ export default function TabBar() {
   const closeMenu = () => setMenu(null);
   const menuDb = menu && "dbGid" in menu ? menu : undefined;
   const dbGroup = menuDb && groups.find((g) => g.gid === menuDb.dbGid);
-  const dbClosable = dbGroup
-    ? dbGroup.tabs.filter((tab, i) => dbGroup.subs[i] === menuDb.db && !tab.pinned && !tab.running).map((tab) => tab.id)
-    : [];
+  const dbTabs = dbGroup ? dbGroup.tabs.filter((_, i) => dbGroup.subs[i] === menuDb.db) : [];
 
   return (
     // On the bar the webview's native menu makes no sense: either ours,
@@ -453,9 +452,9 @@ export default function TabBar() {
             ids={menuTab.running ? [] : [menuTab.id]}
             onPick={closeMenu}
           />
-          <MenuItem label={t("Close others")} ids={closableNear(menuTab.id, "others")} onPick={closeMenu} />
-          <MenuItem label={t("Close to the right")} ids={closableNear(menuTab.id, "right")} onPick={closeMenu} />
-          <MenuItem label={t("Close to the left")} ids={closableNear(menuTab.id, "left")} onPick={closeMenu} />
+          <MenuItem label={t("Close others")} ids={closableNear([menuTab.id], "others")} onPick={closeMenu} />
+          <MenuItem label={t("Close to the right")} ids={closableNear([menuTab.id], "right")} onPick={closeMenu} />
+          <MenuItem label={t("Close to the left")} ids={closableNear([menuTab.id], "left")} onPick={closeMenu} />
           <div className="tab-menu-sep" />
           <MenuItem
             label={t("Close all tabs, of every connection")}
@@ -523,6 +522,10 @@ export default function TabBar() {
           style={{ left: menuDb.x, top: menuDb.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          <div className="tab-menu-label conn" style={{ "--conn": connColor(dbGroup.profile) } as CSSProperties}>
+            <span className="tab-group-dot" />
+            {dbGroup.profile?.name ?? t("no profile")} · {menuDb.db}
+          </div>
           <button
             className="tab-menu-item"
             disabled={!dbGroup.conn}
@@ -534,16 +537,26 @@ export default function TabBar() {
             {t("New query on this database")}
           </button>
           <div className="tab-menu-sep" />
-          <button
-            className="tab-menu-item"
-            disabled={dbClosable.length === 0}
-            onClick={() => {
-              void closeTabsGuarded(dbClosable);
-              setMenu(null);
-            }}
-          >
-            {t("Close the database's tabs")}
-          </button>
+          <MenuItem
+            label={t("Close the database's tabs")}
+            ids={dbTabs.filter((tab) => !tab.pinned && !tab.running).map((tab) => tab.id)}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the other databases' tabs")}
+            ids={closableNear(dbTabs.map((tab) => tab.id), "others")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close to the right")}
+            ids={closableNear(dbTabs.map((tab) => tab.id), "right")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close to the left")}
+            ids={closableNear(dbTabs.map((tab) => tab.id), "left")}
+            onPick={closeMenu}
+          />
         </div>
       )}
     </div>

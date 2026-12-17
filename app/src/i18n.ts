@@ -219,6 +219,7 @@ const IT: Record<string, string> = {
   "Pin tab (it can't be closed by mistake)": "Fissa la tab (non si chiude per sbaglio)",
   "Unpin tab": "Togli il fissaggio",
   "Close the database's tabs": "Chiudi le tab del database",
+  "Close the other databases' tabs": "Chiudi le tab degli altri database",
   "new row": "riga nuova",
   "New query on this database": "Nuova query su questo database",
   "tables of the database": "tabelle del database",
