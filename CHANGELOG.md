@@ -13,6 +13,7 @@ Before launching "Release (alpha)": bump `version` in
 
 ## Unreleased
 
+- Tab bar: the right-click menu of a tab starts with the closing entries, and "Close others", "Close to the right" and "Close to the left" act only on the tabs of that tab's connection, named at the top of the menu; "Close all tabs, of every connection" is a separate entry. Before, they closed the tabs of every connection. The menu of a connection's name closes its own tabs or those of the other connections; before, its "Close others" closed its own tabs too.
 - SQL editor: the Script results table has a Copy button: every statement with its outcome and time, ready to paste into a spreadsheet or a message.
 
 ## [0.1.0-alpha.23] - 2026-12-09

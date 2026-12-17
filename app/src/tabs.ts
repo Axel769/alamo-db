@@ -548,13 +548,6 @@ export function moveTab(id: string, target: string, side: "before" | "after"): v
   persistWorkspace();
 }
 
-/// "Close others" (§9.5): spares the pinned ones and those executing — an
-/// execution occupies its connection and must be cancelled first.
-export function closeOthers(id: string): void {
-  const s = useStore.getState();
-  void closeTabsGuarded(s.tabs.filter((t) => t.id !== id && !t.pinned && !t.running).map((t) => t.id));
-}
-
 /// Closes the tabs after the Save / Discard / Cancel question, if any has
 /// unsaved grid edits or an unsaved file. Cancel = none of them closes.
 export async function closeTabsGuarded(ids: string[]): Promise<void> {
@@ -562,51 +555,30 @@ export async function closeTabsGuarded(ids: string[]): Promise<void> {
   for (const id of ids) closeTab(id);
 }
 
-/// "Close tabs to the right / to the left" (§9.5): `tabs` in the store is
-/// already in bar order (groups per connection), so the index is enough.
-/// Same exemptions as "Close others": pinned and executing ones stay.
-export function closeToSide(id: string, side: "left" | "right"): void {
-  const s = useStore.getState();
-  const i = s.tabs.findIndex((t) => t.id === id);
-  if (i < 0) return;
-  const victims = side === "right" ? s.tabs.slice(i + 1) : s.tabs.slice(0, i);
-  void closeTabsGuarded(victims.filter((t) => !t.pinned && !t.running).map((t) => t.id));
+/// What "close others / to the right / to the left" in a tab's menu close
+/// (§9.5): only tabs of the same connection group — the other connections
+/// are left alone, they have their own label for that. Spares the pinned
+/// ones and those executing: an execution occupies its connection and must
+/// be cancelled first. `tabs` in the store is in bar order.
+export function closableNear(id: string, which: "others" | "left" | "right"): string[] {
+  const tabs = useStore.getState().tabs;
+  const me = tabs.find((t) => t.id === id);
+  if (!me) return [];
+  const peers = tabs.filter((t) => tabGroup(t) === tabGroup(me));
+  const i = peers.indexOf(me);
+  const picked =
+    which === "others" ? peers.filter((t) => t !== me) : which === "right" ? peers.slice(i + 1) : peers.slice(0, i);
+  return picked.filter((t) => !t.pinned && !t.running).map((t) => t.id);
 }
 
-/// How many tabs `closeToSide` would close: the menu disables the entry
-/// when there is nothing to close on that side.
-export function countToSide(id: string, side: "left" | "right"): number {
-  const s = useStore.getState();
-  const i = s.tabs.findIndex((t) => t.id === id);
-  if (i < 0) return 0;
-  const victims = side === "right" ? s.tabs.slice(i + 1) : s.tabs.slice(0, i);
-  return victims.filter((t) => !t.pinned && !t.running).length;
-}
-
-/// From the context menu of the connection label: closes all the tabs of
-/// the group (same exemptions). The connection stays open.
-export function closeGroupTabs(gid: number): void {
-  const s = useStore.getState();
-  void closeTabsGuarded(
-    s.tabs.filter((t) => tabGroup(t) === gid && !t.pinned && !t.running).map((t) => t.id)
-  );
-}
-
-/// From the menu of the connection label, which in the bar behaves like a
-/// tab: "others" are all the tabs, "to the right" its own
-/// and those of the connections after, "to the left" those of the
-/// connections before. The position is that of the groups (`groupOrder`),
-/// as the bar draws them. Same exemptions: pinned and executing ones stay.
-export function groupSideIds(gid: number, side: "others" | "left" | "right"): string[] {
-  const s = useStore.getState();
-  const order = s.groupOrder;
-  const i = order.indexOf(gid);
-  const pick = (g: number) => {
-    if (side === "others") return true;
-    const j = order.indexOf(g);
-    return side === "right" ? j >= i : j >= 0 && j < i;
-  };
-  return s.tabs.filter((t) => pick(tabGroup(t)) && !t.pinned && !t.running).map((t) => t.id);
+/// Tabs a connection's label closes: its own ("mine"), those of every
+/// other connection ("others"), or the whole bar ("all"). The connections
+/// stay open. Same exemptions.
+export function closableInGroups(gid: number, which: "mine" | "others" | "all"): string[] {
+  return useStore
+    .getState()
+    .tabs.filter((t) => (which === "all" || (tabGroup(t) === gid) === (which === "mine")) && !t.pinned && !t.running)
+    .map((t) => t.id);
 }
 
 /// Ctrl+Tab: MRU, not positional (§9.5). `Ctrl+PgUp/PgDn` do the

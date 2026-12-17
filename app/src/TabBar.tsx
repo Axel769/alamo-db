@@ -19,12 +19,9 @@ import { ipc } from "./ipc";
 import { ConnUi, tabDatabase, tabGroup, TabUi, useStore } from "./store";
 import {
   activateTab,
-  closeGroupTabs,
-  closeOthers,
+  closableInGroups,
+  closableNear,
   closeTabsGuarded,
-  closeToSide,
-  countToSide,
-  groupSideIds,
   makePermanent,
   moveTab,
   newSqlTabFromContext,
@@ -36,9 +33,9 @@ import { revealFile, saveTabFile } from "./sqlFiles";
 import { IconChevronDown, IconDb, IconPin, IconPlus, IconSql, IconTable, IconX } from "./icons";
 import { connColor } from "./connColor";
 
-// Context menu: on a tab (close / close others / to the right / to the
-// left / pin), on the connection label, which behaves like a tab (close
-// its tabs / the others / to the right / to the left), or on a database
+// Context menu: on a tab (close / others / to the right / to the left,
+// inside its connection; then all; then pin and file), on the connection
+// label (close its tabs / the other connections' tabs), or on a database
 // marker (new query on it / close its tabs).
 type Menu = { x: number; y: number } & ({ tabId: string } | { gid: number } | { dbGid: number; db: string });
 
@@ -280,8 +277,9 @@ export default function TabBar() {
   }, [menu, listOpen]);
 
   const menuTab = menu && "tabId" in menu ? tabs.find((t) => t.id === menu.tabId) : undefined;
+  const menuTabGroup = menuTab && groups.find((g) => g.gid === tabGroup(menuTab));
   const menuGroup = menu && "gid" in menu ? groups.find((g) => g.gid === menu.gid) : undefined;
-  const groupClosable = menuGroup ? menuGroup.tabs.filter((t) => !t.pinned && !t.running).length : 0;
+  const closeMenu = () => setMenu(null);
   const menuDb = menu && "dbGid" in menu ? menu : undefined;
   const dbGroup = menuDb && groups.find((g) => g.gid === menuDb.dbGid);
   const dbClosable = dbGroup
@@ -410,12 +408,34 @@ export default function TabBar() {
           ))}
         </div>
       )}
-      {menu && menuTab && (
+      {menu && menuTab && menuTabGroup && (
         <div
           className="tab-menu"
           style={{ left: menu.x, top: menu.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          {/* "Others / to the right / to the left" stay inside this
+              connection: the header says which one. */}
+          <div className="tab-menu-label conn" style={{ "--conn": connColor(menuTabGroup.profile) } as CSSProperties}>
+            <span className="tab-group-dot" />
+            {menuTabGroup.profile?.name ?? t("no profile")}
+          </div>
+          <MenuItem
+            label={t("Close")}
+            hint={menuTab.pinned ? undefined : keyHint("tab.close")}
+            ids={menuTab.running ? [] : [menuTab.id]}
+            onPick={closeMenu}
+          />
+          <MenuItem label={t("Close others")} ids={closableNear(menuTab.id, "others")} onPick={closeMenu} />
+          <MenuItem label={t("Close to the right")} ids={closableNear(menuTab.id, "right")} onPick={closeMenu} />
+          <MenuItem label={t("Close to the left")} ids={closableNear(menuTab.id, "left")} onPick={closeMenu} />
+          <div className="tab-menu-sep" />
+          <MenuItem
+            label={t("Close all tabs, of every connection")}
+            ids={closableInGroups(menuTabGroup.gid, "all")}
+            onPick={closeMenu}
+          />
+          <div className="tab-menu-sep" />
           <button
             className="tab-menu-item"
             onClick={() => {
@@ -423,11 +443,10 @@ export default function TabBar() {
               setMenu(null);
             }}
           >
-            {menuTab.pinned ? t("Unpin") : t("Pin")}
+            {menuTab.pinned ? t("Unpin tab") : t("Pin tab (it can't be closed by mistake)")}
           </button>
           {menuTab.kind === "sql" && (
             <>
-              <div className="tab-menu-sep" />
               <button
                 className="tab-menu-item"
                 onClick={() => {
@@ -451,48 +470,6 @@ export default function TabBar() {
               )}
             </>
           )}
-          <div className="tab-menu-sep" />
-          <button
-            className="tab-menu-item"
-            disabled={menuTab.running}
-            onClick={() => {
-              void closeTabsGuarded([menuTab.id]);
-              setMenu(null);
-            }}
-          >
-            {t("Close")}
-            {!menuTab.pinned && <span className="tab-menu-key">{keyHint("tab.close")}</span>}
-          </button>
-          <button
-            className="tab-menu-item"
-            disabled={tabs.filter((x) => x.id !== menuTab.id && !x.pinned && !x.running).length === 0}
-            onClick={() => {
-              closeOthers(menuTab.id);
-              setMenu(null);
-            }}
-          >
-            {t("Close others")}
-          </button>
-          <button
-            className="tab-menu-item"
-            disabled={countToSide(menuTab.id, "right") === 0}
-            onClick={() => {
-              closeToSide(menuTab.id, "right");
-              setMenu(null);
-            }}
-          >
-            {t("Close tabs to the right")}
-          </button>
-          <button
-            className="tab-menu-item"
-            disabled={countToSide(menuTab.id, "left") === 0}
-            onClick={() => {
-              closeToSide(menuTab.id, "left");
-              setMenu(null);
-            }}
-          >
-            {t("Close tabs to the left")}
-          </button>
         </div>
       )}
       {menu && menuGroup && (
@@ -501,39 +478,16 @@ export default function TabBar() {
           style={{ left: menu.x, top: menu.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <button
-            className="tab-menu-item"
-            disabled={groupClosable === 0}
-            onClick={() => {
-              closeGroupTabs(menuGroup.gid);
-              setMenu(null);
-            }}
-          >
-            {t("Close the connection's tabs")}
-          </button>
-          <div className="tab-menu-sep" />
-          {(
-            [
-              ["others", t("Close others")],
-              ["right", t("Close tabs to the right")],
-              ["left", t("Close tabs to the left")],
-            ] as const
-          ).map(([side, label]) => {
-            const ids = groupSideIds(menuGroup.gid, side);
-            return (
-              <button
-                key={side}
-                className="tab-menu-item"
-                disabled={ids.length === 0}
-                onClick={() => {
-                  void closeTabsGuarded(ids);
-                  setMenu(null);
-                }}
-              >
-                {label}
-              </button>
-            );
-          })}
+          <MenuItem
+            label={t("Close this connection's tabs")}
+            ids={closableInGroups(menuGroup.gid, "mine")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the other connections' tabs")}
+            ids={closableInGroups(menuGroup.gid, "others")}
+            onPick={closeMenu}
+          />
         </div>
       )}
       {menuDb && dbGroup && (
@@ -566,6 +520,24 @@ export default function TabBar() {
         </div>
       )}
     </div>
+  );
+}
+
+/// A closing entry of a context menu: disabled when there is nothing to
+/// close, so the user sees at once that it would do nothing.
+function MenuItem({ label, hint, ids, onPick }: { label: string; hint?: string; ids: string[]; onPick: () => void }) {
+  return (
+    <button
+      className="tab-menu-item"
+      disabled={ids.length === 0}
+      onClick={() => {
+        void closeTabsGuarded(ids);
+        onPick();
+      }}
+    >
+      {label}
+      {hint && <span className="tab-menu-key">{hint}</span>}
+    </button>
   );
 }
 
