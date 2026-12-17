@@ -2095,6 +2095,26 @@ body,
   font-family: ui-monospace, SFMono-Regular, monospace;
 }
 
+/* Header of the tab menu: the connection its "others / to the right / to
+   the left" stay inside. A name, not code: the UI font. */
+.tab-menu-label.conn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: inherit;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-menu-label.conn .tab-group-dot {
+  flex: none;
+  box-shadow: none;
+  width: 7px;
+  height: 7px;
+}
+
 .structure-pane {
   flex: 1;
   min-height: 0;

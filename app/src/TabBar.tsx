@@ -19,12 +19,9 @@ import { ipc } from "./ipc";
 import { ConnUi, tabDatabase, tabGroup, TabUi, useStore } from "./store";
 import {
   activateTab,
-  closeGroupTabs,
-  closeOthers,
+  closableInGroups,
+  closableNear,
   closeTabsGuarded,
-  closeToSide,
-  countToSide,
-  groupSideIds,
   makePermanent,
   moveTab,
   newSqlTabFromContext,
@@ -36,10 +33,12 @@ import { revealFile, saveTabFile } from "./sqlFiles";
 import { IconChevronDown, IconDb, IconPin, IconPlus, IconSql, IconTable, IconX } from "./icons";
 import { connColor } from "./connColor";
 
-// Context menu: on a tab (close / close others / to the right / to the
-// left / pin), on the connection label, which behaves like a tab (close
-// its tabs / the others / to the right / to the left), or on a database
-// marker (new query on it / close its tabs).
+// Context menu: on a tab (close / others / to the right / to the left,
+// inside its connection; then all; then pin and file), on the connection
+// label (close its tabs / the other connections' / those of the
+// connections to the right or to the left), or on a database
+// marker (new query on it / close its tabs, the other databases', those to
+// the right or to the left, inside the connection).
 type Menu = { x: number; y: number } & ({ tabId: string } | { gid: number } | { dbGid: number; db: string });
 
 function menuAt(e: React.MouseEvent): { x: number; y: number } {
@@ -178,6 +177,24 @@ export default function TabBar() {
   // A drag ends with a click on the dragged tab (the pointer is captured):
   // that click must not activate it.
   const justDragged = useRef(false);
+  // Closing with the mouse (× or middle click) freezes the width of every
+  // tab slot until the pointer leaves the bar, as browsers do: the tab that
+  // slides into the closed one's place takes its width, so its × lands
+  // under the pointer and the next click closes it too. Without it the
+  // others grow at once and the × runs away. By position, in DOM order.
+  const [frozen, setFrozen] = useState<number[] | null>(null);
+  const closeByMouse = (id: string) => {
+    const strip = stripRef.current;
+    if (strip) setFrozen([...strip.querySelectorAll(".tab")].map((el) => el.getBoundingClientRect().width));
+    void closeTabsGuarded([id]);
+  };
+  // A tab that arrives meanwhile (shortcut, tree) gets the natural layout
+  // back: frozen slots would give it some other tab's width.
+  const tabCount = useRef(tabs.length);
+  useEffect(() => {
+    if (tabs.length > tabCount.current) setFrozen(null);
+    tabCount.current = tabs.length;
+  }, [tabs.length]);
 
   const startDrag = (e: React.PointerEvent, id: string) => {
     const strip = stripRef.current;
@@ -194,6 +211,7 @@ export default function TabBar() {
         if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < DRAG_THRESHOLD_PX) return;
         moving = true;
         justDragged.current = true;
+        setFrozen(null);
         // Capture: the move goes on even outside the window. Synthetic
         // events (tests) have no active pointer: the capture fails, the
         // drag works anyway.
@@ -280,21 +298,26 @@ export default function TabBar() {
   }, [menu, listOpen]);
 
   const menuTab = menu && "tabId" in menu ? tabs.find((t) => t.id === menu.tabId) : undefined;
+  const menuTabGroup = menuTab && groups.find((g) => g.gid === tabGroup(menuTab));
   const menuGroup = menu && "gid" in menu ? groups.find((g) => g.gid === menu.gid) : undefined;
-  const groupClosable = menuGroup ? menuGroup.tabs.filter((t) => !t.pinned && !t.running).length : 0;
+  const closeMenu = () => setMenu(null);
   const menuDb = menu && "dbGid" in menu ? menu : undefined;
   const dbGroup = menuDb && groups.find((g) => g.gid === menuDb.dbGid);
-  const dbClosable = dbGroup
-    ? dbGroup.tabs.filter((tab, i) => dbGroup.subs[i] === menuDb.db && !tab.pinned && !tab.running).map((tab) => tab.id)
-    : [];
+  const dbTabs = dbGroup ? dbGroup.tabs.filter((_, i) => dbGroup.subs[i] === menuDb.db) : [];
 
   return (
     // On the bar the webview's native menu makes no sense: either ours,
     // or nothing.
-    <div className="tabbar-row" onContextMenu={(e) => e.preventDefault()}>
+    <div
+      className="tabbar-row"
+      onContextMenu={(e) => e.preventDefault()}
+      onPointerLeave={() => setFrozen(null)}
+    >
       <div className={"tabbar" + (drag ? " dragging" : "")} role="tablist" ref={stripRef}>
-        {groups.map((g) => {
+        {groups.map((g, gi) => {
           const { conn, profile, subs } = g;
+          // Slot of the group's first tab in the strip, for `frozen`.
+          const firstSlot = groups.slice(0, gi).reduce((n, x) => n + x.tabs.length, 0);
           const style = { "--conn": connColor(profile) } as CSSProperties;
           return (
             <Fragment key={g.gid}>
@@ -357,9 +380,11 @@ export default function TabBar() {
                     style={style}
                     context={subs[i]}
                     active={connPage === null && tab.id === active}
+                    width={frozen?.[firstSlot + i]}
                     dragging={drag?.id === tab.id}
                     drop={drag && !drag.same && drag.target === tab.id ? drag.side : null}
                     onMenu={(e) => setMenu({ tabId: tab.id, ...menuAt(e) })}
+                    onClose={() => closeByMouse(tab.id)}
                     onPointerDown={(e) => startDrag(e, tab.id)}
                     onActivate={() => {
                       if (!justDragged.current) activateTab(tab.id);
@@ -410,12 +435,34 @@ export default function TabBar() {
           ))}
         </div>
       )}
-      {menu && menuTab && (
+      {menu && menuTab && menuTabGroup && (
         <div
           className="tab-menu"
           style={{ left: menu.x, top: menu.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          {/* "Others / to the right / to the left" stay inside this
+              connection: the header says which one. */}
+          <div className="tab-menu-label conn" style={{ "--conn": connColor(menuTabGroup.profile) } as CSSProperties}>
+            <span className="tab-group-dot" />
+            {menuTabGroup.profile?.name ?? t("no profile")}
+          </div>
+          <MenuItem
+            label={t("Close")}
+            hint={menuTab.pinned ? undefined : keyHint("tab.close")}
+            ids={menuTab.running ? [] : [menuTab.id]}
+            onPick={closeMenu}
+          />
+          <MenuItem label={t("Close others")} ids={closableNear([menuTab.id], "others")} onPick={closeMenu} />
+          <MenuItem label={t("Close to the right")} ids={closableNear([menuTab.id], "right")} onPick={closeMenu} />
+          <MenuItem label={t("Close to the left")} ids={closableNear([menuTab.id], "left")} onPick={closeMenu} />
+          <div className="tab-menu-sep" />
+          <MenuItem
+            label={t("Close all tabs, of every connection")}
+            ids={closableInGroups(menuTabGroup.gid, "all")}
+            onPick={closeMenu}
+          />
+          <div className="tab-menu-sep" />
           <button
             className="tab-menu-item"
             onClick={() => {
@@ -423,11 +470,10 @@ export default function TabBar() {
               setMenu(null);
             }}
           >
-            {menuTab.pinned ? t("Unpin") : t("Pin")}
+            {menuTab.pinned ? t("Unpin tab") : t("Pin tab (it can't be closed by mistake)")}
           </button>
           {menuTab.kind === "sql" && (
             <>
-              <div className="tab-menu-sep" />
               <button
                 className="tab-menu-item"
                 onClick={() => {
@@ -451,48 +497,6 @@ export default function TabBar() {
               )}
             </>
           )}
-          <div className="tab-menu-sep" />
-          <button
-            className="tab-menu-item"
-            disabled={menuTab.running}
-            onClick={() => {
-              void closeTabsGuarded([menuTab.id]);
-              setMenu(null);
-            }}
-          >
-            {t("Close")}
-            {!menuTab.pinned && <span className="tab-menu-key">{keyHint("tab.close")}</span>}
-          </button>
-          <button
-            className="tab-menu-item"
-            disabled={tabs.filter((x) => x.id !== menuTab.id && !x.pinned && !x.running).length === 0}
-            onClick={() => {
-              closeOthers(menuTab.id);
-              setMenu(null);
-            }}
-          >
-            {t("Close others")}
-          </button>
-          <button
-            className="tab-menu-item"
-            disabled={countToSide(menuTab.id, "right") === 0}
-            onClick={() => {
-              closeToSide(menuTab.id, "right");
-              setMenu(null);
-            }}
-          >
-            {t("Close tabs to the right")}
-          </button>
-          <button
-            className="tab-menu-item"
-            disabled={countToSide(menuTab.id, "left") === 0}
-            onClick={() => {
-              closeToSide(menuTab.id, "left");
-              setMenu(null);
-            }}
-          >
-            {t("Close tabs to the left")}
-          </button>
         </div>
       )}
       {menu && menuGroup && (
@@ -501,39 +505,26 @@ export default function TabBar() {
           style={{ left: menu.x, top: menu.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
-          <button
-            className="tab-menu-item"
-            disabled={groupClosable === 0}
-            onClick={() => {
-              closeGroupTabs(menuGroup.gid);
-              setMenu(null);
-            }}
-          >
-            {t("Close the connection's tabs")}
-          </button>
-          <div className="tab-menu-sep" />
-          {(
-            [
-              ["others", t("Close others")],
-              ["right", t("Close tabs to the right")],
-              ["left", t("Close tabs to the left")],
-            ] as const
-          ).map(([side, label]) => {
-            const ids = groupSideIds(menuGroup.gid, side);
-            return (
-              <button
-                key={side}
-                className="tab-menu-item"
-                disabled={ids.length === 0}
-                onClick={() => {
-                  void closeTabsGuarded(ids);
-                  setMenu(null);
-                }}
-              >
-                {label}
-              </button>
-            );
-          })}
+          <MenuItem
+            label={t("Close this connection's tabs")}
+            ids={closableInGroups(menuGroup.gid, "mine")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the other connections' tabs")}
+            ids={closableInGroups(menuGroup.gid, "others")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the tabs of the connections to the right")}
+            ids={closableInGroups(menuGroup.gid, "right")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the tabs of the connections to the left")}
+            ids={closableInGroups(menuGroup.gid, "left")}
+            onPick={closeMenu}
+          />
         </div>
       )}
       {menuDb && dbGroup && (
@@ -542,6 +533,10 @@ export default function TabBar() {
           style={{ left: menuDb.x, top: menuDb.y }}
           onMouseDown={(e) => e.stopPropagation()}
         >
+          <div className="tab-menu-label conn" style={{ "--conn": connColor(dbGroup.profile) } as CSSProperties}>
+            <span className="tab-group-dot" />
+            {dbGroup.profile?.name ?? t("no profile")} · {menuDb.db}
+          </div>
           <button
             className="tab-menu-item"
             disabled={!dbGroup.conn}
@@ -553,19 +548,47 @@ export default function TabBar() {
             {t("New query on this database")}
           </button>
           <div className="tab-menu-sep" />
-          <button
-            className="tab-menu-item"
-            disabled={dbClosable.length === 0}
-            onClick={() => {
-              void closeTabsGuarded(dbClosable);
-              setMenu(null);
-            }}
-          >
-            {t("Close the database's tabs")}
-          </button>
+          <MenuItem
+            label={t("Close the database's tabs")}
+            ids={dbTabs.filter((tab) => !tab.pinned && !tab.running).map((tab) => tab.id)}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close the other databases' tabs")}
+            ids={closableNear(dbTabs.map((tab) => tab.id), "others")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close to the right")}
+            ids={closableNear(dbTabs.map((tab) => tab.id), "right")}
+            onPick={closeMenu}
+          />
+          <MenuItem
+            label={t("Close to the left")}
+            ids={closableNear(dbTabs.map((tab) => tab.id), "left")}
+            onPick={closeMenu}
+          />
         </div>
       )}
     </div>
+  );
+}
+
+/// A closing entry of a context menu: disabled when there is nothing to
+/// close, so the user sees at once that it would do nothing.
+function MenuItem({ label, hint, ids, onPick }: { label: string; hint?: string; ids: string[]; onPick: () => void }) {
+  return (
+    <button
+      className="tab-menu-item"
+      disabled={ids.length === 0}
+      onClick={() => {
+        void closeTabsGuarded(ids);
+        onPick();
+      }}
+    >
+      {label}
+      {hint && <span className="tab-menu-key">{hint}</span>}
+    </button>
   );
 }
 
@@ -621,9 +644,11 @@ function Tab({
   active,
   context,
   style,
+  width,
   dragging,
   drop,
   onMenu,
+  onClose,
   onPointerDown,
   onActivate,
 }: {
@@ -633,9 +658,13 @@ function Tab({
   /// shows it, maybe shortened).
   context: string;
   style: CSSProperties;
+  /// Width frozen after a close with the mouse, until the pointer leaves
+  /// the bar.
+  width: number | undefined;
   dragging: boolean;
   drop: "before" | "after" | null;
   onMenu: (e: React.MouseEvent) => void;
+  onClose: () => void;
   onPointerDown: (e: React.PointerEvent) => void;
   onActivate: () => void;
 }) {
@@ -657,13 +686,13 @@ function Tab({
         (dragging ? " dragging" : "") +
         (drop ? ` drop-${drop}` : "")
       }
-      style={style}
+      style={width === undefined ? style : { ...style, flex: "none", boxSizing: "border-box", width, minWidth: width, maxWidth: width }}
       onPointerDown={onPointerDown}
       onClick={onActivate}
       onDoubleClick={() => makePermanent(tab.id)}
       onContextMenu={onMenu}
       onAuxClick={(e) => {
-        if (e.button === 1 && !tab.pinned) void closeTabsGuarded([tab.id]);
+        if (e.button === 1 && !tab.pinned) onClose();
       }}
       title={
         tab.kind === "table" && tab.table
@@ -698,7 +727,7 @@ function Tab({
           title={withKey(t("Close"), "tab.close")}
           onClick={(e) => {
             e.stopPropagation();
-            void closeTabsGuarded([tab.id]);
+            onClose();
           }}
         >
           <IconX />

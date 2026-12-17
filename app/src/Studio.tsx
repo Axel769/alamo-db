@@ -56,6 +56,8 @@ import { dropCache } from "./rowCache";
 import { connForDatabase } from "./databases";
 import { asErrorOut } from "./errors";
 import { locale, t, tMsg, useLang } from "./i18n";
+import { useCopy } from "./copy";
+import { toDelimited } from "./delimited";
 import {
   closeLoss,
   closeTabsGuarded,
@@ -73,7 +75,7 @@ import {
   scheduleAutosave,
   unregisterEditor,
 } from "./tabs";
-import { IconChevronDown, IconChevronUp, IconDatabase, IconExport, IconFormat, IconPin, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
+import { IconChevronDown, IconChevronUp, IconCopy, IconDatabase, IconExport, IconFormat, IconPin, IconPlay, IconPlug, IconPlus, IconSearch, IconSettings, IconStop, IconX } from "./icons";
 import { connColor } from "./connColor";
 import logoUrl from "../src-tauri/icons/icon.png";
 import DbPicker from "./DbPicker";
@@ -2443,44 +2445,71 @@ function fmtElapsed(ms: number): string {
 function ScriptPane({ tab, onSelect }: { tab: TabUi; onSelect: (i: number) => void }) {
   // Direct export of a script (§5): every file is in the same new folder.
   const files = tab.statements.flatMap((st) => (st.outcome?.kind === "exported" ? [st.outcome.path] : []));
+  const copied = useCopy(tab.execSql);
   return (
-    <div className="structure-pane">
-      {files.length > 0 && (
-        <div className="banner ok">
-          {t("{n} files written to", { n: files.length })}{" "}
-          <span className="mono">{files[0].replace(/[\\/][^\\/]*$/, "")}</span>
-        </div>
-      )}
-      <table className="structure-table script-table">
-        <thead>
-          <tr>
-            <th>#</th>
-            <th>Statement</th>
-            <th>{t("Outcome")}</th>
-            <th>{t("Time")}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {tab.statements.map((st, i) => {
-            const own = ownsTab(st);
-            return (
-              <tr
-                key={i}
-                className={(own ? "clickable" : "") + badgeClass(st)}
-                onClick={own ? () => onSelect(i) : undefined}
-                title={own ? t("Open this statement's tab") : stmtSnippet(tab.execSql, tab.statements, i, 400)}
-              >
-                <td className="num">{i + 1}</td>
-                <td className="mono">{stmtSnippet(tab.execSql, tab.statements, i, 90)}</td>
-                <td className={st.outcome || st.running ? "" : "muted"}>{stmtOutcome(st)}</td>
-                <td className="num">{fmtElapsed(st.elapsedMs)}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
+    <>
+      <div className="result-bar">
+        <span className="spacer" />
+        <button
+          className="btn small"
+          disabled={tab.running}
+          title={copied.error ?? t("Copy the outcome of every statement, tab-separated (pastes into a spreadsheet)")}
+          onClick={() => copied.copy(scriptTable(tab))}
+        >
+          <IconCopy />
+          {copied.label(t("Copy"))}
+        </button>
+      </div>
+      <div className="structure-pane">
+        {files.length > 0 && (
+          <div className="banner ok">
+            {t("{n} files written to", { n: files.length })}{" "}
+            <span className="mono">{files[0].replace(/[\\/][^\\/]*$/, "")}</span>
+          </div>
+        )}
+        <table className="structure-table script-table">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Statement</th>
+              <th>{t("Outcome")}</th>
+              <th>{t("Time")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tab.statements.map((st, i) => {
+              const own = ownsTab(st);
+              return (
+                <tr
+                  key={i}
+                  className={(own ? "clickable" : "") + badgeClass(st)}
+                  onClick={own ? () => onSelect(i) : undefined}
+                  title={own ? t("Open this statement's tab") : stmtSnippet(tab.execSql, tab.statements, i, 400)}
+                >
+                  <td className="num">{i + 1}</td>
+                  <td className="mono">{stmtSnippet(tab.execSql, tab.statements, i, 90)}</td>
+                  <td className={st.outcome || st.running ? "" : "muted"}>{stmtOutcome(st)}</td>
+                  <td className="num">{fmtElapsed(st.elapsedMs)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
   );
+}
+
+/// The "Script" table as tab-separated text, header included: the whole
+/// statement on one line and, for a failed one, the server's message.
+function scriptTable(tab: TabUi): string {
+  const rows = tab.statements.map((st, i) => [
+    String(i + 1),
+    stmtSnippet(tab.execSql, tab.statements, i, Infinity),
+    st.outcome?.kind === "failed" ? `${t("Error")}: ${st.outcome.error.message}` : stmtOutcome(st),
+    fmtElapsed(st.elapsedMs),
+  ]);
+  return toDelimited([["#", "Statement", t("Outcome"), t("Time")], ...rows]);
 }
 
 /// "Export all" of a script with at least two result sets: every result in
