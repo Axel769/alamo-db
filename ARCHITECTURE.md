@@ -927,6 +927,7 @@ editor) in the same strip, differentiated by icon.
   label's on whole connections. For five days the tab's menu stayed inside its connection: with
   several connections open, emptying the bar took one menu per connection. The guard against
   closing too much is the unsaved-work question, the pin and the running tabs being spared.
+  The × on a database marker is that menu's "Close the database's tabs", in one click.
 
 ##### Rejected alternative: two separate rows
 

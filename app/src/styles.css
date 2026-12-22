@@ -4777,6 +4777,12 @@ select:focus-visible {
   background: var(--ui-hover);
 }
 
+.tab-close:disabled {
+  background: none;
+  opacity: 0.35;
+  cursor: default;
+}
+
 .tab-new {
   display: inline-flex;
   align-items: center;
@@ -5473,22 +5479,19 @@ select:focus-visible {
 }
 
 /* Database (schema on PG) marker: opens every run of adjacent tabs on the
-   same database; a click shows the database's tables. Not a tab: no
-   stripe, a faint tint of the connection. */
+   same database; a click shows the database's tables, the × closes its
+   tabs. Not a tab: no stripe, a faint tint of the connection. */
 .tab-db {
   display: flex;
   align-items: center;
   flex: none;
-  gap: 5px;
   max-width: 200px;
-  padding: 0 9px 0 8px;
+  padding-right: 6px;
   font-family: ui-monospace, SFMono-Regular, monospace;
   font-size: var(--text-xs);
   color: var(--cell-fg);
   background: color-mix(in oklab, var(--conn) 6%, var(--cell-header-bg));
   white-space: nowrap;
-  border: none;
-  cursor: pointer;
   /* Pinned beside the label (pinMarkers), the run's tabs slide below it:
      opaque background, above the tabs, under the labels. */
   position: relative;
@@ -5504,6 +5507,21 @@ select:focus-visible {
     3px 0 0 var(--cell-header-bg),
     4px 0 0 var(--cell-border),
     7px 0 6px -4px rgb(0 0 0 / 0.25);
+}
+
+/* The name, all of the marker but the ×. */
+.tab-db-open {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 5px;
+  min-width: 0;
+  padding: 0 4px 0 8px;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
 }
 
 .tab-db svg.lucide {

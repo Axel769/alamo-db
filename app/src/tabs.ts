@@ -556,12 +556,17 @@ export async function closeTabsGuarded(ids: string[]): Promise<void> {
   for (const id of ids) closeTab(id);
 }
 
+/// Of these tabs, the ones a closing command for several tabs may close:
+/// spares the pinned ones and those executing, because an execution occupies
+/// its connection and must be cancelled first.
+export function closable(tabs: TabUi[]): string[] {
+  return tabs.filter((t) => !t.pinned && !t.running).map((t) => t.id);
+}
+
 /// What the closing entries of a tab's menu close (§9.5): the whole bar,
 /// across connections. Closing inside one connection or one database is the
 /// job of their label and marker (`closableInGroups`, `closableNear`).
-/// Spares the pinned ones and those executing: an execution occupies its
-/// connection and must be cancelled first. `tabs` in the store is in bar
-/// order.
+/// `tabs` in the store is in bar order.
 export function closableInBar(id: string, which: "others" | "left" | "right" | "all"): string[] {
   const tabs = useStore.getState().tabs;
   const at = tabs.findIndex((t) => t.id === id);
@@ -574,12 +579,12 @@ export function closableInBar(id: string, which: "others" | "left" | "right" | "
         : which === "right"
           ? tabs.slice(at + 1)
           : tabs.slice(0, at);
-  return picked.filter((t) => !t.pinned && !t.running).map((t) => t.id);
+  return closable(picked);
 }
 
 /// What "close the others / to the right / to the left" close from the menu
 /// of a database marker (§9.5): `ids` is the run of the database's tabs,
-/// all in one connection group. Only tabs of that group. Same exemptions.
+/// all in one connection group. Only tabs of that group.
 export function closableNear(ids: string[], which: "others" | "left" | "right"): string[] {
   const tabs = useStore.getState().tabs;
   const mine = tabs.filter((t) => ids.includes(t.id));
@@ -593,13 +598,13 @@ export function closableNear(ids: string[], which: "others" | "left" | "right"):
       : which === "right"
         ? peers.slice(last + 1)
         : peers.slice(0, first);
-  return picked.filter((t) => !t.pinned && !t.running).map((t) => t.id);
+  return closable(picked);
 }
 
 /// Tabs a connection's label closes: its own ("mine"), those of every
 /// other connection ("others"), of the connections after or before it in
 /// the bar ("right", "left": `groupOrder`, as the bar draws them, its own
-/// excluded). The connections stay open. Same exemptions.
+/// excluded). The connections stay open.
 export function closableInGroups(gid: number, which: "mine" | "others" | "right" | "left"): string[] {
   const s = useStore.getState();
   const at = s.groupOrder.indexOf(gid);
@@ -616,7 +621,7 @@ export function closableInGroups(gid: number, which: "mine" | "others" | "right"
         return j >= 0 && j < at;
     }
   };
-  return s.tabs.filter((t) => pick(tabGroup(t)) && !t.pinned && !t.running).map((t) => t.id);
+  return closable(s.tabs.filter((t) => pick(tabGroup(t))));
 }
 
 /// Ctrl+Tab: MRU, not positional (§9.5). `Ctrl+PgUp/PgDn` do the
