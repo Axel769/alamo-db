@@ -11,7 +11,7 @@ export type Settings = {
     editor_font_size: number;
     grid_font: string;
     grid_font_size: number;
-    grid_density: "compact" | "comfortable";
+    grid_density: "dense" | "compact" | "comfortable";
     high_contrast_grid: boolean;
     highlight_equal_values: boolean;
   };
@@ -84,7 +84,7 @@ export type SettingValues = {
   "appearance.editor_font_size": number;
   "appearance.grid_font": string;
   "appearance.grid_font_size": number;
-  "appearance.grid_density": "compact" | "comfortable";
+  "appearance.grid_density": "dense" | "compact" | "comfortable";
   "appearance.high_contrast_grid": boolean;
   "appearance.highlight_equal_values": boolean;
   "editor.autocomplete": boolean;
@@ -165,7 +165,7 @@ export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "appearance.editor_font_size", category: "appearance", kind: { kind: "int", min: 9, max: 32 }, label: "Editor text size (px)", help: "" },
   { key: "appearance.grid_font", category: "appearance", kind: { kind: "str" }, label: "Grid font", help: "" },
   { key: "appearance.grid_font_size", category: "appearance", kind: { kind: "int", min: 9, max: 24 }, label: "Grid text size (px)", help: "" },
-  { key: "appearance.grid_density", category: "appearance", kind: { kind: "enum", values: ["compact", "comfortable"], labels: ["Compact (26 px rows)", "Comfortable (30 px rows)"] }, label: "Grid density", help: "" },
+  { key: "appearance.grid_density", category: "appearance", kind: { kind: "enum", values: ["dense", "compact", "comfortable"], labels: ["Dense (22 px rows)", "Compact (26 px rows)", "Comfortable (30 px rows)"] }, label: "Grid density", help: "" },
   { key: "appearance.high_contrast_grid", category: "appearance", kind: { kind: "bool" }, label: "High-contrast grid lines", help: "" },
   { key: "appearance.highlight_equal_values", category: "appearance", kind: { kind: "bool" }, label: "Highlight equal values in the column", help: "Clicking a cell tints the other cells of its column with the same value." },
   { key: "editor.autocomplete", category: "editor", kind: { kind: "bool" }, label: "Autocomplete while typing", help: "" },
@@ -216,10 +216,10 @@ export const SETTING_DEFS: readonly SettingDef[] = [
 export const DEFAULTS: Settings = {
   "appearance": {
     "editor_font": "ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace",
-    "editor_font_size": 14,
-    "grid_density": "compact",
+    "editor_font_size": 13,
+    "grid_density": "dense",
     "grid_font": "ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', monospace",
-    "grid_font_size": 13,
+    "grid_font_size": 12,
     "high_contrast_grid": false,
     "highlight_equal_values": true,
     "language": "it",

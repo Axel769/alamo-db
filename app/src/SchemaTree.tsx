@@ -51,9 +51,9 @@ import { connColor } from "./connColor";
 import { dbHasFavs, Favs, FavStar, scopeFavs, useFavorites } from "./favorites";
 import { VirtualRows } from "./virtualRows";
 
-/// Height of a tree row before it is measured (`.tree-node`: 12.5 px font,
-/// 2 px of padding each side).
-const ROW_HEIGHT = 19;
+/// Height of a tree row before it is measured (`.tree-node`: 12 px font,
+/// 1 px of padding each side).
+const ROW_HEIGHT = 17;
 const relKey = (r: RelationOut) => r.name;
 
 /// "Favorites only": local preference, remembered across launches.

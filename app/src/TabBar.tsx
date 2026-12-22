@@ -33,6 +33,7 @@ import {
 import { revealFile, saveTabFile } from "./sqlFiles";
 import { IconChevronDown, IconDb, IconPin, IconPlus, IconSql, IconTable, IconX } from "./icons";
 import { connColor } from "./connColor";
+import { ProdTag } from "./ProdTag";
 import { scopeFavs, useFavorites } from "./favorites";
 
 // Context menu: on a tab (close / others / to the left / to the right / all,
@@ -336,7 +337,7 @@ export default function TabBar() {
                 // The label is cut at 260 px: the whole name first.
                 title={`${profile?.name ?? t("no profile")}\n${
                   conn
-                    ? `${profile?.username}@${profile?.host}:${profile?.port} — ${t("databases and tables of the connection")}`
+                    ? `${profile ? engineShortName(profile.dialect) : ""} · ${profile?.username}@${profile?.host}:${profile?.port} — ${t("databases and tables of the connection")}`
                     : t("Connection closed: its tabs remain, disconnected")
                 }`}
                 onClick={() =>
@@ -345,16 +346,11 @@ export default function TabBar() {
                 onContextMenu={(e) => setMenu({ gid: g.gid, ...menuAt(e) })}
               >
                 <span className="tab-group-dot" />
-                <span className="tab-text">
-                  <span className="tab-title" dir="auto">
-                    {profile?.name ?? t("no profile")}
-                  </span>
-                  <span className="tab-sub">
-                    {profile ? engineShortName(profile.dialect) : ""}
-                    {profile?.is_production ? " · PROD" : ""}
-                    {!conn ? " · " + t("disconnected") : ""}
-                  </span>
+                <span className="tab-title" dir="auto">
+                  {profile?.name ?? t("no profile")}
                 </span>
+                {profile?.is_production && <ProdTag />}
+                {!conn && <span className="tab-sub">{t("disconnected")}</span>}
               </button>
               {g.tabs.map((tab, i) => (
                 <Fragment key={tab.id}>

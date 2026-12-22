@@ -1073,6 +1073,7 @@ const IT: Record<string, string> = {
   "Grid font": "Font della griglia",
   "Grid text size (px)": "Dimensione testo griglia (px)",
   "Grid density": "Densità della griglia",
+  "Dense (22 px rows)": "Densa (righe da 22 px)",
   "Compact (26 px rows)": "Compatta (righe da 26 px)",
   "Comfortable (30 px rows)": "Comoda (righe da 30 px)",
   "High-contrast grid lines": "Linee della griglia ad alto contrasto",

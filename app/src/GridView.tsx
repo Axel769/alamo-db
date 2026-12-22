@@ -25,11 +25,10 @@ import { pasteValues, separatorOf, toDelimited } from "./delimited";
 import { tokens } from "./theme";
 import { useSettings } from "./settings";
 import { clampText, DataSettings, displayText, isLong, nullText } from "./display";
-import { gridFont, gridRowHeight } from "./appearance";
+import { gridFont, gridHeaderHeight, gridRowHeight } from "./appearance";
 import { isMac, isSelectAll, isTextField, keyHint, selectAllScope, useAction } from "./keymap";
 import { ExportDialog } from "./ExportDialog";
 
-const HEADER_HEIGHT = 28;
 /// Right end of the header that sorts (the arrows): a click
 /// there sorts, a click on the rest of the header selects the column.
 const SORT_ZONE = 24;
@@ -276,6 +275,7 @@ export default function GridView({
   const appearance = useSettings((s) => s.settings.appearance);
   const settings = useSettings((s) => s.settings);
   const rowHeight = gridRowHeight(settings);
+  const headerHeight = gridHeaderHeight(settings);
   const font = `${appearance.grid_font_size}px ${gridFont(settings)}`;
   // Data settings (§8.2, §16): the drawn text only; `loc` follows the UI
   // language. A change re-creates the cell memo: nothing is fetched again.
@@ -663,7 +663,7 @@ export default function GridView({
     const cell = selection.current?.cell;
     if (height >= was || !cell) return;
     const top = regionRef.current.y;
-    const rowsBefore = Math.floor((was - HEADER_HEIGHT) / rowHeight);
+    const rowsBefore = Math.floor((was - headerHeight) / rowHeight);
     if (cell[1] < top || cell[1] >= top + rowsBefore) return;
     requestAnimationFrame(() => gridRef.current?.scrollTo(cell[0], cell[1], "vertical"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1413,7 +1413,7 @@ export default function GridView({
           openHeaderMenu(col, e.bounds);
         }}
         rowHeight={rowHeight}
-        headerHeight={HEADER_HEIGHT}
+        headerHeight={headerHeight}
         smoothScrollX
         smoothScrollY
         // "clickable-number": same row number, but the click selects the

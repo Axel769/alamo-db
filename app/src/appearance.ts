@@ -15,7 +15,12 @@ export function gridFont(s: Settings): string {
 
 /// Row height of the grid for the chosen density (§9.6.2 presets).
 export function gridRowHeight(s: Settings): number {
-  return s.appearance.grid_density === "comfortable" ? 30 : 26;
+  return { dense: 22, compact: 26, comfortable: 30 }[s.appearance.grid_density];
+}
+
+/// Height of the grid's column names: a little more than a row.
+export function gridHeaderHeight(s: Settings): number {
+  return gridRowHeight(s) + 2;
 }
 
 /// Writes the interface text size on <html>: the CSS sizes (`--text-*`,

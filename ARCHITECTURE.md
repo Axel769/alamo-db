@@ -1452,9 +1452,9 @@ are distinguished from each other, nor the fatigue in aggregate. These remain to
 |---|---|
 | Grid and SQL editor | **Monospace on all cells** |
 | Chrome (tabs, tree, dialogs, menus) | **Bundled Inter** — identical rendering on Windows and macOS |
-| Default density | **Compact 26px** (presets: 26 / 30 / 36) |
-| Cell text size | **13px, independent of density and adjustable** |
-| SQL editor text size | 14px |
+| Default density | **Dense 22px** (presets: 22 / 26 / 30), header 2px more — 26px until 2026-12-22 |
+| Cell text size | **12px, independent of density and adjustable** — 13px until 2026-12-22 |
+| SQL editor text size | 13px — 14px until 2026-12-22 |
 
 **Interface text** (2026-12-22): one setting, `appearance.ui_font_size` (12px, 11–16), and five
 sizes derived from it in `tokens.css` (`--text-xs` … `--text-xl`: whole pixels, never under 10).
@@ -1462,6 +1462,11 @@ The style sheet had 14 different pixel sizes, which no setting could move. No si
 pixels any more, except for the two 9px glyphs, which are marks and not text. The page zoom of
 the webview was rejected: it scales the canvas grid and the editor too, which have their own
 settings, and gives back in padding what it saves in text.
+
+**Denser by default** (2026-12-22, real use): people who work in this kind of tool all day
+want more rows and more names on screen, and find the larger sizes in Settings if they need
+them. The tab bar went from 40 to 32px with the connection label on one line (name, then prod
+or disconnected when it applies; the engine is in the tooltip).
 
 **Why the text size is separate from density:** density serves those who want more rows on
 screen, text size serves those who do not see well. Two different needs, two different controls.

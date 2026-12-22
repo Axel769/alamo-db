@@ -15,7 +15,8 @@ Before launching "Release (alpha)": bump `version` in
 
 - Tab bar: the right-click menu of a tab has a new order and new entries. "Close others", "Close to the left", "Close to the right" and "Close all" now act on the whole bar, on the tabs of every connection; pinned tabs and those running a query stay open. To close the tabs of one connection or one database only, right-click its name in the bar. A table tab can copy the table's name and add it to the favorites; a query tab can open a new query on the same database and, with a file, copy the file's path.
 - Tab bar: ⌘1 to ⌘8 (Ctrl+1 to Ctrl+8 on Windows and Linux) go to the tab at that place, counted from the left across the connections; ⌘9 goes to the last one. The tooltip of a tab shows its shortcut, and all of them can be changed in Settings, Shortcuts.
-- Interface: the text of tabs, tree, menus and dialogs is one pixel smaller, and its size can be chosen in Settings, Appearance ("Interface text size", 11 to 16). Set it to 13 for the previous size.
+- Interface: the text of tabs, tree, menus and dialogs is one pixel smaller, and its size can be chosen in Settings, Appearance ("Interface text size", 11 to 16).
+- More data on screen: the grid has rows of 22 pixels instead of 26 with 12 pixel text, the SQL editor uses 13 pixel text, and the tab bar, the status bar and the rows of the schema tree are lower. The connection's name in the tab bar is on one line; the engine is in its tooltip. If you never changed these settings the new sizes apply by themselves; for the previous ones, in Settings, Appearance: interface 13, editor 14, grid 13, density "Compact (26 px rows)".
 
 ## [0.1.0-alpha.24] - 2026-12-17
 

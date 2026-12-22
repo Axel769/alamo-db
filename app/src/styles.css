@@ -670,7 +670,7 @@ body,
      count and the star; the <button> rows were already border-box. */
   box-sizing: border-box;
   width: 100%;
-  padding: 2px 8px;
+  padding: 1px 8px;
   border: none;
   background: none;
   font: inherit;
@@ -1052,7 +1052,7 @@ body,
   line-height: 1.15;
 }
 
-/* Database/schema the tab works on. */
+/* State of a connection label ("disconnected"), after its name. */
 .tab-sub {
   font-family: ui-monospace, monospace;
   font-size: var(--text-xs);
@@ -1152,7 +1152,7 @@ body,
 }
 
 /* Tab title cut in the middle (titleParts): the head gives way first, down
-   to a lone "…" (Inter's is 6.8px at 13px); only then the tail is cut at the
+   to a lone "…" (Inter's is about half an em); only then the tail is cut at the
    end. At the floor this leaves "…routes", not "gt_ro…". */
 .tab .tab-title {
   display: flex;
@@ -4542,6 +4542,8 @@ ul.transfer-hint {
 
 .form-sections {
   display: flex;
+  /* A large interface text (§9.6.2) takes a second line, not the edge. */
+  flex-wrap: wrap;
   gap: 2px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--cell-border);
@@ -5266,7 +5268,7 @@ select:focus-visible {
 }
 
 .tabbar {
-  height: 40px;
+  height: 32px;
   padding: 0 6px 0 0;
   gap: 3px;
   align-items: stretch;
@@ -5274,11 +5276,6 @@ select:focus-visible {
 
 /* Tabs are pills raised from the strip; the connection labels and the
    database markers (further down) are full-height blocks. */
-.tab,
-.tab-new {
-  margin-top: 6px;
-}
-
 .tab,
 .tab-group {
   position: relative;
@@ -5300,12 +5297,11 @@ select:focus-visible {
 
 /* Full bar (§9.5): the tabs shrink, the title cut with "…", down to a
    floor where icon, the last word of a name of about eight letters
-   ("…services") and × still fit (106px of content, 127 with the padding);
-   past it the strip scrolls. The active tab shrinks too: if it stayed whole, every click
+   ("…services": 4.7em) and × still fit; past it the strip scrolls. The active tab shrinks too: if it stayed whole, every click
    would push its neighbors around. The ▾ list has the full names. */
 .tab {
   flex: 0 1 auto;
-  min-width: 106px;
+  min-width: calc(46px + 4.7em);
 }
 
 /* A title under the floor ("SQL 3", `.short` from the TabBar) gets a tab
@@ -5335,17 +5331,11 @@ select:focus-visible {
   position: absolute;
   left: 10px;
   right: 10px;
-  top: 4px;
+  top: 3px;
   height: 3px;
   border-radius: 2px;
   background: var(--conn, var(--cell-border));
   opacity: 0.5;
-}
-
-/* The label is full height: the bar sits higher and the two text lines
-   are pushed under it, otherwise it was painted over the ascenders. */
-.tab-group::before {
-  top: 5px;
 }
 
 .tab.active {
@@ -5393,10 +5383,6 @@ select:focus-visible {
   color: color-mix(in oklab, var(--cell-muted-fg) 85%, var(--cell-header-bg));
 }
 
-.tab:not(.active) .tab-sub {
-  color: color-mix(in oklab, var(--cell-muted-fg) 70%, var(--cell-header-bg));
-}
-
 .tab:not(.active):hover .tab-title {
   color: var(--cell-fg);
 }
@@ -5434,15 +5420,23 @@ select:focus-visible {
   z-index: 2;
   gap: 8px;
   max-width: 260px;
-  padding: 8px 14px 0 12px;
+  padding: 0 12px;
   font-size: var(--text-md);
   font-weight: 400;
   text-align: left;
   background: color-mix(in oklab, var(--conn) 13%, var(--cell-header-bg));
 }
 
+/* A long name gives way, never the dot, the prod tag or the state. */
 .tab-group .tab-title {
+  min-width: 0;
   font-weight: 700;
+}
+
+.tab-group .tab-group-dot,
+.tab-group .prod-tag,
+.tab-group .tab-sub {
+  flex: none;
 }
 
 /* Production label: red bar and dot whatever the profile colour, red name. */
@@ -5539,7 +5533,7 @@ select:focus-visible {
 /* ---- status bar */
 .statusbar {
   align-items: center;
-  height: 28px;
+  height: 24px;
   box-sizing: border-box;
   padding: 0 12px;
   font-size: var(--text-sm);
@@ -5552,7 +5546,7 @@ select:focus-visible {
 
 /* ---- mock title bar: commands in the center, connection on the right */
 .toolbar {
-  min-height: 44px;
+  min-height: 38px;
   box-sizing: border-box;
   gap: 10px;
   padding: 0 12px;
