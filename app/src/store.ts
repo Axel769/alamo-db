@@ -141,7 +141,7 @@ export function profileConns(conns: ConnUi[]): ConnUi[] {
 
 /// Database of the profile's connection on PG: without one in the profile,
 /// PG connects to the user's namesake.
-export function profileDatabase(conn: ConnUi): string {
+export function profileDatabase(conn: Pick<ConnUi, "profile">): string {
   return conn.profile.database.trim() || conn.profile.username;
 }
 

@@ -11,14 +11,15 @@
 // others" from the context menu. Drag to reorder, inside the connection
 // group.
 import { useQuery } from "@tanstack/react-query";
-import { CSSProperties, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CSSProperties, Fragment, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "./i18n";
 import { keyHint, withKey } from "./keymap";
 import { canSwitchDb, engineShortName } from "./engines";
 import { ipc } from "./ipc";
-import { ConnUi, tabDatabase, tabGroup, TabUi, useStore } from "./store";
+import { ConnUi, isNewTable, profileDatabase, tabDatabase, tabGroup, TabUi, useStore } from "./store";
 import {
   activateTab,
+  closableInBar,
   closableInGroups,
   closableNear,
   closeTabsGuarded,
@@ -32,9 +33,10 @@ import {
 import { revealFile, saveTabFile } from "./sqlFiles";
 import { IconChevronDown, IconDb, IconPin, IconPlus, IconSql, IconTable, IconX } from "./icons";
 import { connColor } from "./connColor";
+import { scopeFavs, useFavorites } from "./favorites";
 
-// Context menu: on a tab (close / others / to the right / to the left,
-// inside its connection; then all; then pin and file), on the connection
+// Context menu: on a tab (close / others / to the left / to the right / all,
+// across the whole bar; then its table or its file; then pin), on the connection
 // label (close its tabs / the other connections' / those of the
 // connections to the right or to the left), or on a database
 // marker (new query on it / close its tabs, the other databases', those to
@@ -436,75 +438,18 @@ export default function TabBar() {
         </div>
       )}
       {menu && menuTab && menuTabGroup && (
-        <div
-          className="tab-menu"
-          style={{ left: menu.x, top: menu.y }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {/* "Others / to the right / to the left" stay inside this
-              connection: the header says which one. */}
-          <div className="tab-menu-label conn" style={{ "--conn": connColor(menuTabGroup.profile) } as CSSProperties}>
-            <span className="tab-group-dot" />
-            {menuTabGroup.profile?.name ?? t("no profile")}
-          </div>
-          <MenuItem
-            label={t("Close")}
-            hint={menuTab.pinned ? undefined : keyHint("tab.close")}
-            ids={menuTab.running ? [] : [menuTab.id]}
-            onPick={closeMenu}
-          />
-          <MenuItem label={t("Close others")} ids={closableNear([menuTab.id], "others")} onPick={closeMenu} />
-          <MenuItem label={t("Close to the right")} ids={closableNear([menuTab.id], "right")} onPick={closeMenu} />
-          <MenuItem label={t("Close to the left")} ids={closableNear([menuTab.id], "left")} onPick={closeMenu} />
-          <div className="tab-menu-sep" />
-          <MenuItem
-            label={t("Close all tabs, of every connection")}
-            ids={closableInGroups(menuTabGroup.gid, "all")}
-            onPick={closeMenu}
-          />
-          <div className="tab-menu-sep" />
-          <button
-            className="tab-menu-item"
-            onClick={() => {
-              togglePin(menuTab.id);
-              setMenu(null);
-            }}
-          >
-            {menuTab.pinned ? t("Unpin tab") : t("Pin tab (it can't be closed by mistake)")}
-          </button>
-          {menuTab.kind === "sql" && (
-            <>
-              <button
-                className="tab-menu-item"
-                onClick={() => {
-                  void saveTabFile(menuTab.id, true);
-                  setMenu(null);
-                }}
-              >
-                {t("Save as…")}
-                <span className="tab-menu-key">{keyHint("file.save_as")}</span>
-              </button>
-              {menuTab.file && (
-                <button
-                  className="tab-menu-item"
-                  onClick={() => {
-                    revealFile(menuTab.file!.path);
-                    setMenu(null);
-                  }}
-                >
-                  {t("Show in folder")}
-                </button>
-              )}
-            </>
-          )}
-        </div>
+        <TabMenu
+          x={menu.x}
+          y={menu.y}
+          tab={menuTab}
+          profile={menuTabGroup.profile}
+          connId={menuTabGroup.conn?.connId ?? null}
+          context={contextOf.get(menuTab.id) ?? ""}
+          onPick={closeMenu}
+        />
       )}
       {menu && menuGroup && (
-        <div
-          className="tab-menu"
-          style={{ left: menu.x, top: menu.y }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
+        <MenuBox x={menu.x} y={menu.y}>
           <MenuItem
             label={t("Close this connection's tabs")}
             ids={closableInGroups(menuGroup.gid, "mine")}
@@ -525,14 +470,10 @@ export default function TabBar() {
             ids={closableInGroups(menuGroup.gid, "left")}
             onPick={closeMenu}
           />
-        </div>
+        </MenuBox>
       )}
       {menuDb && dbGroup && (
-        <div
-          className="tab-menu"
-          style={{ left: menuDb.x, top: menuDb.y }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
+        <MenuBox x={menuDb.x} y={menuDb.y}>
           <div className="tab-menu-label conn" style={{ "--conn": connColor(dbGroup.profile) } as CSSProperties}>
             <span className="tab-group-dot" />
             {dbGroup.profile?.name ?? t("no profile")} · {menuDb.db}
@@ -568,9 +509,108 @@ export default function TabBar() {
             ids={closableNear(dbTabs.map((tab) => tab.id), "left")}
             onPick={closeMenu}
           />
-        </div>
+        </MenuBox>
       )}
     </div>
+  );
+}
+
+/// A menu of the bar at the pointer, moved back inside the window when it
+/// would cross the right or the bottom edge.
+function MenuBox({ x, y, children }: { x: number; y: number; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [at, setAt] = useState({ x, y });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const inside = (v: number, size: number, room: number) => Math.max(4, Math.min(v, room - size - 4));
+    setAt({ x: inside(x, el.offsetWidth, window.innerWidth), y: inside(y, el.offsetHeight, window.innerHeight) });
+  }, [x, y]);
+  return (
+    <div className="tab-menu" ref={ref} style={{ left: at.x, top: at.y }} onMouseDown={(e) => e.stopPropagation()}>
+      {children}
+    </div>
+  );
+}
+
+/// Menu of a tab: the closing entries, on the whole bar; then what can be
+/// done with its table or its query; then the pin.
+function TabMenu({
+  x,
+  y,
+  tab,
+  profile,
+  connId,
+  context,
+  onPick,
+}: {
+  x: number;
+  y: number;
+  tab: TabUi;
+  profile: ConnUi["profile"] | undefined;
+  /// The profile's connection, `null` when it is closed.
+  connId: number | null;
+  /// Database/schema of the tab, "" when it has none.
+  context: string;
+  onPick: () => void;
+}) {
+  const allFavs = useFavorites(profile?.id ?? null);
+  // PG (§3.3): the stars of the server's other databases carry their name.
+  const otherDb =
+    profile && !canSwitchDb(profile.dialect) && context && context !== profileDatabase({ profile }) ? context : null;
+  const favs = scopeFavs(allFavs, otherDb);
+  const item = (label: string, run: () => void, opts: { hint?: string; disabled?: boolean } = {}) => (
+    <button
+      className="tab-menu-item"
+      disabled={opts.disabled}
+      onClick={() => {
+        run();
+        onPick();
+      }}
+    >
+      {label}
+      {opts.hint && <span className="tab-menu-key">{opts.hint}</span>}
+    </button>
+  );
+  const { table, file } = tab;
+  return (
+    <MenuBox x={x} y={y}>
+      <MenuItem
+        label={t("Close")}
+        hint={tab.pinned ? undefined : keyHint("tab.close")}
+        ids={tab.running ? [] : [tab.id]}
+        onPick={onPick}
+      />
+      <MenuItem label={t("Close others")} ids={closableInBar(tab.id, "others")} onPick={onPick} />
+      <MenuItem label={t("Close to the left")} ids={closableInBar(tab.id, "left")} onPick={onPick} />
+      <MenuItem label={t("Close to the right")} ids={closableInBar(tab.id, "right")} onPick={onPick} />
+      <div className="tab-menu-sep" />
+      <MenuItem label={t("Close all")} ids={closableInBar(tab.id, "all")} onPick={onPick} />
+      <div className="tab-menu-sep" />
+      {tab.kind === "table" && table && (
+        <>
+          {item(t("Copy table name"), () => void navigator.clipboard.writeText(table.name))}
+          {item(
+            favs?.has(table.schema, table.name) ? t("Remove from favorites") : t("Add to favorites"),
+            () => favs?.toggle(table.schema, table.name),
+            // A table being created does not exist yet.
+            { disabled: !favs || isNewTable(tab) }
+          )}
+        </>
+      )}
+      {tab.kind === "sql" && (
+        <>
+          {item(t("New query"), () => connId !== null && newSqlTabOn(connId, context || null), {
+            disabled: connId === null,
+          })}
+          {file && item(t("Show in folder"), () => revealFile(file.path))}
+          {file && item(t("Copy file path"), () => void navigator.clipboard.writeText(file.path))}
+          {item(t("Save as…"), () => void saveTabFile(tab.id, true), { hint: keyHint("file.save_as") })}
+        </>
+      )}
+      <div className="tab-menu-sep" />
+      {item(tab.pinned ? t("Unpin tab") : t("Pin tab (it can't be closed by mistake)"), () => togglePin(tab.id))}
+    </MenuBox>
   );
 }
 

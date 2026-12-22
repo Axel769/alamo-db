@@ -283,11 +283,12 @@ export function openDatabasePage(connId: number, db: string): void {
   useStore.getState().openConnPage(connId, true);
 }
 
-/// "New query on this database" from the marker's menu: a SQL tab on that
-/// connection, on that database. PG (§3.3): on that database's connection.
-export function newSqlTabOn(connId: number, db: string): void {
+/// "New query" from the menu of a tab or of a database marker: a SQL tab on
+/// that connection, on that database (`null`: none chosen yet). PG (§3.3):
+/// on that database's connection.
+export function newSqlTabOn(connId: number, db: string | null): void {
   const conn = useStore.getState().connections.find((c) => c.connId === connId);
-  if (conn?.oneDbPerConn) {
+  if (conn?.oneDbPerConn && db !== null) {
     void connForDatabase(connId, db).then((id) => {
       useStore.setState({ activeConnId: id });
       newSqlTab();
@@ -555,13 +556,30 @@ export async function closeTabsGuarded(ids: string[]): Promise<void> {
   for (const id of ids) closeTab(id);
 }
 
-/// What "close others / to the right / to the left" close from the menu of
-/// a tab or of a database marker (§9.5): `ids` is the tab, or the run of
-/// the database's tabs, all in one connection group. Only tabs of that
-/// group — the other connections are left alone, they have their own label
-/// for that. Spares the pinned ones and those executing: an execution
-/// occupies its connection and must be cancelled first. `tabs` in the
-/// store is in bar order.
+/// What the closing entries of a tab's menu close (§9.5): the whole bar,
+/// across connections. Closing inside one connection or one database is the
+/// job of their label and marker (`closableInGroups`, `closableNear`).
+/// Spares the pinned ones and those executing: an execution occupies its
+/// connection and must be cancelled first. `tabs` in the store is in bar
+/// order.
+export function closableInBar(id: string, which: "others" | "left" | "right" | "all"): string[] {
+  const tabs = useStore.getState().tabs;
+  const at = tabs.findIndex((t) => t.id === id);
+  if (at < 0) return [];
+  const picked =
+    which === "all"
+      ? tabs
+      : which === "others"
+        ? tabs.filter((t) => t.id !== id)
+        : which === "right"
+          ? tabs.slice(at + 1)
+          : tabs.slice(0, at);
+  return picked.filter((t) => !t.pinned && !t.running).map((t) => t.id);
+}
+
+/// What "close the others / to the right / to the left" close from the menu
+/// of a database marker (§9.5): `ids` is the run of the database's tabs,
+/// all in one connection group. Only tabs of that group. Same exemptions.
 export function closableNear(ids: string[], which: "others" | "left" | "right"): string[] {
   const tabs = useStore.getState().tabs;
   const mine = tabs.filter((t) => ids.includes(t.id));
@@ -581,16 +599,13 @@ export function closableNear(ids: string[], which: "others" | "left" | "right"):
 /// Tabs a connection's label closes: its own ("mine"), those of every
 /// other connection ("others"), of the connections after or before it in
 /// the bar ("right", "left": `groupOrder`, as the bar draws them, its own
-/// excluded), or the whole bar ("all"). The connections stay open. Same
-/// exemptions.
-export function closableInGroups(gid: number, which: "mine" | "others" | "right" | "left" | "all"): string[] {
+/// excluded). The connections stay open. Same exemptions.
+export function closableInGroups(gid: number, which: "mine" | "others" | "right" | "left"): string[] {
   const s = useStore.getState();
   const at = s.groupOrder.indexOf(gid);
   const pick = (g: number) => {
     const j = s.groupOrder.indexOf(g);
     switch (which) {
-      case "all":
-        return true;
       case "mine":
         return g === gid;
       case "others":

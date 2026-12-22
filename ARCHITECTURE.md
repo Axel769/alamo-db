@@ -914,6 +914,11 @@ editor) in the same strip, differentiated by icon.
   "all SQL left, all tables right" split a database in two as soon as it had both kinds.
   Connection groups keep the order they entered the bar in while they are there (an open
   connection or a tab); one that left it comes back at the end, as a new arrival.
+- **Closing from a menu has the scope of what was clicked** (2026-12-22): a tab's menu acts on
+  the whole bar (others, left, right, all), a database marker's on its connection, a connection
+  label's on whole connections. For five days the tab's menu stayed inside its connection: with
+  several connections open, emptying the bar took one menu per connection. The guard against
+  closing too much is the unsaved-work question, the pin and the running tabs being spared.
 
 ##### Rejected alternative: two separate rows
 
