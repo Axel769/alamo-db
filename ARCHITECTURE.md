@@ -467,6 +467,13 @@ first thing that can be spilled to disk.
 
 IPC sends only the prefix; `get_cell_full` reads from the arena.
 
+**A copy is never cut.** Cmd+C writes the clipboard inside the copy event, from
+the row cache, as long as every selected cell is whole there. When one is not
+(beyond the 4 KB of the window, or in a row never on screen) the missing values
+are read with `get_cells_full` and the text is written from Rust
+(`clipboard_write`): after an await the webview refuses its own clipboard. A
+later copy overtakes one still reading; a failure shows on the grid.
+
 ### 4.8 Addressing, sorting, accounting
 
 - **Global row → (chunk, offset)**: binary search on `row_starts`. Once per

@@ -17,6 +17,7 @@ Before launching "Release (alpha)": bump `version` in
 - Tab bar: ⌘1 to ⌘8 (Ctrl+1 to Ctrl+8 on Windows and Linux) go to the tab at that place, counted from the left across the connections; ⌘9 goes to the last one. The tooltip of a tab shows its shortcut, and all of them can be changed in Settings, Shortcuts.
 - Interface: the text of tabs, tree, menus and dialogs is one pixel smaller, and its size can be chosen in Settings, Appearance ("Interface text size", 11 to 16).
 - More data on screen: the grid has rows of 22 pixels instead of 26 with 12 pixel text, the SQL editor uses 13 pixel text, and the tab bar, the status bar and the rows of the schema tree are lower. The connection's name in the tab bar is on one line; the engine is in its tooltip. If you never changed these settings the new sizes apply by themselves; for the previous ones, in Settings, Appearance: interface 13, editor 14, grid 13, density "Compact (26 px rows)".
+- Grid: ⌘C (Ctrl+C) copies long values whole. Before, a value over 4 KB (a long JSON, for example) was copied cut, without a word, and rows not yet shown on screen could be copied empty. If a copy fails, the grid now says why.
 
 ## [0.1.0-alpha.24] - 2026-12-17
 

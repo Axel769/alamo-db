@@ -260,6 +260,7 @@ const IT: Record<string, string> = {
   "Rows or columns not contiguous: select a single block": "Righe o colonne non contigue: seleziona un blocco unico",
   "Copied": "Copiato",
   "Copy failed": "Copia non riuscita",
+  "Copy failed: {reason}": "Copia non riuscita: {reason}",
   "History": "Cronologia",
   "Query history": "Cronologia query",
   "Connection closed: its tabs remain, disconnected": "Connessione chiusa: le tab restano, scollegate",

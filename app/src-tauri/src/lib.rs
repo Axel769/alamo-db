@@ -3160,6 +3160,36 @@ fn get_cell_full(
     Ok(live.cell_full(row, col))
 }
 
+/// Full values of the cells `(row, column)`, in the same order: what the grid's
+/// Cmd+C did not find whole in the window (§4.7).
+#[tauri::command]
+async fn get_cells_full(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    result_id: u64,
+    cells: Vec<(u64, usize)>,
+) -> Result<Vec<Option<String>>, String> {
+    let live = state
+        .session(conn_id)?
+        .result(result_id)
+        .ok_or_else(|| format!("unknown result_id: {result_id}"))?;
+    tokio::task::spawn_blocking(move || {
+        cells
+            .into_iter()
+            .map(|(row, col)| live.cell_full(row, col))
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Text to the clipboard outside a copy event, where the webview refuses it.
+#[tauri::command]
+async fn clipboard_write(app: AppHandle, text: String) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn release_result(state: State<'_, AppState>, conn_id: u64, result_id: u64) {
     if let Ok(s) = state.session(conn_id) {
@@ -4027,6 +4057,8 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             fetch_window,
             sort_result,
             get_cell_full,
+            get_cells_full,
+            clipboard_write,
             release_result,
             bench_run_query,
             report_ready,

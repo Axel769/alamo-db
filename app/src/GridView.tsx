@@ -1,7 +1,6 @@
 // Read-only grid on a result set of the registry (§8, §9.2, §9.6).
 import { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  CellArray,
   CompactSelection,
   DataEditor,
   DataEditorRef,
@@ -25,6 +24,7 @@ import { pasteValues, separatorOf, toDelimited } from "./delimited";
 import { tokens } from "./theme";
 import { useSettings } from "./settings";
 import { clampText, DataSettings, displayText, isLong, nullText } from "./display";
+import { asErrorOut } from "./errors";
 import { gridFont, gridHeaderHeight, gridRowHeight } from "./appearance";
 import { isMac, isSelectAll, isTextField, keyHint, selectAllScope, useAction } from "./keymap";
 import { ExportDialog } from "./ExportDialog";
@@ -211,6 +211,10 @@ function sparseLines(
   }
   return lines;
 }
+
+/// Whole values read for a copy, by `cellKey` (`null` = NULL).
+type WholeCells = Map<string, string | null>;
+const cellKey = (row: number, col: number) => `${row}:${col}`;
 
 export default function GridView({
   connId,
@@ -1191,9 +1195,14 @@ export default function GridView({
     return { x: 0, y: 0, width: columns.length, height: displayRows };
   }, [selection, columns.length, displayRows, cuts]);
 
+  /// Why the last copy failed, on the grid until the next copy or selection.
+  const [copyError, setCopyError] = useState<string | null>(null);
+  useEffect(() => setCopyError(null), [selection]);
+  const copyTurn = useRef(0);
   const copyAs = useCallback(
     (format: ExportFormat) => {
       setCellMenu(null);
+      setCopyError(null);
       const r = copyRect();
       if (!r) return;
       // The new rows are not on the server: only the real ones are copied,
@@ -1213,50 +1222,39 @@ export default function GridView({
           },
           { format, headers: copy.headers, table_name: exportName ?? "export", quote_all: copy.quote === "always" }
         )
-        .catch((e) => console.error(e));
+        .catch((e: unknown) => setCopyError(asErrorOut(e).message));
     },
     [connId, resultId, copyRect, layout, displayRows, exportName, copy]
   );
 
-  // Text of the cells of a rectangle, SYNCHRONOUS from the cache: the
-  // clipboard is written inside the copy event (setData), navigator.clipboard
-  // in the WKWebView dies silently. The cells of the selection are already
-  // in cache (prefetch on selection change, below); a missing cell comes out
-  // empty and is requested — the next Cmd+C finds it. NULL copies empty.
-  // Beyond 4 KB the window is truncated (§4.7): the full value is copied
-  // from the inspection panel. Formats and headers with the export
-  // (decision 11, M4).
-  const cellStrings = useCallback(
-    (sel: Rectangle): string[][] => {
-      const out: string[][] = [];
-      for (let r = sel.y; r < sel.y + sel.height; r++) {
-        const line: string[] = [];
-        for (let c = sel.x; c < sel.x + sel.width; c++) {
-          // What is on screen: the pending value of an edited cell or a
-          // new row before the database's one (NULL and DEFAULT copy empty).
-          const p = pendingValue(r, c);
-          if (p !== undefined) {
-            line.push(typeof p === "string" ? p : "");
-            continue;
-          }
-          const v = cellAt(r, c);
-          if (v === undefined) requestRow(r);
-          line.push(v === undefined || v.isNull ? "" : v.v);
-        }
-        out.push(line);
-      }
-      return out;
+  // Text of a cell for the copy, SYNCHRONOUS from the cache: the clipboard is
+  // written inside the copy event (setData), navigator.clipboard in the
+  // WKWebView dies silently. NULL copies empty. The cache may not have the
+  // whole value: beyond 4 KB the window is truncated (§4.7), and rows never
+  // on screen are not there. Those cells go into `gaps`, for the caller to
+  // read into `whole`: the copy never gives a piece as if it were the value.
+  const copyCell = useCallback(
+    (row: number, col: number, whole: WholeCells, gaps: Item[]): string => {
+      // What is on screen: the pending value of an edited cell or a new row
+      // before the database's one (NULL and DEFAULT copy empty).
+      const p = pendingValue(row, col);
+      if (p !== undefined) return typeof p === "string" ? p : "";
+      const v = cellAt(row, col);
+      if (v && !v.truncated) return v.isNull ? "" : v.v;
+      const full = whole.get(cellKey(row, col));
+      if (full === undefined) gaps.push([col, row]);
+      return full ?? "";
     },
-    [cellAt, requestRow, pendingValue]
+    [cellAt, pendingValue]
   );
-  const getCellsForSelection = useCallback(
-    (sel: Rectangle): CellArray =>
-      cellStrings(sel).map((line) =>
-        line.map(
-          (s): GridCell => ({ kind: GridCellKind.Text, data: s, displayData: s, allowOverlay: false })
-        )
-      ),
-    [cellStrings]
+  /// Reads the `gaps` of a copy into `whole`.
+  const readWhole = useCallback(
+    async (gaps: readonly Item[], whole: WholeCells) => {
+      const cells = gaps.map(([col, row]): [number, number] => [layout.baseAt(row), col]);
+      const values = await ipc.getCellsFull(connId, resultId, cells);
+      gaps.forEach(([col, row], i) => whole.set(cellKey(row, col), values[i]));
+    },
+    [connId, resultId, layout]
   );
 
   // Copy (Cmd+C) and paste (Cmd+V) are handled by us, with plain text
@@ -1276,21 +1274,16 @@ export default function GridView({
       if (copy.headers) lines.unshift(cols.map((c) => columns[c].name));
       return toDelimited(lines, separatorOf(copy), copy.quote === "always");
     };
-    const cellText = (row: number, col: number) => cellStrings({ x: col, y: row, width: 1, height: 1 })[0][0];
-    const onCopy = (e: ClipboardEvent) => {
+    /// Text of the selection, `null` = nothing selected.
+    const copyText = (whole: WholeCells, gaps: Item[]): { text: string; single: boolean } | null => {
       const cur = selection.current;
-      if (!focused() || e.clipboardData === null) return;
+      const cellText = (row: number, col: number) => copyCell(row, col, whole, gaps);
       // Whole rows selected from the number (no current cell): all the
       // columns of each one, one line per row.
       if (!cur && selection.rows.length > 0) {
-        const lines: string[][] = [];
-        for (const row of selection.rows) {
-          lines.push(...cellStrings({ x: 0, y: row, width: columns.length, height: 1 }));
-        }
-        lastSingleCopy = null;
-        e.clipboardData.setData("text/plain", delimited(lines, columns.map((_, i) => i)));
-        e.preventDefault();
-        return;
+        const cols = columns.map((_, i) => i);
+        const lines = [...selection.rows].map((row) => cols.map((c) => cellText(row, c)));
+        return { text: delimited(lines, cols), single: false };
       }
       // Whole columns selected from the header: every downloaded row, the
       // selected columns side by side (also non-adjacent ones). A cell taken
@@ -1298,38 +1291,51 @@ export default function GridView({
       if (selection.columns.length > 0) {
         const cols = [...selection.columns];
         const lines = sparseLines(0, displayRows, cols, (r, c) => !cuts.get(c)?.has(r), cellText);
-        lastSingleCopy = null;
-        e.clipboardData.setData("text/plain", delimited(lines, cols));
-        e.preventDefault();
-        return;
+        return { text: delimited(lines, cols), single: false };
       }
-      if (!cur) return;
-      // Cells added with ⌘/Ctrl+click: the rows and columns they touch.
-      if (cur.rangeStack.length > 0) {
-        const rects = selectedRects(cur);
-        const cols = [...new Set(rects.flatMap((r) => Array.from({ length: r.width }, (_, i) => r.x + i)))].sort(
-          (a, b) => a - b
-        );
-        const from = Math.min(...rects.map((r) => r.y));
-        const to = Math.max(...rects.map((r) => r.y + r.height));
-        const lines = sparseLines(from, to, cols, (r, c) => rects.some((rect) => inRect(rect, c, r)), cellText);
-        lastSingleCopy = null;
-        e.clipboardData.setData("text/plain", delimited(lines, cols));
-        e.preventDefault();
-        return;
-      }
-      const cells = cellStrings(cur.range);
+      if (!cur) return null;
       // A single cell: the value as it is, without quotes (a multi-line
       // JSON must be pasted elsewhere identical). The delimited text is
       // only for rectangles, where separators and newlines part the cells.
-      const single = cells.length === 1 && cells[0].length === 1;
-      const r = cur.range;
-      const text = single
-        ? cells[0][0]
-        : delimited(cells, Array.from({ length: r.width }, (_, i) => r.x + i));
-      lastSingleCopy = single ? text : null;
-      e.clipboardData.setData("text/plain", text);
+      const { x, y, width, height } = cur.range;
+      if (cur.rangeStack.length === 0 && width === 1 && height === 1) return { text: cellText(y, x), single: true };
+      // Also cells added with ⌘/Ctrl+click: the rows and columns they touch.
+      const rects = selectedRects(cur);
+      const cols = [...new Set(rects.flatMap((r) => Array.from({ length: r.width }, (_, i) => r.x + i)))].sort(
+        (a, b) => a - b
+      );
+      const from = Math.min(...rects.map((r) => r.y));
+      const to = Math.max(...rects.map((r) => r.y + r.height));
+      const lines = sparseLines(from, to, cols, (r, c) => rects.some((rect) => inRect(rect, c, r)), cellText);
+      return { text: delimited(lines, cols), single: false };
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      // Any copy, also outside the grid, overtakes one still reading.
+      const turn = ++copyTurn.current;
+      if (!focused() || e.clipboardData === null) return;
+      const whole: WholeCells = new Map();
+      let gaps: Item[] = [];
+      let out = copyText(whole, gaps);
+      if (out === null) return;
       e.preventDefault();
+      setCopyError(null);
+      if (gaps.length === 0) {
+        lastSingleCopy = out.single ? out.text : null;
+        e.clipboardData.setData("text/plain", out.text);
+        return;
+      }
+      void (async () => {
+        // Again if the cache lost other cells in the meantime.
+        while (out !== null && gaps.length > 0) {
+          await readWhole(gaps, whole);
+          if (turn !== copyTurn.current) return;
+          gaps = [];
+          out = copyText(whole, gaps);
+        }
+        if (out === null) return;
+        await ipc.clipboardWrite(out.text);
+        lastSingleCopy = out.single ? out.text : null;
+      })().catch((err: unknown) => setCopyError(asErrorOut(err).message));
     };
     const canPaste = () =>
       editable &&
@@ -1376,13 +1382,18 @@ export default function GridView({
       window.removeEventListener("beforepaste", onBeforePaste);
       window.removeEventListener("paste", onPaste);
     };
-  }, [selection, cellStrings, editable, onPasteCells, onEditCells, pasteAt, editRect, editColumns, columns, displayRows, cuts, copy]);
+  }, [selection, copyCell, readWhole, editable, onPasteCells, onEditCells, pasteAt, editRect, editColumns, columns, displayRows, cuts, copy]);
 
   return (
     <>
       {sort && incomplete && (
         <div className="sort-badge" role="status">
           {t("only the {n} fetched rows are sorted", { n: baseRows.toLocaleString(locale()) })}
+        </div>
+      )}
+      {copyError !== null && (
+        <div className="sort-badge" role="alert">
+          {t("Copy failed: {reason}", { reason: copyError })}
         </div>
       )}
       <div
@@ -1398,7 +1409,6 @@ export default function GridView({
         getCellContent={getCellContent}
         drawCell={drawCell}
         drawHeader={drawHeader}
-        getCellsForSelection={getCellsForSelection}
         keybindings={GRID_KEYBINDINGS}
         onCellEdited={editable ? onCellEdited : undefined}
         onCellActivated={onCellActivated}
