@@ -6,6 +6,7 @@ export type Settings = {
   appearance: {
     language: "it" | "en";
     theme: "system" | "light" | "dark";
+    ui_font_size: number;
     editor_font: string;
     editor_font_size: number;
     grid_font: string;
@@ -78,6 +79,7 @@ export type Settings = {
 export type SettingValues = {
   "appearance.language": "it" | "en";
   "appearance.theme": "system" | "light" | "dark";
+  "appearance.ui_font_size": number;
   "appearance.editor_font": string;
   "appearance.editor_font_size": number;
   "appearance.grid_font": string;
@@ -158,6 +160,7 @@ export const SETTING_CATEGORIES: readonly { id: string; label: string; overridab
 export const SETTING_DEFS: readonly SettingDef[] = [
   { key: "appearance.language", category: "appearance", kind: { kind: "enum", values: ["it", "en"], labels: ["Italiano", "English"] }, label: "Language", help: "" },
   { key: "appearance.theme", category: "appearance", kind: { kind: "enum", values: ["system", "light", "dark"], labels: ["Same as system", "Light", "Dark"] }, label: "Theme", help: "" },
+  { key: "appearance.ui_font_size", category: "appearance", kind: { kind: "int", min: 11, max: 16 }, label: "Interface text size (px)", help: "Tabs, tree, menus and dialogs. The editor and the grid have their own size." },
   { key: "appearance.editor_font", category: "appearance", kind: { kind: "str" }, label: "Editor font", help: "" },
   { key: "appearance.editor_font_size", category: "appearance", kind: { kind: "int", min: 9, max: 32 }, label: "Editor text size (px)", help: "" },
   { key: "appearance.grid_font", category: "appearance", kind: { kind: "str" }, label: "Grid font", help: "" },
@@ -220,7 +223,8 @@ export const DEFAULTS: Settings = {
     "high_contrast_grid": false,
     "highlight_equal_values": true,
     "language": "it",
-    "theme": "system"
+    "theme": "system",
+    "ui_font_size": 12
   },
   "connections": {
     "auto_reconnect": true,

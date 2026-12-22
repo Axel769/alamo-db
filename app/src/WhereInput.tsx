@@ -147,7 +147,7 @@ const WhereInput = forwardRef<WhereInputHandle, WhereInputProps>(function WhereI
           ),
           keymap.of([...defaultKeymap, ...historyKeymap]),
           EditorView.theme({
-            "&": { fontSize: "12px" },
+            "&": { fontSize: "var(--text-sm)" },
             ".cm-scroller": { fontFamily: "ui-monospace, SFMono-Regular, monospace", maxHeight: "96px" },
             ".cm-content": { caretColor: "var(--cell-fg)", padding: "3px 0" },
             ".cm-line": { padding: "0 6px" },

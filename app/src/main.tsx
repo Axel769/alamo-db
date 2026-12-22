@@ -4,6 +4,7 @@ import App from "./App";
 import ErrorBoundary from "./ErrorBoundary";
 import "./tokens.css";
 import "./styles.css";
+import { applyUiFontSize } from "./appearance";
 import { applyTheme } from "./theme";
 import { bootSettings } from "./settings";
 import { installTooltips } from "./tooltip";
@@ -32,7 +33,7 @@ if ("__TAURI_INTERNALS__" in window) {
   });
 }
 
-// Settings first (§16), then the theme, then the first frame: it is born
+// Settings first (§16), then the theme and the text size, then the first frame: it is born
 // in the right language and theme already. Outside Tauri (plain browser)
 // the defaults stand.
 async function boot() {
@@ -44,6 +45,7 @@ async function boot() {
     }
   }
   applyTheme();
+  applyUiFontSize();
   installTooltips();
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>

@@ -289,6 +289,8 @@ settings! {
     appearance: Appearance ("Appearance") {
         language: Language = Language::It, "Language";
         theme: ThemePref = ThemePref::System, "Theme";
+        ui_font_size: u32 [11..=16] = 12, "Interface text size (px)",
+            "Tabs, tree, menus and dialogs. The editor and the grid have their own size.";
         editor_font: String = MONO.into(), "Editor font";
         editor_font_size: u32 [9..=32] = 14, "Editor text size (px)";
         grid_font: String = MONO.into(), "Grid font";

@@ -14,6 +14,16 @@
      green of the icon in both themes.
    - signals: --cell-prod (red: production is an alarm), --ui-danger. */
 :root {
+  /* Text sizes of the interface (§9.6.2), all from the one the user sets
+     (`appearance.ui_font_size`, written by appearance.ts). Whole pixels,
+     never under 10: smaller is not read on a non-retina screen. The grid and
+     the SQL editor have sizes of their own. */
+  --ui-font-size: 12px;
+  --text-xs: max(10px, var(--ui-font-size) - 2px);
+  --text-sm: max(10px, var(--ui-font-size) - 1px);
+  --text-md: var(--ui-font-size);
+  --text-lg: calc(var(--ui-font-size) + 1px);
+  --text-xl: calc(var(--ui-font-size) + 3px);
   --type-numeric: oklch(44% 0.12 250);
   --type-temporal: oklch(44% 0.12 300);
   --type-text: oklch(23% 0.018 165);

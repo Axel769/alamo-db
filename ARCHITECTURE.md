@@ -1456,6 +1456,13 @@ are distinguished from each other, nor the fatigue in aggregate. These remain to
 | Cell text size | **13px, independent of density and adjustable** |
 | SQL editor text size | 14px |
 
+**Interface text** (2026-12-22): one setting, `appearance.ui_font_size` (12px, 11–16), and five
+sizes derived from it in `tokens.css` (`--text-xs` … `--text-xl`: whole pixels, never under 10).
+The style sheet had 14 different pixel sizes, which no setting could move. No size is written in
+pixels any more, except for the two 9px glyphs, which are marks and not text. The page zoom of
+the webview was rejected: it scales the canvas grid and the editor too, which have their own
+settings, and gives back in padding what it saves in text.
+
 **Why the text size is separate from density:** density serves those who want more rows on
 screen, text size serves those who do not see well. Two different needs, two different controls.
 

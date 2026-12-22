@@ -1067,6 +1067,8 @@ const IT: Record<string, string> = {
   "Back to the preset's shortcut": "Torna alla scorciatoia del preset",
   "Preset: {value}": "Preset: {value}",
   "Editor font": "Font dell'editor",
+  "Interface text size (px)": "Dimensione testo interfaccia (px)",
+  "Tabs, tree, menus and dialogs. The editor and the grid have their own size.": "Tab, albero, menu e finestre. L'editor e la griglia hanno la loro dimensione.",
   "Editor text size (px)": "Dimensione testo editor (px)",
   "Grid font": "Font della griglia",
   "Grid text size (px)": "Dimensione testo griglia (px)",

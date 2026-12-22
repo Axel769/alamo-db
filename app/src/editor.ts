@@ -1096,10 +1096,10 @@ export class SqlEditor {
             color: "var(--cell-fg)",
           },
           ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--cell-border)" },
-          ".cm-panel.cm-search": { padding: "6px 8px", fontSize: "12.5px" },
+          ".cm-panel.cm-search": { padding: "6px 8px", fontSize: "var(--text-md)" },
           ".cm-panel.cm-search input, .cm-panel.cm-search button": {
             font: "inherit",
-            fontSize: "12.5px",
+            fontSize: "var(--text-md)",
             color: "var(--cell-fg)",
             backgroundColor: "var(--cell-panel-bg)",
             border: "1px solid var(--cell-border)",
@@ -1109,12 +1109,12 @@ export class SqlEditor {
           },
           ".cm-panel.cm-search button": { backgroundImage: "none", cursor: "pointer" },
           ".cm-panel.cm-search button:hover": { backgroundColor: "var(--state-alt)" },
-          ".cm-panel.cm-search label": { fontSize: "12px", color: "var(--cell-muted-fg)", marginRight: "6px" },
+          ".cm-panel.cm-search label": { fontSize: "var(--text-sm)", color: "var(--cell-muted-fg)", marginRight: "6px" },
           ".cm-panel.cm-search [name=close]": {
             color: "var(--cell-muted-fg)",
             border: "none",
             backgroundColor: "transparent",
-            fontSize: "16px",
+            fontSize: "var(--text-xl)",
           },
           ".cm-searchMatch": {
             backgroundColor: "color-mix(in oklab, var(--state-modified) 70%, transparent)",
