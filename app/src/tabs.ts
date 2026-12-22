@@ -657,6 +657,14 @@ export function disconnectConn(connId: number): Promise<void> {
   return ipc.disconnect(connId);
 }
 
+/// The tab at a place of the bar, counted from the left across the groups
+/// (`tabs` is in bar order). No tab there = nothing happens.
+export function activatePosition(place: number | "last"): void {
+  const { tabs } = useStore.getState();
+  const tab: TabUi | undefined = tabs[place === "last" ? tabs.length - 1 : place];
+  if (tab) activateTab(tab.id);
+}
+
 export function cyclePositional(delta: 1 | -1): void {
   const s = useStore.getState();
   const i = s.tabs.findIndex((t) => t.id === s.activeTabId);

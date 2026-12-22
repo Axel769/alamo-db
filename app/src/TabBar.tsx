@@ -13,7 +13,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { CSSProperties, Fragment, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "./i18n";
-import { keyHint, withKey } from "./keymap";
+import { keyHint, TAB_PLACES, withKey } from "./keymap";
 import { canSwitchDb, engineShortName } from "./engines";
 import { ipc } from "./ipc";
 import { ConnUi, isNewTable, profileDatabase, tabDatabase, tabGroup, TabUi, useStore } from "./store";
@@ -382,6 +382,7 @@ export default function TabBar() {
                     style={style}
                     context={subs[i]}
                     active={connPage === null && tab.id === active}
+                    place={firstSlot + i}
                     width={frozen?.[firstSlot + i]}
                     dragging={drag?.id === tab.id}
                     drop={drag && !drag.same && drag.target === tab.id ? drag.side : null}
@@ -684,6 +685,7 @@ function Tab({
   active,
   context,
   style,
+  place,
   width,
   dragging,
   drop,
@@ -698,6 +700,9 @@ function Tab({
   /// shows it, maybe shortened).
   context: string;
   style: CSSProperties;
+  /// Place in the bar from the left: the first ones have a shortcut, in the
+  /// tooltip.
+  place: number;
   /// Width frozen after a close with the mouse, until the pointer leaves
   /// the bar.
   width: number | undefined;
@@ -709,6 +714,7 @@ function Tab({
   onActivate: () => void;
 }) {
   const [head, tail] = titleParts(tab.title);
+  const goTo = TAB_PLACES[place] && keyHint(TAB_PLACES[place]);
   // A title shorter than the floor of a full bar ("…services"): the tab
   // fits its text instead of leaving slack between the title and the ×.
   const short = tab.title.length <= 8 && !WIDE.test(tab.title);
@@ -735,10 +741,10 @@ function Tab({
         if (e.button === 1 && !tab.pinned) onClose();
       }}
       title={
-        tab.kind === "table" && tab.table
+        (tab.kind === "table" && tab.table
           ? `${tab.table.schema}.${tab.table.name}`
           : (tab.file ? tab.file.path + (tab.file.dirty ? ` · ${t("unsaved changes")}` : "") : tab.title) +
-            (context ? ` · ${context}` : "")
+            (context ? ` · ${context}` : "")) + (goTo ? ` (${goTo})` : "")
       }
     >
       <span className="tab-icon">{tab.kind === "table" ? <IconTable /> : <IconSql />}</span>

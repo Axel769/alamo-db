@@ -894,7 +894,8 @@ editor) in the same strip, differentiated by icon.
   replaced by the next click; a double click makes it permanent. Without it, after ten
   minutes of exploration there are 40 open tabs.
 - **Overflow dropdown**, pin, "close the others".
-- Keyboard navigation: `Ctrl+Tab` in MRU order, `Ctrl+PgUp/PgDn` positional.
+- Keyboard navigation: `Ctrl+Tab` in MRU order, `Ctrl+PgUp/PgDn` positional, `Mod+1…8` the tab
+  at that place counted across the whole bar, `Mod+9` the last one (2026-12-22).
 - Closing the active tab goes back along the same MRU, which also records the
   connection page (not a tab): a table opened from the page closes back to the
   page, not to the leftmost tab. `Ctrl+Tab` skips the page entries.

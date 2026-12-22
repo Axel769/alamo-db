@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc, AutocompleteCatalog, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
-import { keyHint, useAction, withKey } from "./keymap";
+import { bindAction, keyHint, TAB_PLACES, useAction, withKey } from "./keymap";
 import {
   useStore,
   activeTab,
@@ -59,6 +59,7 @@ import { locale, t, tMsg, useLang } from "./i18n";
 import { useCopy } from "./copy";
 import { toDelimited } from "./delimited";
 import {
+  activatePosition,
   closeLoss,
   closeTabsGuarded,
   cycleMru,
@@ -94,6 +95,12 @@ import { sidePanels } from "./panels";
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
+
+/// Something is open over the tab in front: a dialog, the palette or a cell
+/// editor (Glide's #portal).
+function overTab(): boolean {
+  return document.querySelector(".dialog-overlay, .cmdk-overlay, #portal textarea") !== null;
+}
 
 /// Sidebar panels (VSCode style): one icon per panel in the activity bar,
 /// content swapped in the same container. Built in: the two that need the
@@ -993,6 +1000,17 @@ function StudioInner() {
   useAction("tab.mru", () => (cycleMru(), true));
   useAction("tab.prev", () => (cyclePositional(-1), true));
   useAction("tab.next", () => (cyclePositional(1), true));
+  // ⌘1…⌘8 by place in the bar, ⌘9 the last one. Not while something that
+  // belongs to the tab in front is open.
+  useEffect(() => {
+    const go = (place: number | "last") => () => {
+      if (!overTab()) activatePosition(place);
+      return true;
+    };
+    const off = TAB_PLACES.map((id, i) => bindAction(id, go(i)));
+    off.push(bindAction("tab.go_last", go("last")));
+    return () => off.forEach((f) => f());
+  }, []);
   // Like VSCode: shows/hides the sidebar.
   useAction("sidebar.toggle", () => (toggleSidebar(), true));
   useAction("palette.toggle", () => (setPaletteOpen((v) => !v), true));
@@ -1027,13 +1045,12 @@ function StudioInner() {
     return true;
   });
   // Closes the active tab, through the unsaved-changes guard. Same
-  // exemptions as the middle click (pinned, running). Not while a dialog,
-  // the palette or a cell editor (Glide's #portal) is open: the tab behind
-  // it would go.
+  // exemptions as the middle click (pinned, running). Not while something
+  // is open over it: the tab behind it would go.
   useAction("tab.close", () => {
     const s = useStore.getState();
     const tab = s.connPage === null ? activeTab(s) : undefined;
-    if (!tab || tab.pinned || tab.running || document.querySelector(".dialog-overlay, .cmdk-overlay, #portal textarea")) return true;
+    if (!tab || tab.pinned || tab.running || overTab()) return true;
     void closeTabsGuarded([tab.id]);
     return true;
   });

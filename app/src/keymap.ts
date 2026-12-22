@@ -52,6 +52,15 @@ export const ACTIONS = [
   { id: "tab.mru", label: "Last used tab", context: "global", keys: ["Ctrl-Tab"] },
   { id: "tab.prev", label: "Previous tab", context: "global", keys: ["Ctrl-PageUp"] },
   { id: "tab.next", label: "Next tab", context: "global", keys: ["Ctrl-PageDown"] },
+  { id: "tab.go_1", label: "Go to tab 1", context: "global", keys: ["Mod-1"] },
+  { id: "tab.go_2", label: "Go to tab 2", context: "global", keys: ["Mod-2"] },
+  { id: "tab.go_3", label: "Go to tab 3", context: "global", keys: ["Mod-3"] },
+  { id: "tab.go_4", label: "Go to tab 4", context: "global", keys: ["Mod-4"] },
+  { id: "tab.go_5", label: "Go to tab 5", context: "global", keys: ["Mod-5"] },
+  { id: "tab.go_6", label: "Go to tab 6", context: "global", keys: ["Mod-6"] },
+  { id: "tab.go_7", label: "Go to tab 7", context: "global", keys: ["Mod-7"] },
+  { id: "tab.go_8", label: "Go to tab 8", context: "global", keys: ["Mod-8"] },
+  { id: "tab.go_last", label: "Go to the last tab", context: "global", keys: ["Mod-9"] },
   { id: "settings.open", label: "Open settings", context: "global", keys: ["Mod-,"] },
   { id: "file.open", label: "Open SQL file", context: "global", keys: ["Mod-o"] },
   { id: "run", label: "Run", context: "editor", keys: ["Mod-Enter"] },
@@ -83,6 +92,18 @@ export const ACTIONS = [
 ] as const satisfies readonly ActionDef[];
 
 export type ActionId = (typeof ACTIONS)[number]["id"];
+
+/// "Go to tab N" by place in the bar: the first entry is the first tab.
+export const TAB_PLACES: readonly ActionId[] = [
+  "tab.go_1",
+  "tab.go_2",
+  "tab.go_3",
+  "tab.go_4",
+  "tab.go_5",
+  "tab.go_6",
+  "tab.go_7",
+  "tab.go_8",
+];
 
 export function actionDef(id: ActionId): ActionDef {
   return ACTIONS.find((a) => a.id === id)!;
@@ -188,11 +209,11 @@ export function comboOf(e: KeyboardEvent): Combo | null {
   let key = e.key;
   if (key === "Control" || key === "Alt" || key === "Shift" || key === "Meta" || key === "Dead" || key === "Unidentified") return null;
   // With ⌥ held macOS reports the typed symbol (⌥X is "≈"): the letter or
-  // digit comes from the physical key.
-  if (e.altKey) {
-    const m = /^(?:Key|Digit)(\w)$/.exec(e.code);
-    if (m) key = m[1];
-  }
+  // digit comes from the physical key. The digit also with ⌘ or Ctrl alone:
+  // on a French keyboard the 1 key types "&".
+  const physical = e.altKey ? /^(?:Key|Digit)(\w)$/ : (e.metaKey || e.ctrlKey) && !e.shiftKey ? /^Digit(\d)$/ : null;
+  const m = physical?.exec(e.code);
+  if (m) key = m[1];
   return { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, key: normalizeKey(key) };
 }
 
