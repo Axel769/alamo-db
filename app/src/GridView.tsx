@@ -19,6 +19,7 @@ import "@glideapps/glide-data-grid/dist/index.css";
 import { ColumnOut, DEFAULT_CELL, ExportFormat, ipc, OrderBy, PendingValue, WindowOut } from "./ipc";
 import { locale, t } from "./i18n";
 import { BLOCK, cacheFor } from "./rowCache";
+import { inRect, rectBetween, rowRects, subtractRect } from "./rects";
 import { NewRowSlot, rowLayout } from "./rowLayout";
 import { pasteValues, separatorOf, toDelimited } from "./delimited";
 import { tokens } from "./theme";
@@ -173,6 +174,16 @@ const GRID_KEYBINDINGS = { copy: false, cut: false, paste: false };
 type ColumnCuts = ReadonlyMap<number, ReadonlySet<number>>;
 const NO_CUTS: ColumnCuts = new Map();
 
+/// A press with ⌘/Ctrl held. What it does is decided on its first cell and
+/// holds until the release: "add" is Glide's own (one more rectangle);
+/// "toggle", from a selected cell, takes the cells between it and the pointer
+/// out of the selection (`back`: puts them in again), always from the
+/// selection as it was at the press.
+type MultiPress =
+  | { kind: "undecided" }
+  | { kind: "add" }
+  | { kind: "toggle"; from: Item; back: boolean; selection: GridSelection; cuts: ColumnCuts };
+
 /// The key that adds to a selection, the same one Glide reads.
 const isMultiKey = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey : e.ctrlKey);
 
@@ -190,8 +201,6 @@ const selectedRects = (cur: NonNullable<GridSelection["current"]>): readonly Rec
   cur.range,
   ...cur.rangeStack,
 ];
-const inRect = (r: Rectangle, col: number, row: number) =>
-  col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
 
 /// Text of a sparse selection: one line per row from `from`
 /// to `to` with at least one selected cell, the columns side by side; a
@@ -259,10 +268,10 @@ export default function GridView({
   }, [selection.columns]);
   /// ⌘/Ctrl held on the press in progress. Read from the capture phase:
   /// Glide changes the selection on mouse down, on `window`, afterwards.
-  const multiPress = useRef(false);
+  const multiPress = useRef<MultiPress | null>(null);
   // On the next tick: Glide's click, on the same mouse up, reads the flag.
   useEffect(() => {
-    const end = () => window.setTimeout(() => (multiPress.current = false));
+    const end = () => window.setTimeout(() => (multiPress.current = null));
     window.addEventListener("mouseup", end);
     return () => window.removeEventListener("mouseup", end);
   }, []);
@@ -984,33 +993,83 @@ export default function GridView({
     [linkCols, isExtra, layout, deletedAt, cache, pendingAt]
   );
 
-  /// ⌘/Ctrl+click on a cell of a selected column: out of the selection, or
-  /// back in. The current cell does not stay on a cell taken out.
-  const toggleColumnCell = useCallback(
-    ([col, row]: Item) => {
-      multiPress.current = false;
-      const out = new Set(cuts.get(col));
-      if (!out.delete(row)) out.add(row);
-      const next = new Map(cuts);
-      if (out.size > 0) next.set(col, out);
-      else next.delete(col);
-      setCuts(next);
-      const cur = selection.current?.cell;
-      if (!cur || cur[0] !== col || cur[1] !== row || !out.has(row)) return;
-      let to = row + 1;
-      while (out.has(to)) to++;
-      if (to >= displayRows) {
-        to = row - 1;
-        while (out.has(to)) to--;
+  /// The pointer of a "toggle" press is on this cell (see `MultiPress`).
+  const toggleTo = useCallback(
+    (press: Extract<MultiPress, { kind: "toggle" }>, to: Item) => {
+      const area = rectBetween(press.from, to);
+      const { columns: cols, rows: wholeRows, current } = press.selection;
+      let cell: Item | undefined;
+      if (cols.length > 0) {
+        // Whole columns stay columns, with cells taken out.
+        const next = new Map(press.cuts);
+        for (let c = area.x; c < area.x + area.width; c++) {
+          if (!cols.hasIndex(c)) continue;
+          const out = new Set(next.get(c));
+          for (let r = area.y; r < area.y + area.height; r++) {
+            if (press.back) out.delete(r);
+            else out.add(r);
+          }
+          if (out.size > 0) next.set(c, out);
+          else next.delete(c);
+        }
+        setCuts(next);
+        // The current cell does not stay on one taken out.
+        const [col, row] = current?.cell ?? [];
+        const out = col === undefined ? undefined : next.get(col);
+        if (col === undefined || row === undefined || !out?.has(row)) {
+          setSelection(press.selection);
+          return;
+        }
+        let y = row + 1;
+        while (out.has(y)) y++;
+        if (y >= displayRows) {
+          y = row - 1;
+          while (out.has(y)) y--;
+        }
+        if (y < 0) return;
+        cell = [col, y];
+        setSelection({
+          ...press.selection,
+          current: { cell, range: { x: col, y, width: 1, height: 1 }, rangeStack: [] },
+        });
+      } else {
+        const rects = subtractRect(current ? selectedRects(current) : rowRects(wholeRows, columns.length), area);
+        // The last cells stay: an empty selection would leave no cursor.
+        if (rects.length === 0) return;
+        const i = current ? rects.findIndex((r) => inRect(r, current.cell[0], current.cell[1])) : -1;
+        const range = rects[Math.max(i, 0)];
+        cell = i >= 0 && current ? current.cell : [range.x, range.y];
+        setSelection({
+          columns: CompactSelection.empty(),
+          rows: CompactSelection.empty(),
+          current: { cell, range, rangeStack: rects.filter((r) => r !== range) },
+        });
       }
-      if (to < 0) return;
-      setSelection({
-        ...selection,
-        current: { cell: [col, to], range: { x: col, y: to, width: 1, height: 1 }, rangeStack: [] },
-      });
-      onInspect?.(toModelRow(to), col);
+      onInspect?.(toModelRow(cell[1]), cell[0]);
     },
-    [cuts, selection, displayRows, onInspect, toModelRow]
+    [columns.length, displayRows, onInspect, toModelRow]
+  );
+  /// First cell of a press with ⌘/Ctrl: selected = a "toggle" starts there.
+  /// `true` = the press is ours and Glide's selection is not to be taken.
+  const multiPressOn = useCallback(
+    (cell: Item, to: Item): boolean => {
+      if (multiPress.current?.kind === "undecided") {
+        const [col, row] = cell;
+        const inColumn = selection.columns.hasIndex(col);
+        const rects = selection.columns.length === 0 && selection.current ? selectedRects(selection.current) : [];
+        // A lone cell has nothing to give up: a drag from it adds.
+        const lone = rects.length === 1 && rects[0].width === 1 && rects[0].height === 1;
+        const selected =
+          inColumn || selection.rows.hasIndex(row) || (!lone && rects.some((r) => inRect(r, col, row)));
+        multiPress.current = selected
+          ? { kind: "toggle", from: cell, back: inColumn && cuts.get(col)?.has(row) === true, selection, cuts }
+          : { kind: "add" };
+      }
+      if (multiPress.current?.kind !== "toggle") return false;
+      toggleTo(multiPress.current, to);
+      return true;
+    },
+    [selection, cuts, toggleTo]
   );
 
   /// Value compared by the equal-values highlight (§9.6.1): the canonical
@@ -1112,13 +1171,13 @@ export default function GridView({
     ([col, row]: Item, e: CellClickedEventArgs) => {
       if (!onFollowLink || e.localEventX < e.bounds.width - LINK_ZONE || !linkAt(row, col)) {
         // ⌘+click on the current cell: Glide does not report a change.
-        if (multiPress.current && selection.columns.hasIndex(col)) toggleColumnCell([col, row]);
+        if (multiPress.current?.kind === "undecided") multiPressOn([col, row], [col, row]);
         return;
       }
       e.preventDefault();
       onFollowLink(layout.baseAt(row), col, e.metaKey || e.ctrlKey);
     },
-    [onFollowLink, linkAt, layout, selection.columns, toggleColumnCell]
+    [onFollowLink, linkAt, layout, multiPressOn]
   );
 
   // Context menu on the grid (decision 11): formatted copy of the selection
@@ -1400,7 +1459,7 @@ export default function GridView({
         ref={wrapRef}
         data-grid
         style={{ display: "contents" }}
-        onMouseDownCapture={(e) => (multiPress.current = e.button === 0 && isMultiKey(e))}
+        onMouseDownCapture={(e) => (multiPress.current = e.button === 0 && isMultiKey(e) ? { kind: "undecided" } : null)}
       >
       <DataEditor
         ref={gridRef}
@@ -1430,20 +1489,20 @@ export default function GridView({
         // whole row (with "number" Glide ignores the click). Cmd+click adds,
         // Shift+click extends.
         rowMarkers="clickable-number"
-        // ⌘/Ctrl+click (and drag) on cells adds them to the selection:
-        // the previous rectangles go into `rangeStack`.
+        // ⌘/Ctrl+click (and drag) on cells adds them to the selection: the
+        // previous rectangles go into `rangeStack`. From a selected cell it
+        // takes them out (`MultiPress`).
         rangeSelect="multi-rect"
         width={width}
         height={height}
         theme={glideTheme}
         gridSelection={selection}
         onGridSelectionChange={(s) => {
-          // ⌘/Ctrl+click on a cell of a selected column: the selection stays
-          // the column, without that cell (or with it again).
-          if (multiPress.current && s.current && selection.columns.hasIndex(s.current.cell[0])) {
-            toggleColumnCell(s.current.cell);
-            return;
-          }
+          // ⌘/Ctrl on a selected cell: it leaves the selection (or comes
+          // back). The rest of the drag comes from onItemHovered: Glide
+          // counts it from the current cell, not from the one pressed.
+          if (multiPress.current?.kind === "toggle") return;
+          if (s.current && multiPressOn(s.current.cell, s.current.cell)) return;
           // Post-commit auto-advance: the selection is brought back to the
           // cell just edited (see onCellEdited).
           const keep = keepSelection.current;
@@ -1486,6 +1545,10 @@ export default function GridView({
           if (s.current) selectionChanged(s.current.cell, s.current.range);
           // Whole rows: same prefetch, for Cmd+C.
           for (const row of s.rows) requestRow(row);
+        }}
+        onItemHovered={(e) => {
+          if (e.kind === "cell" && e.buttons !== 0 && multiPress.current?.kind === "toggle")
+            toggleTo(multiPress.current, [Math.max(e.location[0], 0), e.location[1]]);
         }}
         onVisibleRegionChanged={(r) => {
           regionRef.current = { y: r.y, height: r.height };

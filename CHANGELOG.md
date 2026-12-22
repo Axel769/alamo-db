@@ -19,6 +19,7 @@ Before launching "Release (alpha)": bump `version` in
 - More data on screen: the grid has rows of 22 pixels instead of 26 with 12 pixel text, the SQL editor uses 13 pixel text, and the tab bar, the status bar and the rows of the schema tree are lower. The connection's name in the tab bar is on one line; the engine is in its tooltip. If you never changed these settings the new sizes apply by themselves; for the previous ones, in Settings, Appearance: interface 13, editor 14, grid 13, density "Compact (26 px rows)".
 - Grid: ⌘C (Ctrl+C) copies long values whole. Before, a value over 4 KB (a long JSON, for example) was copied cut, without a word, and rows not yet shown on screen could be copied empty. If a copy fails, the grid now says why.
 
+- Grid: ⌘+click (Ctrl+click on Windows and Linux) on a selected cell takes it out of the selection however you made it: by dragging over the cells, from the row numbers or from the column headers. ⌘+drag from a selected cell takes out a whole block. Before, it worked only on columns selected from the header, and moving the mouse a little during the click lost the selection.
 ## [0.1.0-alpha.24] - 2026-12-17
 
 - Tab bar: after closing a tab with its × (or the middle click) the tabs keep their width while the mouse stays on the bar, so the next tab's × lands under the pointer and you can close several in a row. Before, the other tabs grew at once and the × moved away.
