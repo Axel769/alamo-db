@@ -15,6 +15,7 @@ pub mod dialect;
 pub mod error;
 pub mod execute;
 pub mod introspect;
+pub mod program;
 pub mod tls;
 pub mod typecode;
 

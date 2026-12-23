@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ColumnDef, ErrorOut, ForeignKeyOut, ipc, TableDef } from "./ipc";
+import { ColumnDef, DdlSql, ErrorOut, ForeignKeyOut, ipc, TableDef } from "./ipc";
 import { connById, TableRef, TabUi, useStore } from "./store";
 import { locale, t, tMsg } from "./i18n";
 import { useAction, withKey } from "./keymap";
@@ -14,6 +14,7 @@ import { engineName, engineOf, transactionalDdl } from "./engines";
 import { sqlPieces } from "./editor";
 import { makePermanent, openProgramPreview, persistWorkspace, releaseTabResults } from "./tabs";
 import { triggerRef } from "./programs";
+import { newProgram } from "./schemaActions";
 import { DdlChip, openDdl } from "./DdlDialog";
 import { invalidateTable } from "./schemaCache";
 import { useCopy } from "./copy";
@@ -117,7 +118,7 @@ export default function StructurePane({ connId, tab }: { connId: number; tab: Ta
             connId={connId}
             tables={(rels.data ?? []).filter((r) => r.kind === "table").map((r) => r.name)}
           />
-          {!creating && <TriggersSection connId={connId} table={table} />}
+          {!creating && <TriggersSection connId={connId} table={table} readOnly={!!profile?.read_only} />}
         </div>
       </div>
       {tab.structEdit && <LiveSql connId={connId} tab={tab} />}
@@ -838,9 +839,9 @@ function ForeignKeysSection({
   );
 }
 
-/// The table's triggers, read-only and apart from the draft: they are not
-/// part of `TableDef`.
-function TriggersSection({ connId, table }: { connId: number; table: TableRef }) {
+/// The table's triggers, apart from the draft: they are not part of
+/// `TableDef`. Each one is changed in the tab with its code.
+function TriggersSection({ connId, table, readOnly }: { connId: number; table: TableRef; readOnly: boolean }) {
   const q = useQuery({
     queryKey: triggersKey(connId, table),
     queryFn: () => ipc.tableTriggers(connId, table.schema, table.name),
@@ -861,7 +862,12 @@ function TriggersSection({ connId, table }: { connId: number; table: TableRef })
   const calls = q.data.some((g) => g.function !== null);
   return (
     <section className="struct-section">
-      <SectionHead title={t("Triggers")} count={q.data.length} />
+      <SectionHead
+        title={t("Triggers")}
+        count={q.data.length}
+        add={readOnly ? undefined : () => void newProgram(connId, "trigger", table.schema, table.name)}
+        addLabel={t("Trigger")}
+      />
       {q.data.length === 0 ? (
         <div className="struct-empty">{t("No triggers that this user can see")}</div>
       ) : (
@@ -1051,7 +1057,7 @@ function ForeignKeyRow({
 function LiveSql({ connId, tab }: { connId: number; tab: TabUi }) {
   const edit = tab.structEdit!;
   const dialect = useStore((s) => connById(s, connId)?.profile.dialect ?? "");
-  const [sql, setSql] = useState<string[] | null>(null);
+  const [sql, setSql] = useState<DdlSql | null>(null);
   const [error, setError] = useState<ErrorOut | null>(null);
   const key = JSON.stringify(edit);
   const copy = useCopy(key);
@@ -1077,8 +1083,8 @@ function LiveSql({ connId, tab }: { connId: number; tab: TabUi }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connId, key]);
-  const n = sql?.length ?? 0;
-  const text = sql?.map((s) => s + ";").join("\n\n") ?? "";
+  const n = sql?.statements.length ?? 0;
+  const text = sql?.script ?? "";
   return (
     <aside className="struct-sql" aria-label={t("SQL to run")}>
       <div className="struct-sql-head">

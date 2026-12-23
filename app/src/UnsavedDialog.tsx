@@ -33,6 +33,7 @@ export default function UnsavedDialog() {
       useStore.getState().setNewRows(id, []);
       useStore.getState().setDeleted(id, {});
       useStore.getState().setStructEdit(id, null);
+      useStore.getState().setProgramEdit(id, null);
     }
     finish(true);
   };
@@ -110,6 +111,7 @@ export default function UnsavedDialog() {
                 </span>
                 {unsavedCount(x) > 0 && <span className="muted"> · {unsavedCount(x).toLocaleString(locale())}</span>}
                 {x.structEdit && <span className="muted"> · {t("structure not saved")}</span>}
+                {x.programEdit && <span className="muted"> · {t("code not saved")}</span>}
                 {fileDirty(x.id) && <span className="muted"> · {t("file not saved")}</span>}
               </li>
             ))}

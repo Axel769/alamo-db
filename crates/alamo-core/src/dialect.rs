@@ -9,7 +9,8 @@
 use crate::column::ColumnKind;
 use crate::error::{DbError, ErrorCategory};
 use crate::meta::{NativeType, SemanticClass};
-use crate::schema_edit::{DdlError, DdlRequest};
+use crate::schema_edit::{DdlError, DdlRequest, DdlUndo};
+use crate::schema_info::ProgramKind;
 
 /// What the dialect — and the concrete connection — can do.
 ///
@@ -83,6 +84,8 @@ pub struct Capabilities {
     pub schemas_in_database: bool,
     /// `DROP … CASCADE` also drops what depends on the object (PG).
     pub drop_cascade: bool,
+    /// Scheduled events exist (MySQL/MariaDB).
+    pub events: bool,
 }
 
 pub trait Dialect: Send + Sync {
@@ -119,6 +122,23 @@ pub trait Dialect: Send + Sync {
     /// The SQL of a structure change (§9.5.8), one statement per entry, in
     /// the order to run them. The preview shows exactly these.
     fn ddl(&self, req: &DdlRequest) -> Result<Vec<String>, DdlError>;
+
+    /// What to run after statement `failed` (0-based) of `ddl(req)`, where
+    /// the engine cannot roll the ones before it back.
+    fn ddl_undo(&self, _req: &DdlRequest, _failed: usize) -> DdlUndo {
+        DdlUndo::default()
+    }
+
+    /// A script that creates a new stored program in `schema`, to complete
+    /// in an SQL tab; `table` for a trigger. `None`: no such kind here.
+    fn new_program(
+        &self,
+        _kind: ProgramKind,
+        _schema: &str,
+        _table: Option<&str>,
+    ) -> Option<String> {
+        None
+    }
 
     /// Common column types, offered while the user types one (§9.5.8).
     fn column_types(&self) -> &'static [&'static str];

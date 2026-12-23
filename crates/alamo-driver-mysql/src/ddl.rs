@@ -47,6 +47,12 @@ pub fn ddl(d: &MyDialect, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
                 "On MySQL and MariaDB a schema is a database".into(),
             ))
         }
+        DdlRequest::ReplaceProgram {
+            program,
+            before,
+            code,
+        } => crate::program::replace(d, program, before, code)?,
+        DdlRequest::DropProgram { program, .. } => vec![crate::program::drop(d, program)],
     })
 }
 

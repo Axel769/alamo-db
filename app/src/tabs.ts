@@ -9,7 +9,7 @@ import { guardUnsaved } from "./pending";
 import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
 import { ipc, normalizeTableQuery, ParamValue, ProgramRef, TableDef, TableQuery } from "./ipc";
-import { programKey } from "./programs";
+import { programDrafts, programKey } from "./programs";
 import { dropCache } from "./rowCache";
 import { withMarkers } from "./dbSlots";
 import { connForDatabase, openDatabaseList, openDatabasePageOn } from "./databases";
@@ -367,6 +367,7 @@ export function closeTab(id: string): void {
   if (!tab || tab.running) return;
   releaseTabResults(tab);
   states.delete(id);
+  programDrafts.delete(id);
   edits.delete(id);
   void ipc.autosaveDelete(id);
   s.closeTab(id);

@@ -5,6 +5,7 @@
 //! what was read and changes it, so a field the user did not touch comes back
 //! exactly as the server described it.
 
+use crate::program::{ProgramRef, ProgramSource};
 use crate::schema_info::ForeignKey;
 
 /// A table as the editor sees it.
@@ -179,6 +180,26 @@ pub enum DdlRequest {
         name: String,
         cascade: bool,
     },
+    /// A stored program or trigger with new code (§10). `before` as read.
+    ReplaceProgram {
+        program: ProgramRef,
+        before: ProgramSource,
+        code: String,
+    },
+    DropProgram {
+        program: ProgramRef,
+        cascade: bool,
+    },
+}
+
+/// What to run after a statement of a change failed where DDL cannot be
+/// rolled back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DdlUndo {
+    /// Puts back what was there, up to the first one that fails.
+    pub restore: Vec<String>,
+    /// Then the connection as it was, each one whatever happened before.
+    pub session: Vec<String>,
 }
 
 impl DdlRequest {

@@ -1948,6 +1948,21 @@ dialect's rules both would look like reads.
   text is the server's own `CREATE` (`SHOW CREATE …`, `pg_get_functiondef`), never rebuilt
   from the catalog; MySQL answers NULL to a user that may run a routine but not read it,
   and that becomes an error naming the privilege.
+- **Saving a stored program** (decided 2026-12-23): the edited code goes through the same
+  preview and confirmation as every structure change (`DdlRequest::ReplaceProgram`), after
+  reading the server's code again: if it is no longer the one the user opened, nothing is
+  written. PostgreSQL runs `CREATE OR REPLACE` when arguments and result are the same, else
+  `DROP` + `CREATE` in one transaction, since `OR REPLACE` would leave a second function
+  next to the first. MariaDB has `CREATE OR REPLACE`, and an event has `ALTER EVENT`: one
+  statement each. MySQL has neither for the rest and its DDL commits at once, so the new
+  code is created **under a temporary name first**: a syntax error, a missing privilege or
+  the binary log's rules stop it with the old program still there. A trigger does it with
+  its table under `LOCK TABLES`, or a write in between would run both or none. If the last
+  `CREATE` still fails, `Dialect::ddl_undo` puts the old code back, and what the outcome
+  says ("nothing was changed") is read from the server, not assumed. The program is written
+  under the `sql_mode` (and an event's `time_zone`) it was created with. The name cannot
+  change there: it would leave, or drop, a program without the user having asked. A new
+  program starts from a script in an SQL tab (`Dialect::new_program`).
 
 ---
 

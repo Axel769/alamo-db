@@ -103,6 +103,33 @@ pub fn split_statements(sql: &str, backslash_escapes: bool) -> Vec<SplitStatemen
     out
 }
 
+/// The opposite of `split_statements`: one script that splits back into
+/// these statements. One with a `;` inside (a routine's body) goes between
+/// `DELIMITER` lines, where the dialect has them.
+pub fn join_statements(statements: &[String], backslash_escapes: bool) -> String {
+    let parts: Vec<String> = statements
+        .iter()
+        .map(|sql| {
+            // After a final `-- comment` the terminator needs its own line.
+            let end = tokens(sql, backslash_escapes).last().map_or(0, |t| t.end);
+            let gap = if sql[end..].trim().is_empty() {
+                ""
+            } else {
+                "\n"
+            };
+            if !backslash_escapes || split_statements(sql, backslash_escapes).len() < 2 {
+                return format!("{sql}{gap};");
+            }
+            let mut delimiter = String::from("$$");
+            while sql.contains(&delimiter) {
+                delimiter.push('$');
+            }
+            format!("DELIMITER {delimiter}\n{sql}{gap}{delimiter}\nDELIMITER ;")
+        })
+        .collect();
+    parts.join("\n\n")
+}
+
 /// A `DELIMITER x` line starting at this token: the end of the line and the
 /// new delimiter (`None` = the line has none, the old one stays).
 fn delimiter_command<'a>(sql: &'a str, tok: &Token) -> Option<(usize, Option<&'a str>)> {
@@ -206,6 +233,28 @@ mod tests {
             .take(6)
             .collect();
         assert_eq!(at, "CREATE");
+    }
+
+    #[test]
+    fn a_joined_script_splits_back() {
+        let list = [
+            "USE `d`",
+            "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT '$$'; END",
+            "CREATE PROCEDURE q() BEGIN SELECT 1; END -- done",
+            "SELECT 2 # last",
+        ]
+        .map(String::from);
+        let script = join_statements(&list, true);
+        // The comment after the last token is not part of a statement.
+        let back = sqls_my(&script);
+        assert_eq!(back.len(), list.len(), "{script}");
+        for (a, b) in back.iter().zip(&list) {
+            assert!(
+                b.starts_with(a.trim_end()) || a.trim_end() == b,
+                "{a} / {b}"
+            );
+        }
+        assert_eq!(join_statements(&["SELECT 1".into()], false), "SELECT 1;");
     }
 
     #[test]

@@ -48,6 +48,7 @@ import { recordHistory } from "./history";
 import { runLabel, runTime } from "./clock";
 import TabBar from "./TabBar";
 import ProgramTab from "./ProgramTab";
+import { invalidatePrograms } from "./schemaCache";
 import TableTab from "./TableTab";
 import { freeSticky, stopExecution } from "./sticky";
 import { ErrorPanel, resultIncomplete, singleSourceTable, StatementPane } from "./ResultPane";
@@ -683,7 +684,8 @@ function StudioInner() {
       }
     };
     // A DDL changes what the editor's catalog should hold (suggestions,
-    // unknown names, §9.5.6): it is read again when the run ends.
+    // unknown names, §9.5.6) and the stored programs, created in an SQL tab
+    // (§10): they are read again when the run ends.
     const ddl =
       explain === undefined
         ? ipc
@@ -695,7 +697,9 @@ function StudioInner() {
       useStore.getState().handleEvent(connId, ev);
       if (ev.type === "finished") {
         void ddl.then((yes) => {
-          if (yes) void queryClient.invalidateQueries({ queryKey: ["autocomplete", connId] });
+          if (!yes) return;
+          void queryClient.invalidateQueries({ queryKey: ["autocomplete", connId] });
+          invalidatePrograms(queryClient, connId);
         });
       }
     };

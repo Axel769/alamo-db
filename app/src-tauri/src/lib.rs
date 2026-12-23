@@ -1957,6 +1957,21 @@ async fn program_source(
     Ok(source.into())
 }
 
+/// The script a new program starts from (`Dialect::new_program`).
+#[tauri::command]
+fn new_program_sql(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    kind: String,
+    schema: String,
+    table: Option<String>,
+) -> Result<String, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    alamo_core::schema_info::ProgramKind::parse(&kind)
+        .and_then(|k| session.dialect().new_program(k, &schema, table.as_deref()))
+        .ok_or_else(|| internal(format!("this server has no {kind} to create")))
+}
+
 #[tauri::command]
 async fn schema_columns(
     state: State<'_, AppState>,
@@ -2671,6 +2686,8 @@ struct EngineOut {
     column_collation: bool,
     schemas_in_database: bool,
     drop_cascade: bool,
+    /// Scheduled events exist (MySQL/MariaDB).
+    events: bool,
     column_types: &'static [&'static str],
 }
 
@@ -2697,6 +2714,7 @@ fn engines(state: State<'_, AppState>) -> Vec<EngineOut> {
             column_collation: e.capabilities.column_collation,
             schemas_in_database: e.capabilities.schemas_in_database,
             drop_cascade: e.capabilities.drop_cascade,
+            events: e.capabilities.events,
             column_types: e.column_types,
         })
         .collect()
@@ -2886,6 +2904,14 @@ async fn table_structure(
     Ok(t.map(Into::into))
 }
 
+/// The statements of a structure change, and the script to copy or open in
+/// an SQL tab.
+#[derive(Serialize)]
+struct DdlSqlOut {
+    statements: Vec<String>,
+    script: String,
+}
+
 /// SQL of a structure change (§9.5.8), from the same request `ddl_apply`
 /// then runs: the preview cannot differ from what runs.
 #[tauri::command]
@@ -2893,11 +2919,16 @@ fn ddl_sql(
     state: State<'_, AppState>,
     conn_id: u64,
     request: alamo_session::introspect::DdlRequestIn,
-) -> Result<Vec<String>, ErrorOut> {
+) -> Result<DdlSqlOut, ErrorOut> {
     let session = state.session(conn_id).map_err(internal)?;
-    session
-        .ddl_sql(&request.into())
-        .map_err(|e| ErrorOut::from(&*e))
+    let statements = session
+        .ddl_sql(&request.try_into().map_err(internal)?)
+        .map_err(|e| ErrorOut::from(&*e))?;
+    let escapes = session.capabilities().backslash_escapes;
+    Ok(DdlSqlOut {
+        script: alamo_core::splitter::join_statements(&statements, escapes),
+        statements,
+    })
 }
 
 /// Runs a structure change (§9.5.8). Statement errors are in the outcome,
@@ -2910,7 +2941,7 @@ async fn ddl_apply(
 ) -> Result<alamo_session::BatchUpdateOut, ErrorOut> {
     let session = state.session(conn_id).map_err(internal)?;
     session
-        .apply_ddl(&request.into())
+        .apply_ddl(&request.try_into().map_err(internal)?)
         .await
         .map_err(|e| ErrorOut::from(&*e))
 }
@@ -4056,6 +4087,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             schema_programs,
             table_triggers,
             program_source,
+            new_program_sql,
             schema_columns,
             schema_foreign_keys,
             autocomplete_catalog,

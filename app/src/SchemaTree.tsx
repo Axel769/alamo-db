@@ -28,8 +28,10 @@ import {
   createSchema,
   dropDatabase,
   dropPgDatabase,
+  dropProgram,
   dropSchema,
   dropTable,
+  newProgram,
   renameTable,
   truncateTable,
 } from "./schemaActions";
@@ -58,10 +60,10 @@ import { VirtualRows } from "./virtualRows";
 const ROW_HEIGHT = 17;
 const relKey = (r: RelationOut) => r.name;
 const keyOfProgram = (p: ProgramOut) => programKey(programRef(p));
-const PROGRAM_GROUPS: { kind: ProgramKind; label: string }[] = [
-  { kind: "procedure", label: "Procedures" },
-  { kind: "function", label: "Functions" },
-  { kind: "event", label: "Events" },
+const PROGRAM_GROUPS: { kind: ProgramKind; label: string; create: string }[] = [
+  { kind: "procedure", label: "Procedures", create: "New procedure…" },
+  { kind: "function", label: "Functions", create: "New function…" },
+  { kind: "event", label: "Events", create: "New event…" },
 ];
 
 /// "Favorites only": local preference, remembered across launches.
@@ -230,6 +232,12 @@ function TreeMenu() {
     head = name;
     items.push(
       { ...newTable(id, name), disabled: ro || system },
+      ...PROGRAM_GROUPS.filter((g) => g.kind !== "event" || engine?.events).map((g) => ({
+        label: t(g.create),
+        icon: <ProgramIcon kind={g.kind} />,
+        disabled: ro || system,
+        run: () => void newProgram(id, g.kind, name),
+      })),
       {
         label: t("New query here"),
         icon: <IconSql />,
@@ -260,7 +268,15 @@ function TreeMenu() {
     items.push(
       { label: t("Open"), icon: <ProgramIcon kind={p.kind} />, run: () => makePermanent(openProgramPreview(id, programRef(p))) },
       "sep",
-      copyItem(p.name)
+      copyItem(p.name),
+      "sep",
+      {
+        label: t("Drop…"),
+        icon: <IconTrash />,
+        danger: true,
+        disabled: ro,
+        run: () => dropProgram(qc, id, programRef(p)),
+      }
     );
   } else {
     const { connId: id, rel } = menu;

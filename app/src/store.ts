@@ -24,6 +24,7 @@ import {
   PlanOut,
   Profile,
   ProgramRef,
+  ProgramSource,
   ResultSourceOut,
   TableDef,
   TableMoreOut,
@@ -329,6 +330,10 @@ export type TabUi = {
   /// Structure being changed in the Structure sub-tab (§9.5.8), `null` =
   /// nothing changed. Saved only from its tab, after the SQL is shown.
   structEdit: StructEdit | null;
+  /// Code changed in a program tab and not saved (§10), `null` = as read.
+  /// `before` is what the change started from; the text is in the tab's
+  /// editor state (programs.ts).
+  programEdit: { before: ProgramSource } | null;
   /// SQL file the tab is bound to (§9.5.2), `null` for a plain query tab.
   file: TabFile | null;
   /// Last values given to the query parameters (§9.5.4), by name: the
@@ -389,10 +394,10 @@ export function isNewTable(tab: Pick<TabUi, "structEdit">): boolean {
   return tab.structEdit !== null && tab.structEdit.before === null;
 }
 
-/// Anything closing the tab would lose: grid edits or a changed structure
-/// (§9.5.8).
+/// Anything closing the tab would lose: grid edits, a changed structure
+/// (§9.5.8) or changed code.
 export function hasUnsaved(tab: TabUi): boolean {
-  return unsavedCount(tab) > 0 || tab.structEdit !== null;
+  return unsavedCount(tab) > 0 || tab.structEdit !== null || tab.programEdit !== null;
 }
 
 export function emptyTab(
@@ -439,6 +444,7 @@ export function emptyTab(
     deleted: {},
     edit: null,
     structEdit: null,
+    programEdit: null,
     file: null,
     params: {},
     execSpans: [],
@@ -525,6 +531,9 @@ type Store = {
   setDeleted: (id: string, deleted: Record<string, CellAssign[]>) => void;
   setEdit: (id: string, edit: EditTarget | null) => void;
   setStructEdit: (id: string, structEdit: StructEdit | null) => void;
+  setProgramEdit: (id: string, programEdit: TabUi["programEdit"]) => void;
+  /// The program of a tab after a save changed its arguments.
+  setProgram: (id: string, program: ProgramRef) => void;
   /// The tab's results are gone (released by the caller): a table tab
   /// loads its data again.
   clearStatements: (id: string) => void;
@@ -1083,6 +1092,11 @@ export const useStore = create<Store>((set, get) => ({
 
   setStructEdit: (id, structEdit) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, structEdit } : t)) })),
+
+  setProgramEdit: (id, programEdit) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, programEdit } : t)) })),
+
+  setProgram: (id, program) => set((s) => ({ tabs: s.tabs.map((t) => (t.id === id ? { ...t, program } : t)) })),
 
   clearStatements: (id) =>
     set((s) => ({

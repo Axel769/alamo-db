@@ -339,7 +339,18 @@ pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSo
     let row = if p.kind == ProgramKind::Trigger {
         client
             .query_opt(
-                "SELECT pg_catalog.pg_get_triggerdef(t.oid)
+                "SELECT pg_catalog.pg_get_triggerdef(t.oid),
+                        array_remove(ARRAY[
+                          CASE WHEN t.tgenabled <> 'O' THEN
+                            format('ALTER TABLE %I.%I %s TRIGGER %I', n.nspname, c.relname,
+                                   CASE t.tgenabled WHEN 'D' THEN 'DISABLE'
+                                                    WHEN 'R' THEN 'ENABLE REPLICA'
+                                                    ELSE 'ENABLE ALWAYS' END,
+                                   t.tgname) END,
+                          CASE WHEN pg_catalog.obj_description(t.oid, 'pg_trigger') IS NOT NULL THEN
+                            format('COMMENT ON TRIGGER %I ON %I.%I IS %L', t.tgname,
+                                   n.nspname, c.relname,
+                                   pg_catalog.obj_description(t.oid, 'pg_trigger')) END], NULL)
                  FROM pg_catalog.pg_trigger t
                  JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -353,7 +364,8 @@ pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSo
         client
             .query_opt(
                 "SELECT CASE WHEN p.prokind <> 'a'
-                             THEN pg_catalog.pg_get_functiondef(p.oid) END
+                             THEN pg_catalog.pg_get_functiondef(p.oid) END,
+                        ARRAY[]::text[]
                  FROM pg_catalog.pg_proc p
                  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
                  WHERE n.nspname = $1 AND p.proname = $2
@@ -374,6 +386,8 @@ pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSo
         .ok_or_else(|| refuse("An aggregate function has no code: it combines other functions"))?;
     Ok(ProgramSource {
         code: code.trim_end().to_owned(),
+        settings: Vec::new(),
+        after: row.get(1),
     })
 }
 

@@ -11,7 +11,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use alamo_core::program::ProgramRef;
+use alamo_core::program::{ProgramRef, ProgramSource};
+use alamo_core::schema_edit::DdlRequest;
 use alamo_core::schema_info::ProgramKind;
 use alamo_driver_postgres::FetchOptions;
 use alamo_session::driver::builtin_for_url;
@@ -805,8 +806,7 @@ async fn program_source_postgres() {
     )
     .await;
     // The overload asked for, not the first with that name.
-    let mut f = program("src_s", "f", ProgramKind::Function);
-    f.arguments = Some("a text".into());
+    let mut f = program_fn("src_s", "f", "a text");
     let code = session.program_source(&f).await.expect("source").code;
     assert!(code.starts_with("CREATE OR REPLACE FUNCTION src_s.f(a text)"));
     assert!(code.contains("SELECT 2"), "{code}");
@@ -815,14 +815,103 @@ async fn program_source_postgres() {
     let code = session.program_source(&t).await.expect("source").code;
     assert!(code.starts_with("CREATE TRIGGER t_ins BEFORE INSERT ON src_s.t"));
     // Without code, or gone: said, not an empty tab.
-    let mut agg = program("src_s", "total", ProgramKind::Function);
-    agg.arguments = Some("integer".into());
+    let agg = program_fn("src_s", "total", "integer");
     let e = session.program_source(&agg).await.unwrap_err();
     assert!(e.message.contains("aggregate"), "{e:?}");
     f.arguments = Some("a json".into());
     let e = session.program_source(&f).await.unwrap_err();
     assert!(e.message.contains("no longer exists"), "{e:?}");
     run_ok(&session, "DROP SCHEMA src_s CASCADE").await;
+}
+
+#[tokio::test]
+async fn replace_program_postgres() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let _list = SCHEMA_LIST.lock().await;
+    run_ok(
+        &session,
+        "DROP SCHEMA IF EXISTS rep_s CASCADE;
+         CREATE SCHEMA rep_s;
+         CREATE TABLE rep_s.t (id int, n int);
+         CREATE FUNCTION rep_s.f(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION rep_s.trg() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RETURN NEW; END $$;
+         CREATE TRIGGER t_ins BEFORE INSERT ON rep_s.t
+             FOR EACH ROW EXECUTE FUNCTION rep_s.trg();
+         ALTER TABLE rep_s.t DISABLE TRIGGER t_ins;
+         COMMENT ON TRIGGER t_ins ON rep_s.t IS 'it''s off'",
+    )
+    .await;
+    let f = program_fn("rep_s", "f", "a integer");
+    let before = session.program_source(&f).await.expect("source");
+    let edit = |from: &str, to: &str| before.code.replace(from, to);
+
+    // Same signature: in place, one statement.
+    let req = replace(&f, &before, &edit("SELECT 1", "SELECT 2"));
+    assert_eq!(session.ddl_sql(&req).expect("sql").len(), 1);
+    applied(&session, &req).await;
+    let now = session.program_source(&f).await.expect("source");
+    assert!(now.code.contains("SELECT 2"), "{}", now.code);
+    // What the user edited is no longer what is there: refused.
+    let e = session.apply_ddl(&req).await.unwrap_err();
+    assert!(e.message.contains("changed after"), "{e:?}");
+    // Two statements in one: refused by the server, nothing changes.
+    let two = format!("{}; DROP TABLE rep_s.t", now.code);
+    let out = session
+        .apply_ddl(&replace(&f, &now, &two))
+        .await
+        .expect("outcome");
+    assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+    assert_eq!(session.program_source(&f).await.expect("source"), now);
+
+    // Other arguments: the old one goes, no second function stays there. An
+    // error after the DROP brings it back.
+    let other = now.code.replace("a integer", "a bigint, b text");
+    let broken = other.replace("SELECT 2", "SELECT nope");
+    let out = session
+        .apply_ddl(&replace(&f, &now, &broken))
+        .await
+        .expect("outcome");
+    assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+    assert_eq!(session.program_source(&f).await.expect("source"), now);
+    applied(&session, &replace(&f, &now, &other)).await;
+    let all = session.programs(Some("rep_s")).await.expect("programs");
+    let args: Vec<_> = all
+        .iter()
+        .filter(|p| p.name == "f")
+        .map(|p| p.arguments.as_deref().unwrap())
+        .collect();
+    assert_eq!(args, ["a bigint, b text"]);
+
+    // A trigger stays disabled and keeps its comment.
+    let mut t = program("rep_s", "t_ins", ProgramKind::Trigger);
+    t.table = Some("t".into());
+    let before = session.program_source(&t).await.expect("source");
+    let code = before.code.replace("BEFORE INSERT", "BEFORE UPDATE");
+    applied(&session, &replace(&t, &before, &code)).await;
+    let now = session.program_source(&t).await.expect("source");
+    assert!(now.code.contains("BEFORE UPDATE"), "{}", now.code);
+    assert_eq!((now.after.len(), &now.after), (2, &before.after));
+
+    for (p, cascade) in [(&t, false), (&program_fn("rep_s", "trg", ""), true)] {
+        let req = DdlRequest::DropProgram {
+            program: p.clone(),
+            cascade,
+        };
+        applied(&session, &req).await;
+        assert!(session.program_source(p).await.is_err());
+    }
+    // The scripts for new ones run as they are.
+    for kind in [ProgramKind::Procedure, ProgramKind::Function] {
+        let sql = session.dialect().new_program(kind, "rep_s", None);
+        run_ok(&session, &sql.unwrap()).await;
+    }
+    let sql = session
+        .dialect()
+        .new_program(ProgramKind::Trigger, "rep_s", Some("t"));
+    run_ok(&session, &sql.unwrap()).await;
+    run_ok(&session, "DROP SCHEMA rep_s CASCADE").await;
 }
 
 #[tokio::test]
@@ -1894,6 +1983,26 @@ fn program(schema: &str, name: &str, kind: ProgramKind) -> ProgramRef {
         arguments: None,
         table: None,
     }
+}
+
+fn program_fn(schema: &str, name: &str, arguments: &str) -> ProgramRef {
+    ProgramRef {
+        arguments: Some(arguments.into()),
+        ..program(schema, name, ProgramKind::Function)
+    }
+}
+
+fn replace(p: &ProgramRef, before: &ProgramSource, code: &str) -> DdlRequest {
+    DdlRequest::ReplaceProgram {
+        program: p.clone(),
+        before: before.clone(),
+        code: code.into(),
+    }
+}
+
+async fn applied(session: &Session, req: &DdlRequest) {
+    let out = session.apply_ddl(req).await.expect("outcome");
+    assert!(out.error.is_none(), "{req:?}: {out:?}");
 }
 
 /// Runs `sql` and waits for it to finish; a statement error fails the test.
@@ -3100,6 +3209,155 @@ async fn program_source_mysql() {
     let e = low.program_source(&p).await.unwrap_err();
     assert!(e.message.contains("does not show"), "{e:?}");
     assert!(e.hint.as_deref().unwrap().contains("DEFINER"), "{e:?}");
+    for sql in clean {
+        run_ok(&session, sql).await;
+    }
+}
+
+#[tokio::test]
+async fn replace_program_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    let clean = [
+        "DROP TABLE IF EXISTS rep_t, rep_log",
+        "DROP PROCEDURE IF EXISTS rep_p",
+        "DROP PROCEDURE IF EXISTS rep_p_alamo_new",
+        "DROP EVENT IF EXISTS rep_e",
+        "DROP PROCEDURE IF EXISTS new_procedure",
+        "DROP FUNCTION IF EXISTS new_function",
+        "DROP EVENT IF EXISTS new_event",
+        "DROP USER IF EXISTS rep_low",
+    ];
+    for sql in clean.into_iter().chain([
+        "CREATE TABLE rep_t (id int, n int)",
+        "CREATE TABLE rep_log (n int)",
+        // Only valid under its own sql_mode: \"p\" is a name there.
+        "SET sql_mode = 'ANSI_QUOTES'",
+        "DELIMITER $$\nCREATE PROCEDURE \"rep_p\"() BEGIN SELECT 1 AS \"a\"; SELECT 2; END$$",
+        "SET sql_mode = DEFAULT",
+        "SET time_zone = '+05:00'",
+        "CREATE EVENT rep_e ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 10:00:00' DISABLE DO DO 1",
+        "SET time_zone = DEFAULT",
+        "CREATE TRIGGER rep_trg BEFORE INSERT ON rep_t FOR EACH ROW SET NEW.n = 7",
+        "CREATE USER rep_low IDENTIFIED BY 'Rep-low-1'",
+        "GRANT SELECT ON *.* TO rep_low",
+        "GRANT CREATE ROUTINE, ALTER ROUTINE, EXECUTE ON alamo_bench.* TO rep_low",
+    ]) {
+        run_ok(&session, sql).await;
+    }
+    let p = program("alamo_bench", "rep_p", ProgramKind::Procedure);
+    let before = session.program_source(&p).await.expect("source");
+    let code = before.code.replace("SELECT 2", "SELECT 3");
+    let req = replace(&p, &before, &code);
+    applied(&session, &req).await;
+    let now = session.program_source(&p).await.expect("source");
+    assert!(now.code.contains("SELECT 3"), "{}", now.code);
+    assert_eq!(now.settings, before.settings);
+    let e = session.apply_ddl(&req).await.unwrap_err();
+    assert!(e.message.contains("changed after"), "{e:?}");
+
+    // A typing error, a second statement: the old one never went.
+    for bad in [
+        now.code.replace("SELECT 3", "SELEC 3"),
+        format!("{}; DROP TABLE rep_t", now.code),
+    ] {
+        let out = session
+            .apply_ddl(&replace(&p, &now, &bad))
+            .await
+            .expect("outcome");
+        assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+        assert_eq!(session.program_source(&p).await.expect("source"), now);
+    }
+    // A user that may DROP it but not CREATE it as its DEFINER.
+    let server = url.rsplit('@').next().unwrap();
+    let low = Session::connect(&format!("mysql://rep_low:Rep-low-1@{server}"))
+        .await
+        .expect("connection as rep_low");
+    let seen = low.program_source(&p).await.expect("source");
+    let out = low
+        .apply_ddl(&replace(
+            &p,
+            &seen,
+            &seen.code.replace("SELECT 3", "SELECT 4"),
+        ))
+        .await
+        .expect("outcome");
+    assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+    assert_eq!(session.program_source(&p).await.expect("source"), now);
+
+    // The last CREATE fails, which a test cannot cause: its undo, by hand.
+    let req = replace(&p, &now, &now.code.replace("SELECT 3", "SELECT 5"));
+    let stmts = session.ddl_sql(&req).expect("sql");
+    if let Some(drop) = stmts.iter().position(|s| s.starts_with("DROP")) {
+        run_ok(&session, &format!("DELIMITER $$\n{}$$", stmts[drop - 1])).await;
+        run_ok(&session, &stmts[drop]).await;
+        let undo = session.dialect().ddl_undo(&req, drop + 1);
+        for sql in undo.restore.iter().chain(&undo.session) {
+            run_ok(&session, &format!("DELIMITER $$\n{sql}$$")).await;
+        }
+        assert_eq!(session.program_source(&p).await.expect("source"), now);
+    }
+    let left = session.programs(Some("alamo_bench")).await.expect("list");
+    assert_eq!(programs_named(&left, "rep_p").len(), 1);
+
+    // The event keeps the time zone its start is written in.
+    let e = program("alamo_bench", "rep_e", ProgramKind::Event);
+    let before = session.program_source(&e).await.expect("source");
+    assert!(before
+        .settings
+        .iter()
+        .any(|(n, v)| n == "time_zone" && v == "+05:00"));
+    let code = before.code.replace("DO DO 1", "DO DO 2");
+    applied(&session, &replace(&e, &before, &code)).await;
+    let now = session.program_source(&e).await.expect("source");
+    assert_eq!((now.code, now.settings), (code, before.settings));
+
+    // Trigger: an unknown column leaves the old one, and the table free.
+    let mut t = program("alamo_bench", "rep_trg", ProgramKind::Trigger);
+    t.table = Some("rep_t".into());
+    let before = session.program_source(&t).await.expect("source");
+    let out = session
+        .apply_ddl(&replace(
+            &t,
+            &before,
+            &before.code.replace("NEW.n", "NEW.nope"),
+        ))
+        .await
+        .expect("outcome");
+    assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+    let code = before.code.replace(
+        "SET NEW.n = 7",
+        "BEGIN SET NEW.n = 8; INSERT INTO rep_log VALUES (NEW.n); END",
+    );
+    applied(&session, &replace(&t, &before, &code)).await;
+    run_ok(&session, "INSERT INTO rep_t VALUES (1, 1)").await;
+    let rows = session
+        .catalog_rows("SELECT (SELECT n FROM alamo_bench.rep_t), n FROM alamo_bench.rep_log")
+        .await
+        .expect("rows");
+    assert_eq!(rows, [[Some("8".to_owned()), Some("8".to_owned())]]);
+
+    for p in [&p, &e, &t] {
+        let req = DdlRequest::DropProgram {
+            program: p.clone(),
+            cascade: false,
+        };
+        applied(&session, &req).await;
+        assert!(session.program_source(p).await.is_err());
+    }
+    for (kind, table) in [
+        (ProgramKind::Procedure, None),
+        (ProgramKind::Function, None),
+        (ProgramKind::Event, None),
+    ] {
+        let sql = session.dialect().new_program(kind, "alamo_bench", table);
+        run_ok(&session, &sql.unwrap()).await;
+    }
+    let sql = session
+        .dialect()
+        .new_program(ProgramKind::Trigger, "alamo_bench", Some("rep_t"))
+        .unwrap();
+    run_ok(&session, &sql.replace("column_name", "n")).await;
     for sql in clean {
         run_ok(&session, sql).await;
     }

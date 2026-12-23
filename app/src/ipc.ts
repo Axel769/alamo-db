@@ -274,7 +274,9 @@ export type ProgramRef = {
   arguments: string | null;
   table: string | null;
 };
-export type ProgramSource = { code: string };
+/// The code, and what goes back to the server with a change of it: the
+/// session variables it was created under and what its `CREATE` leaves out.
+export type ProgramSource = { code: string; settings: [string, string][]; after: string[] };
 
 /// A trigger of a table; `function` is what it calls (PG), null where the
 /// body is in the trigger.
@@ -364,6 +366,9 @@ export type IndexDef = {
   definition: string;
 };
 
+/// The statements of a structure change, and the script to copy or open.
+export type DdlSql = { statements: string[]; script: string };
+
 /// A structure change (§9.5.8): `ddlSql` shows its statements, `ddlApply`
 /// runs the same ones.
 export type DdlRequest =
@@ -375,7 +380,9 @@ export type DdlRequest =
   | { kind: "create_database"; name: string; charset: string | null; collation: string | null }
   | { kind: "drop_database"; name: string }
   | { kind: "create_schema"; name: string }
-  | { kind: "drop_schema"; name: string; cascade: boolean };
+  | { kind: "drop_schema"; name: string; cascade: boolean }
+  | { kind: "replace_program"; program: ProgramRef; before: ProgramSource; code: string }
+  | { kind: "drop_program"; program: ProgramRef; cascade: boolean };
 
 export type TableDef = {
   schema: string;
@@ -548,6 +555,8 @@ export type EngineOut = {
   schemas_in_database: boolean;
   /// DROP … CASCADE exists.
   drop_cascade: boolean;
+  /// Scheduled events exist.
+  events: boolean;
   /// Common column types offered while typing one.
   column_types: string[];
 };
@@ -780,6 +789,9 @@ export const ipc = {
   tableTriggers: (connId: number, schema: string, table: string) =>
     invoke<TriggerOut[]>("table_triggers", { connId, schema, table }),
   programSource: (connId: number, program: ProgramRef) => invoke<ProgramSource>("program_source", { connId, program }),
+  /// The script a new program starts from.
+  newProgramSql: (connId: number, kind: ProgramRef["kind"], schema: string, table: string | null) =>
+    invoke<string>("new_program_sql", { connId, kind, schema, table }),
   schemaColumns: (connId: number, schema: string, table: string) =>
     invoke<ColumnInfoOut[]>("schema_columns", { connId, schema, table }),
   /// Foreign keys touching the table, outgoing and incoming.
@@ -934,7 +946,7 @@ export const ipc = {
       resultId,
       updates,
     }),
-  ddlSql: (connId: number, request: DdlRequest) => invoke<string[]>("ddl_sql", { connId, request }),
+  ddlSql: (connId: number, request: DdlRequest) => invoke<DdlSql>("ddl_sql", { connId, request }),
   /// Statement errors are in the outcome, with how many went through.
   ddlApply: (connId: number, request: DdlRequest) => invoke<BatchUpdateOut>("ddl_apply", { connId, request }),
   /// Null if the table no longer exists.

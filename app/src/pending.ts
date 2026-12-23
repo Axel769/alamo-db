@@ -99,6 +99,8 @@ export async function savePendingEdits(tabId: string): Promise<ErrorOut | null> 
     return asErrorOut(t("Save the structure changes from the Structure tab of {table}, after checking their SQL", {
       table: tab.title,
     }));
+  if (tab?.programEdit)
+    return asErrorOut(t("Save the code of {name} from its tab, after checking the SQL", { name: tab.title }));
   if (!tab || !tab.edit || unsavedCount(tab) === 0) return null;
   if (tab.connId === null) return asErrorOut(t("tab disconnected: reconnect the profile to save"));
   const connId = tab.connId;

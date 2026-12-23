@@ -55,6 +55,14 @@ pub fn ddl(d: &PgDialect, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
             q(name),
             if *cascade { " CASCADE" } else { "" }
         )],
+        DdlRequest::ReplaceProgram {
+            program,
+            before,
+            code,
+        } => crate::program::replace(d, program, before, code)?,
+        DdlRequest::DropProgram { program, cascade } => {
+            vec![crate::program::drop(d, program, *cascade)?]
+        }
     })
 }
 

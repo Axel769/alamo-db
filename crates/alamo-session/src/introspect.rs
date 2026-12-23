@@ -293,11 +293,23 @@ pub enum DdlRequestIn {
         #[serde(default)]
         cascade: bool,
     },
+    ReplaceProgram {
+        program: ProgramRefIn,
+        before: ProgramSourceOut,
+        code: String,
+    },
+    DropProgram {
+        program: ProgramRefIn,
+        #[serde(default)]
+        cascade: bool,
+    },
 }
 
-impl From<DdlRequestIn> for DdlRequest {
-    fn from(r: DdlRequestIn) -> Self {
-        match r {
+impl TryFrom<DdlRequestIn> for DdlRequest {
+    type Error = String;
+
+    fn try_from(r: DdlRequestIn) -> Result<Self, String> {
+        Ok(match r {
             DdlRequestIn::CreateTable { table } => DdlRequest::CreateTable((*table).into()),
             DdlRequestIn::AlterTable { before, after } => {
                 DdlRequest::alter((*before).into(), (*after).into())
@@ -329,7 +341,20 @@ impl From<DdlRequestIn> for DdlRequest {
             DdlRequestIn::DropDatabase { name } => DdlRequest::DropDatabase { name },
             DdlRequestIn::CreateSchema { name } => DdlRequest::CreateSchema { name },
             DdlRequestIn::DropSchema { name, cascade } => DdlRequest::DropSchema { name, cascade },
-        }
+            DdlRequestIn::ReplaceProgram {
+                program,
+                before,
+                code,
+            } => DdlRequest::ReplaceProgram {
+                program: program.try_into()?,
+                before: before.into(),
+                code,
+            },
+            DdlRequestIn::DropProgram { program, cascade } => DdlRequest::DropProgram {
+                program: program.try_into()?,
+                cascade,
+            },
+        })
     }
 }
 
@@ -407,14 +432,32 @@ impl TryFrom<ProgramRefIn> for ProgramRef {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Goes to the UI and comes back with the change, to tell whether the
+/// program is still the one the user edited.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgramSourceOut {
     pub code: String,
+    pub settings: Vec<(String, String)>,
+    pub after: Vec<String>,
 }
 
 impl From<ProgramSource> for ProgramSourceOut {
     fn from(s: ProgramSource) -> Self {
-        ProgramSourceOut { code: s.code }
+        ProgramSourceOut {
+            code: s.code,
+            settings: s.settings,
+            after: s.after,
+        }
+    }
+}
+
+impl From<ProgramSourceOut> for ProgramSource {
+    fn from(s: ProgramSourceOut) -> Self {
+        ProgramSource {
+            code: s.code,
+            settings: s.settings,
+            after: s.after,
+        }
     }
 }
 

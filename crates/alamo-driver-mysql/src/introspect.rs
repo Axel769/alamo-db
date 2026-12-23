@@ -253,12 +253,31 @@ pub async fn program_source(
         ))
         .await
         .map_err(MyError::from)?;
+    let text = |i: usize| -> Option<String> {
+        row.as_ref()?
+            .get_opt::<Option<String>, usize>(i)?
+            .ok()
+            .flatten()
+    };
     // The columns differ by kind and version: name, sql_mode, then the code,
     // after the time zone for an event.
-    let code_at = if p.kind == ProgramKind::Event { 3 } else { 2 };
-    Ok(row
-        .and_then(|r| r.get_opt::<Option<String>, usize>(code_at)?.ok().flatten())
-        .map(|code| ProgramSource { code }))
+    let mut settings = vec!["sql_mode"];
+    if p.kind == ProgramKind::Event {
+        settings.push("time_zone");
+    }
+    let Some(code) = text(1 + settings.len()) else {
+        return Ok(None);
+    };
+    let settings = settings
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, name)| Some((name.to_owned(), text(1 + i)?)))
+        .collect();
+    Ok(Some(ProgramSource {
+        code,
+        settings,
+        after: Vec::new(),
+    }))
 }
 
 /// Row of `key_column_usage`: constraint, child (schema, table, column),

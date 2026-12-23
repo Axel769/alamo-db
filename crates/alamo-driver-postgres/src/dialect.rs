@@ -5,6 +5,7 @@ use alamo_core::dialect::{Capabilities, Dialect};
 use alamo_core::error::{DbError, ErrorCategory, ErrorCode};
 use alamo_core::meta::{NativeType, SemanticClass};
 use alamo_core::schema_edit::{DdlError, DdlRequest};
+use alamo_core::schema_info::ProgramKind;
 
 use crate::oid;
 
@@ -66,11 +67,16 @@ impl Dialect for PgDialect {
             column_collation: false,
             schemas_in_database: true,
             drop_cascade: true,
+            events: false,
         }
     }
 
     fn ddl(&self, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
         crate::ddl::ddl(self, req)
+    }
+
+    fn new_program(&self, kind: ProgramKind, schema: &str, table: Option<&str>) -> Option<String> {
+        crate::program::template(self, kind, schema, table)
     }
 
     fn column_types(&self) -> &'static [&'static str] {

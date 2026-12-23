@@ -4,7 +4,8 @@ use alamo_core::column::ColumnKind;
 use alamo_core::dialect::{Capabilities, Dialect};
 use alamo_core::error::{DbError, ErrorCategory, ErrorCode};
 use alamo_core::meta::{NativeType, SemanticClass};
-use alamo_core::schema_edit::{DdlError, DdlRequest};
+use alamo_core::schema_edit::{DdlError, DdlRequest, DdlUndo};
+use alamo_core::schema_info::ProgramKind;
 
 use crate::typecode as tc;
 
@@ -93,11 +94,27 @@ impl Dialect for MyDialect {
             column_collation: true,
             schemas_in_database: false,
             drop_cascade: false,
+            events: true,
         }
     }
 
     fn ddl(&self, req: &DdlRequest) -> Result<Vec<String>, DdlError> {
         crate::ddl::ddl(self, req)
+    }
+
+    fn ddl_undo(&self, req: &DdlRequest, failed: usize) -> DdlUndo {
+        match req {
+            DdlRequest::ReplaceProgram {
+                program,
+                before,
+                code,
+            } => crate::program::undo_replace(self, program, before, code, failed),
+            _ => DdlUndo::default(),
+        }
+    }
+
+    fn new_program(&self, kind: ProgramKind, schema: &str, table: Option<&str>) -> Option<String> {
+        Some(crate::program::template(self, kind, schema, table))
     }
 
     fn column_types(&self) -> &'static [&'static str] {

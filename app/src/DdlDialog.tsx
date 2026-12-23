@@ -5,7 +5,7 @@
 // too, with the SQL following them as they change.
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { BatchUpdateOut, DdlRequest, ErrorOut, ipc } from "./ipc";
+import { BatchUpdateOut, DdlRequest, DdlSql, ErrorOut, ipc } from "./ipc";
 import { connById, useStore } from "./store";
 import { newSqlTab } from "./tabs";
 import { useCopy } from "./copy";
@@ -34,8 +34,11 @@ type DdlAsk = {
   detail?: string;
   /// What the change does, counted.
   summary?: DdlChip[];
-  /// Data that goes with it, said before running.
-  warning?: string;
+  /// What goes with it, said before running; it may depend on the SQL.
+  warning?: string | ((sql: string[]) => string | undefined);
+  /// Where DDL cannot be rolled back: what a failure half way does, if not
+  /// the usual "the ones before it stay applied".
+  recovery?: string;
   /// Something is destroyed: Run waits until this name is typed, and is
   /// labelled `runLabel` ("Drop table").
   confirmName?: string;
@@ -70,7 +73,7 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
   // Nothing typed yet: "needs a name" would only nag.
   const [touched, setTouched] = useState(false);
   const [typed, setTyped] = useState("");
-  const [sql, setSql] = useState<string[] | null>(null);
+  const [sql, setSql] = useState<DdlSql | null>(null);
   // What keeps the request from becoming SQL (a missing name): a note, not an error.
   const [invalid, setInvalid] = useState<string | null>(null);
   const [error, setError] = useState<ErrorOut | null>(null);
@@ -105,7 +108,7 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  const n = sql?.length ?? 0;
+  const n = sql?.statements.length ?? 0;
   const confirmed = ask.confirmName === undefined || typed === ask.confirmName;
   const ready = phase === "confirm" && sql !== null && n > 0 && confirmed;
 
@@ -153,8 +156,9 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
   const dialect = profile?.dialect ?? "";
   const danger = ask.confirmName !== undefined;
   const failed = result?.error ? (result.error_index ?? 0) + 1 : 0;
-  const text = sql?.map((s) => s + ";").join("\n\n") ?? "";
+  const text = sql?.script ?? "";
   const editing = phase === "confirm";
+  const warning = typeof ask.warning === "function" ? sql && ask.warning(sql.statements) : ask.warning;
   const openInTab = () => {
     useDdl.setState({ ask: null });
     useStore.setState({ activeConnId: ask.connId });
@@ -231,16 +235,17 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
               ))}
             </pre>
           )}
-          {ask.warning && phase !== "done" && (
+          {warning && phase !== "done" && (
             <div className="banner warn">
-              <strong>{t("Warning")}</strong> {ask.warning}
+              <strong>{t("Warning")}</strong> {warning}
             </div>
           )}
           {n > 1 && editing && !transactionalDdl(dialect) && (
-            <div className="banner warn">
-              {t(
-                "Each statement is applied at once and cannot be rolled back: if one fails, the ones before it stay applied."
-              )}
+            <div className={"banner " + (ask.recovery ? "neutral" : "warn")}>
+              {ask.recovery ??
+                t(
+                  "Each statement is applied at once and cannot be rolled back: if one fails, the ones before it stay applied."
+                )}
             </div>
           )}
           {ask.confirmName !== undefined && phase !== "done" && (

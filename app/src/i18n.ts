@@ -210,6 +210,21 @@ const IT: Record<string, string> = {
   "code not available": "codice non disponibile",
   "Read the code again": "Rileggi il codice",
   "Open the code": "Apri il codice",
+  "Code not saved": "Codice non salvato",
+  "code not saved": "codice non salvato",
+  "Goes back to the code on the server": "Torna al codice che c'è sul server",
+  "Shows the SQL, then saves the code on the server": "Mostra l'SQL, poi salva il codice sul server",
+  "Save the code of {name} from its tab, after checking the SQL": "Salva il codice di {name} dalla sua scheda, dopo aver controllato l'SQL",
+  "Save {name}": "Salva {name}",
+  "Drop {name}?": "Eliminare {name}?",
+  "Drop": "Elimina",
+  "If the table has other triggers for the same moment, this one will run after them.": "Se la tabella ha altri trigger per lo stesso momento, questo verrà eseguito dopo di loro.",
+  "It is dropped and created again: the permissions given on it alone are lost.": "Viene eliminata e ricreata: i permessi dati solo su di essa vanno persi.",
+  "The code in use is not touched if the new one has an error.": "Se il nuovo codice ha un errore, quello in uso non viene toccato.",
+  "Its code goes with it: copy it first if you may need it again. It cannot be undone.": "Va perso anche il codice: copialo prima, se può servire ancora. Non si può annullare.",
+  "New procedure…": "Nuova procedura…",
+  "New function…": "Nuova funzione…",
+  "New event…": "Nuovo evento…",
   "Functions": "Funzioni",
   "Events": "Eventi",
   "procedures and functions unavailable": "procedure e funzioni non disponibili",
@@ -1278,6 +1293,15 @@ const IT: Record<string, string> = {
 /// crate; keep them in sync when a backend message changes.
 const MSG: Record<string, string> = {
   // Stored programs (§10).
+  "The code must start with CREATE {kind}, followed by the name": "Il codice deve iniziare con CREATE {kind}, seguito dal nome",
+  "The name cannot change here: create a new one with that name, then drop this one":
+    "Qui il nome non si può cambiare: creane una nuova con quel nome, poi elimina questa",
+  "The code on the server changed after it was opened here: nothing was saved":
+    "Il codice sul server è cambiato dopo che è stato aperto qui: non è stato salvato nulla",
+  "Copy your changes, discard them to read the code again, then put them back.":
+    "Copia le tue modifiche, scartale per rileggere il codice, poi rimettile.",
+  "The previous code could not be put back: {why}. Discard in the tab shows it: copy it before closing.":
+    "Non è stato possibile rimettere il codice precedente: {why}. Con Scarta nella scheda lo rivedi: copialo prima di chiudere.",
   "The server does not show this code to this user": "Il server non mostra questo codice a questo utente",
   "The code is shown to the user that created it (its DEFINER) and to users with SHOW_ROUTINE (from MySQL 8.0.20) or SELECT on every database.":
     "Il codice è visibile all'utente che l'ha creato (il DEFINER) e a chi ha il permesso SHOW_ROUTINE (da MySQL 8.0.20) oppure SELECT su tutti i database.",

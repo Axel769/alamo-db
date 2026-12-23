@@ -272,6 +272,17 @@ struct BatchItem {
     fetch: Fetch,
 }
 
+/// Statements that return nothing to re-read.
+fn plain_items(statements: Vec<String>) -> Vec<BatchItem> {
+    statements
+        .into_iter()
+        .map(|sql| BatchItem {
+            sql,
+            fetch: Fetch::None,
+        })
+        .collect()
+}
+
 enum Fetch {
     None,
     Returning,
@@ -1388,9 +1399,13 @@ impl Session {
             .ddl(req)
             .map_err(|e| Box::new(DbError::internal(e.0).with_category(ErrorCategory::Sql)))?;
         let caps = self.capabilities();
-        if stmts
-            .iter()
-            .any(|s| alamo_core::splitter::split_statements(s, caps.backslash_escapes).len() != 1)
+        // The code of a program is the user's own statement, with `;` inside:
+        // that it is a single one, the server checks (§6.5).
+        let written = matches!(req, DdlRequest::ReplaceProgram { .. });
+        if !written
+            && stmts.iter().any(|s| {
+                alamo_core::splitter::split_statements(s, caps.backslash_escapes).len() != 1
+            })
         {
             return Err(Box::new(
                 DbError::internal("A type, default or comment ends the statement with ;")
@@ -1418,21 +1433,76 @@ impl Session {
             )));
         }
         let stmts = self.ddl_sql(req)?;
+        if let DdlRequest::ReplaceProgram {
+            program, before, ..
+        } = req
+        {
+            // Read again: writing over someone else's change would lose it,
+            // and `before` is what an undo puts back.
+            if self.program_source(program).await? != *before {
+                let mut e = DbError::internal(
+                    "The code on the server changed after it was opened here: nothing was saved",
+                )
+                .with_category(ErrorCategory::Sql);
+                e.hint = Some(
+                    "Copy your changes, discard them to read the code again, then put them back."
+                        .into(),
+                );
+                return Err(Box::new(e));
+            }
+        }
         let database = matches!(
             req,
             DdlRequest::CreateDatabase(_) | DdlRequest::DropDatabase { .. }
         );
         let frame = self.capabilities().transactional_ddl && !database;
-        let items: Vec<BatchItem> = stmts
-            .into_iter()
-            .map(|sql| BatchItem {
-                sql,
-                fetch: Fetch::None,
-            })
-            .collect();
-        let out = self.batch_on_shared(&items, &mut None, frame).await;
+        let mut out = self
+            .batch_on_shared(&plain_items(stmts), &mut None, frame)
+            .await;
+        if let (Ok(o), false) = (&mut out, frame) {
+            self.undo_ddl(req, o).await;
+        }
         self.source_cache.lock().unwrap().clear();
         out
+    }
+
+    /// Where DDL is not transactional, the change that failed half way is
+    /// put back by the dialect's own statements. Whether it worked is read
+    /// from the server, not deduced from them.
+    async fn undo_ddl(&self, req: &DdlRequest, out: &mut BatchUpdateOut) {
+        let DdlRequest::ReplaceProgram {
+            program, before, ..
+        } = req
+        else {
+            return;
+        };
+        let (Some(error), Some(failed)) = (&mut out.error, out.error_index) else {
+            return;
+        };
+        let undo = self.sticky().dialect().ddl_undo(req, failed as usize);
+        // Not through the registry: a table loading now would refuse it, and
+        // the program would stay missing. The connection makes it wait.
+        let undone = match self.shared_session().await {
+            Ok(shared) => {
+                let items = plain_items(undo.restore);
+                let done = Self::batch_atomic(&shared, &items, &mut None, false).await;
+                for sql in undo.session {
+                    let _ = Self::batch_stmt_outcome(&shared, &sql).await;
+                }
+                done.map(|o| o.error.map(|e| e.message))
+            }
+            Err(e) => Err(e),
+        };
+        out.rolled_back = self
+            .program_source(program)
+            .await
+            .is_ok_and(|now| now == *before);
+        let why = undone.unwrap_or_else(|e| Some(e.message));
+        if let (false, Some(why)) = (out.rolled_back, why) {
+            error.hint = Some(format!(
+                "The previous code could not be put back: {why}. Discard in the tab shows it: copy it before closing."
+            ));
+        }
     }
 
     /// The table for the structure editor (§9.5.8), on introspection like

@@ -4,11 +4,13 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { openDdl } from "./DdlDialog";
 import { locale, t } from "./i18n";
-import { ipc } from "./ipc";
+import { ipc, ProgramRef } from "./ipc";
+import { canSwitchDb, transactionalDdl } from "./engines";
+import { programKey, programSourceKey } from "./programs";
 import { guardUnsaved } from "./pending";
-import { invalidateSchemas, invalidateTable } from "./schemaCache";
-import { closeLoss, closeTab, disconnectConn, releaseTabResults } from "./tabs";
-import { openConnFor, useStore } from "./store";
+import { invalidatePrograms, invalidateSchemas, invalidateTable } from "./schemaCache";
+import { closeLoss, closeTab, disconnectConn, newSqlTab, persistWorkspace, releaseTabResults } from "./tabs";
+import { connById, openConnFor, useStore } from "./store";
 
 const tableTabs = (connId: number, schema: string, name: string) =>
   useStore
@@ -203,6 +205,95 @@ export function dropSchema(qc: QueryClient, connId: number, name: string): void 
     build: (_, cascade) => ({ kind: "drop_schema", name, cascade }),
     onDone: (r) => {
       if (!r.error) schemaDropped(qc, connId, name);
+    },
+  });
+}
+
+/// "New procedure" and its kin: the script to complete, in an SQL tab. It
+/// runs from there like any other, so nothing is created before Run.
+export async function newProgram(connId: number, kind: ProgramRef["kind"], schema: string, table: string | null = null): Promise<void> {
+  const sql = await ipc.newProgramSql(connId, kind, schema, table);
+  useStore.setState({ activeConnId: connId });
+  const switchDb = canSwitchDb(connById(useStore.getState(), connId)?.profile.dialect);
+  newSqlTab(sql, false, undefined, switchDb ? schema : undefined);
+}
+
+const dialectOf = (connId: number) => connById(useStore.getState(), connId)?.profile.dialect ?? "";
+
+/// Saves the changed code of a program tab: the SQL first, then the run. The
+/// draft ends only when the server has the new code.
+export function saveProgram(qc: QueryClient, tabId: string, code: string): void {
+  const tab = useStore.getState().tabs.find((x) => x.id === tabId);
+  const program = tab?.program;
+  const before = tab?.programEdit?.before;
+  if (!tab || !program || !before || tab.connId === null) return;
+  const connId = tab.connId;
+  const trigger = program.kind === "trigger";
+  openDdl({
+    connId,
+    title: t("Save {name}", { name: program.name }),
+    runLabel: t("Save"),
+    warning: (sql) => {
+      if (trigger)
+        return transactionalDdl(dialectOf(connId))
+          ? undefined
+          : t("If the table has other triggers for the same moment, this one will run after them.");
+      return sql.some((s) => s.startsWith("DROP "))
+        ? t("It is dropped and created again: the permissions given on it alone are lost.")
+        : undefined;
+    },
+    recovery: t("The code in use is not touched if the new one has an error."),
+    build: () => ({ kind: "replace_program", program, before, code }),
+    onDone: (r) => {
+      if (r.error) return;
+      void (async () => {
+        const now = await savedAs(qc, connId, program);
+        // The new code first, then the end of the draft: the editor would
+        // go back to the old one for a moment.
+        await qc.fetchQuery({
+          queryKey: programSourceKey(connId, now),
+          queryFn: () => ipc.programSource(connId, now),
+          staleTime: 0,
+        });
+        const s = useStore.getState();
+        s.setProgram(tabId, now);
+        s.setProgramEdit(tabId, null);
+        persistWorkspace();
+      })()
+        .catch(console.error)
+        .finally(() => invalidatePrograms(qc, connId));
+    },
+  });
+}
+
+/// The program after a save. PG: other arguments make it another function,
+/// the one that was not in the list before.
+async function savedAs(qc: QueryClient, connId: number, p: ProgramRef): Promise<ProgramRef> {
+  if (p.arguments === null) return p;
+  const same = (await ipc.schemaPrograms(connId, p.schema)).filter((x) => x.kind === p.kind && x.name === p.name);
+  if (same.some((x) => x.arguments === p.arguments)) return p;
+  const known = qc.getQueryData<{ name: string; arguments: string | null }[]>(["programs", connId, p.schema]) ?? [];
+  const found = same.find((x) => !known.some((k) => k.name === x.name && k.arguments === x.arguments)) ?? same[0];
+  return found ? { ...p, arguments: found.arguments } : p;
+}
+
+export function dropProgram(qc: QueryClient, connId: number, program: ProgramRef): void {
+  openDdl({
+    connId,
+    title: t("Drop {name}?", { name: program.name }),
+    detail: transactionalDdl(dialectOf(connId))
+      ? undefined
+      : t("Its code goes with it: copy it first if you may need it again. It cannot be undone."),
+    runLabel: t("Drop"),
+    confirmName: program.name,
+    cascade: true,
+    build: (_, cascade) => ({ kind: "drop_program", program, cascade }),
+    onDone: (r) => {
+      invalidatePrograms(qc, connId);
+      if (r.error) return;
+      const key = programKey(program);
+      for (const tab of useStore.getState().tabs)
+        if (tab.connId === connId && tab.program && programKey(tab.program) === key) closeTab(tab.id);
     },
   });
 }

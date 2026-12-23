@@ -14,6 +14,7 @@ pub mod error;
 pub mod execute;
 pub mod introspect;
 pub mod oid;
+pub mod program;
 pub mod tls;
 
 pub use dialect::PgDialect;

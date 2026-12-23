@@ -721,9 +721,14 @@ body,
 }
 
 /* Tab with the code of a stored program. */
+.program-kind,
+.program-name {
+  font-size: var(--text-md);
+}
+
 .program-kind {
   color: var(--cell-muted-fg);
-  padding-left: 6px;
+  padding: 0 4px 0 6px;
   white-space: nowrap;
 }
 

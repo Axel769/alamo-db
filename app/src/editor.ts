@@ -13,7 +13,7 @@ import {
   CompletionContext,
   CompletionResult,
 } from "@codemirror/autocomplete";
-import { defaultKeymap, history, historyKeymap, indentLess, indentMore, toggleComment } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, indentLess, indentMore, toggleComment } from "@codemirror/commands";
 import { keywordCompletionSource, PostgreSQL, schemaCompletionSource, SQLNamespace } from "@codemirror/lang-sql";
 import {
   ensureSyntaxTree,
@@ -1021,14 +1021,21 @@ const editorTheme = EditorView.theme({
 
 /// An editor of its own for one text (the code of a stored program): the
 /// look and the keys of the SQL tabs, without running, autosave and
-/// completion.
-export function codeEditorState(doc: string, dialect: string): EditorState {
+/// completion. `from`: the text, or a state whose text, cursor and undo go
+/// on. `onChange`: null = read-only.
+export function codeEditorState(
+  from: string | EditorState,
+  dialect: string,
+  onChange: ((state: EditorState) => void) | null
+): EditorState {
+  const of = (id: ActionId, run: Command) => (bindings().get(id) ?? []).map((key) => ({ key, run }));
   const keys: KeyBinding[] = [
-    ...(bindings().get("editor.search") ?? []).map((key) => ({ key, run: openSearchPanel })),
-    ...fixedKeymap(defaultKeymap, searchKeymap),
+    ...of("editor.search", openSearchPanel),
+    ...of("editor.toggle_comment", toggleComment),
+    { key: "Tab", run: insertIndent, shift: indentLess },
+    ...fixedKeymap(defaultKeymap, historyKeymap, searchKeymap),
   ];
-  return EditorState.create({
-    doc,
+  const config = {
     extensions: [
       lineNumbers(),
       new LanguageSupport(sqlSyntax(dialect).lang.language),
@@ -1038,11 +1045,19 @@ export function codeEditorState(doc: string, dialect: string): EditorState {
       highlightSelectionMatches(),
       phrasesExt(),
       appearanceExt(),
+      history(),
+      editorSettingsExt(),
       keymap.of(keys),
-      EditorState.readOnly.of(true),
+      EditorState.readOnly.of(onChange === null),
+      EditorView.updateListener.of((u) => {
+        if (u.docChanged) onChange?.(u.state);
+      }),
       editorTheme,
     ],
-  });
+  };
+  return typeof from === "string"
+    ? EditorState.create({ ...config, doc: from })
+    : EditorState.fromJSON(from.toJSON({ history: historyField }), config, { history: historyField });
 }
 
 export class SqlEditor {
