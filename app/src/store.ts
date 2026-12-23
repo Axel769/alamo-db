@@ -22,6 +22,9 @@ export type StatementUi = {
   charOffset: number | null;
   running: boolean;
   outcome: OutcomeOut | null;
+  /// When it started (Date.now()); null while it waits its turn, and for
+  /// good if it is skipped.
+  startedAt: number | null;
   elapsedMs: number;
   notices: ErrorOut[];
   resultId: number | null;
@@ -68,6 +71,7 @@ function emptyStatement(index: number): StatementUi {
     charOffset: null,
     running: false,
     outcome: null,
+    startedAt: null,
     elapsedMs: 0,
     notices: [],
     resultId: null,
@@ -1042,8 +1046,8 @@ export const useStore = create<Store>((set, get) => ({
               pins: [
                 ...t.pins,
                 ...t.statements.flatMap((st, i) =>
-                  st.pinned && st.resultId !== null
-                    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: t.startedAt ?? Date.now() }]
+                  st.pinned && st.resultId !== null && st.startedAt !== null
+                    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: st.startedAt }]
                     : []
                 ),
               ],
@@ -1175,6 +1179,7 @@ export const useStore = create<Store>((set, get) => ({
           });
           const st = at(ev.index);
           st.running = true;
+          st.startedAt = Date.now();
           t.selected = ev.index;
           break;
         }

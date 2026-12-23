@@ -46,6 +46,7 @@ import ConnectionPage, { connInitials } from "./ConnectionPage";
 import CommandPalette from "./CommandPalette";
 import SchemaTree from "./SchemaTree";
 import { recordHistory } from "./history";
+import { runLabel, runTime } from "./clock";
 import TabBar from "./TabBar";
 import TableTab from "./TableTab";
 import { freeSticky, stopExecution } from "./sticky";
@@ -2028,8 +2029,8 @@ function StudioInner() {
                     <>
                       <div className="result-bar">
                         <span className="writes-to" role="status">
-                          {t("Pinned result, run at {time}: read-only, it stays until you unpin it or close the tab.", {
-                            time: new Date(shownPin.ranAt).toLocaleTimeString(locale()),
+                          {t("Pinned result, {run}: read-only, it stays until you unpin it or close the tab.", {
+                            run: runLabel(shownPin.ranAt),
                           })}
                         </span>
                       </div>
@@ -2085,7 +2086,12 @@ function StudioInner() {
             {sel.streaming || (tab && tableMayHaveMore(tab)) ? "+" : ""} · {(sel.layoutBytes / 1048576).toFixed(1)} MB
           </span>
         )}
-        {sel && sel.elapsedMs > 0 && <span>{(sel.elapsedMs / 1000).toFixed(2)} s</span>}
+        {sel && sel.startedAt !== null && (
+          <span>
+            {runLabel(sel.startedAt)}
+            {sel.elapsedMs > 0 && ` · ${(sel.elapsedMs / 1000).toFixed(2)} s`}
+          </span>
+        )}
         {store.connections.length > 0 && (
           <span className="statusbar-conns">
             {t("{n} open connections", { n: profileConns(store.connections).length })}:{" "}
@@ -2490,6 +2496,7 @@ function ScriptPane({ tab, onSelect }: { tab: TabUi; onSelect: (i: number) => vo
               <th>#</th>
               <th>Statement</th>
               <th>{t("Outcome")}</th>
+              <th>{t("Run at")}</th>
               <th>{t("Time")}</th>
             </tr>
           </thead>
@@ -2506,6 +2513,7 @@ function ScriptPane({ tab, onSelect }: { tab: TabUi; onSelect: (i: number) => vo
                   <td className="num">{i + 1}</td>
                   <td className="mono">{stmtSnippet(tab.execSql, tab.statements, i, 90)}</td>
                   <td className={st.outcome || st.running ? "" : "muted"}>{stmtOutcome(st)}</td>
+                  <td className="num">{st.startedAt !== null && runTime(st.startedAt)}</td>
                   <td className="num">{fmtElapsed(st.elapsedMs)}</td>
                 </tr>
               );
@@ -2524,9 +2532,10 @@ function scriptTable(tab: TabUi): string {
     String(i + 1),
     stmtSnippet(tab.execSql, tab.statements, i, Infinity),
     st.outcome?.kind === "failed" ? `${t("Error")}: ${st.outcome.error.message}` : stmtOutcome(st),
+    st.startedAt !== null ? runTime(st.startedAt) : "",
     fmtElapsed(st.elapsedMs),
   ]);
-  return toDelimited([["#", "Statement", t("Outcome"), t("Time")], ...rows]);
+  return toDelimited([["#", "Statement", t("Outcome"), t("Run at"), t("Time")], ...rows]);
 }
 
 /// "Export all" of a script with at least two result sets: every result in
@@ -2659,12 +2668,12 @@ function PinButton({ tab, shown }: { tab: TabUi; shown: PinnedResult | null }) {
 function PinTab({ tab, pin, active }: { tab: TabUi; pin: PinnedResult; active: boolean }) {
   const showPin = useStore((s) => s.showPin);
   const unpin = useStore((s) => s.unpin);
-  const time = new Date(pin.ranAt).toLocaleTimeString(locale());
+  const run = runLabel(pin.ranAt);
   return (
     <button
       className={"stmt-tab pinned" + (active ? " active" : "")}
       onClick={() => showPin(tab.id, pin.id)}
-      title={`${t("Pinned result, run at {time}", { time })}\n${condense(pin.sql, 400)}`}
+      title={`${t("Pinned result, {run}", { run })}\n${condense(pin.sql, 400)}`}
     >
       <span className="stmt-tab-n">
         <IconPin />
