@@ -734,12 +734,9 @@ function StudioInner() {
     }
   }, []);
 
-  /// The tab's connection can take an execution: no pending edits left
-  /// (§9.5.1: they belong to the results it replaces), sticky free, alive,
-  /// on database `db` (the tab's if missing). `false` = a banner or a
-  /// dialog said why.
+  /// The tab's connection can take an execution: sticky free, alive, on
+  /// database `db` (the tab's if missing). `false` = a banner said why.
   const connReady = useCallback(async (connId: number, tabId: string, db?: string | null): Promise<boolean> => {
-    if (!(await guardUnsaved([tabId]))) return false;
     if (!(await stickyReady(connId))) return false;
     if (!(await ensureLive(connId))) return false;
     const tabDb = useStore.getState().tabs.find((x) => x.id === tabId)?.db ?? null;
@@ -761,6 +758,8 @@ function StudioInner() {
     // execute from the editor; neither does a disconnected tab.
     if (!tab || tab.kind !== "sql" || tab.connId === null) return null;
     const connId = tab.connId;
+    // §9.5.1: a run releases the results the pending edits belong to.
+    if (!(await guardUnsaved([tab.id]))) return null;
     if (!(await connReady(connId, tab.id))) return null;
     flushAutosave();
     const toRun = await editorRef.current?.sqlToRun(mode);
@@ -802,17 +801,22 @@ function StudioInner() {
       const db = classes
         .slice(0, index)
         .reduce((at, c, i) => (tab.statements[i]?.outcome?.kind === "failed" ? at : (c.use_database ?? at)), tab.execDb);
+      // Only the edits on these rows are at stake, not those on another
+      // result of the script. Saved ones are not in the rows on screen.
+      const edited = (x: TabUi) => x.edit?.resultId === st.resultId && unsavedCount(x) > 0;
+      const stale = edited(tab);
+      if (stale && !(await guardUnsaved([tab.id], false, true))) return;
       if (!(await connReady(connId, tab.id, db))) return;
       // The checks take a moment: another run may have replaced the results.
       const now = useStore.getState().tabs.find((x) => x.id === tab.id);
       if (!now || now.connId !== connId || now.execId !== tab.execId || stickyRunningTab(useStore.getState(), connId)) return;
       // Or a cell of these rows is being edited: the same place would be
       // another record in the new ones.
-      if (overTab() || unsavedCount(now) > 0) return;
+      if (overTab() || edited(now)) return;
       setExecError(null);
       const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
       const execId = st.plan ? await ipc.explain(connId, sql, st.plan.analyzed, onEvent) : await ipc.execute(connId, sql, onEvent);
-      useStore.getState().startRefresh(tab.id, execId, index);
+      useStore.getState().startRefresh(tab.id, execId, index, stale);
     } catch (e) {
       setExecError(asErrorOut(e));
     }

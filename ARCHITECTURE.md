@@ -1263,7 +1263,8 @@ the grid shows.
   message that points to Run. That is also why it needs no production confirmation. A
   plan (§9.5.5) is explained again, with ANALYZE if it had it.
 - **The old rows stay until the first new ones** (`TabUi.refresh`), read-only and with
-  the time they were read; an error takes their place, a cancel leaves them. Not until
+  the time they were read; an error takes their place, a cancel leaves them (unless edits
+  on them were saved just before: they would show the old values). Not until
   the columns: servers send those before a slow query has any row. A pinned
   result is kept as in a run (§9.5.7); a kept one on screen is not refreshed.
 - **On the database it was read from** (`TabUi.execDb`, and the `USE`s before the

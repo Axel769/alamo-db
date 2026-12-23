@@ -315,8 +315,9 @@ export type TabUi = {
   execSpans: BoundSpan[];
   /// The current execution re-reads one result (§9.5.9). `next` is the new
   /// one until its first rows: up to then the old one stays on screen as it
-  /// was, and a cancel leaves it there.
-  refresh: { index: number; next: StatementUi | null } | null;
+  /// was, and a cancel leaves it there. Not if it is `stale`: edits on it
+  /// were saved just before, and its rows do not have them.
+  refresh: { index: number; next: StatementUi | null; stale: boolean } | null;
 };
 
 /// The table as read and the edited copy (§9.5.8). `before` null: a table
@@ -533,7 +534,7 @@ type Store = {
   ) => void;
   startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[]) => void;
   /// Execution `execId` runs statement `index` of the tab again, alone.
-  startRefresh: (tabId: string, execId: number, index: number) => void;
+  startRefresh: (tabId: string, execId: number, index: number, stale: boolean) => void;
   setParams: (id: string, params: Record<string, ParamValue>) => void;
   /// Stop or Cancel sent for `execId`: see `TabUi.stoppingSince`. The
   /// pause is over (no more pages are asked for).
@@ -1212,7 +1213,7 @@ export const useStore = create<Store>((set, get) => ({
     replayQueued(get(), tabId, execId);
   },
 
-  startRefresh: (tabId, execId, index) => {
+  startRefresh: (tabId, execId, index, stale) => {
     set((s) => ({
       tabs: s.tabs.map((t) =>
         t.id === tabId
@@ -1223,7 +1224,7 @@ export const useStore = create<Store>((set, get) => ({
               running: true,
               startedAt: Date.now(),
               stoppingSince: null,
-              refresh: { index, next: { ...emptyStatement(index), charOffset: t.statements[index].charOffset } },
+              refresh: { index, stale, next: { ...emptyStatement(index), charOffset: t.statements[index].charOffset } },
             }
           : t
       ),
@@ -1338,7 +1339,7 @@ export const useStore = create<Store>((set, get) => ({
         if (old.pinned) t.pins = [...t.pins, ...keptPin(t, index)];
         else drop(old);
         statements[index] = next;
-        t.refresh = { index, next: null };
+        t.refresh = { ...t.refresh, next: null };
       };
 
       const patch: Partial<Store> = {};
@@ -1428,7 +1429,7 @@ export const useStore = create<Store>((set, get) => ({
           if (ev.outcome.kind === "cancelled") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "exported") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "failed") t.selected = ev.index;
-          if (ev.outcome.kind !== "cancelled") swapIn();
+          if (ev.outcome.kind !== "cancelled" || t.refresh?.stale) swapIn();
           break;
         }
         case "finished": {
@@ -1436,7 +1437,8 @@ export const useStore = create<Store>((set, get) => ({
           t.stoppingSince = null;
           t.execState = ev.state;
           // A refresh cancelled before its first row: the old rows stay.
-          if (t.refresh?.next) drop(t.refresh.next);
+          if (t.refresh?.stale) swapIn();
+          else if (t.refresh?.next) drop(t.refresh.next);
           t.refresh = null;
           // Execution dropped by Reconnect or Disconnect (§7.2): its open
           // statement got no `statement_finished`. Its rows stay, cancelled.
