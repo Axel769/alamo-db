@@ -209,7 +209,9 @@ It is not "a pool". It is three distinct things:
    seconds and must not make the list and the tree wait. The whole-server
    autocomplete catalog (§10) runs there too: it starts at every connect and
    on a server with 20,000 tables it held the introspection lane for seconds
-   (the table list of a database: 6 s instead of 0.1 s).
+   (the table list of a database: 6 s instead of 0.1 s). The list of the server's
+   sessions (§10.1) has a third one, for the opposite reason: it must answer when a
+   catalog query is stuck.
 3. **Out-of-band cancellation channel** — by definition outside the connection
    that is executing (see §7).
 
@@ -2002,6 +2004,29 @@ dialect's rules both would look like reads.
   in the program's order, `OUT` parameters come back through variables read at the end
   (MySQL) or as the row of the `CALL` (PostgreSQL), arguments with a default are left to it
   and listed in the comment on top.
+
+### 10.1 Server sessions (decided 2026-12-23)
+
+A tab (`sessions`) lists who is connected to the server, what they run and since when. One
+per profile's connection, placed before its databases: it belongs to none of them.
+
+- **A lane of its own** (`monitor`), not introspection: the list is needed most when a
+  catalog query hangs on a lock, and would hang behind it. Lazy, and shared with another
+  auxiliary lane when the user has few connections (§3.2). The connection that reads the
+  list is left out of it.
+- **Read on request**, or every few seconds if the user says so, and only while the tab is in
+  front: reading takes locks on the server too.
+- **MySQL/MariaDB**: `information_schema.PROCESSLIST`, with the open transactions of
+  `INNODB_TRX`: an idle session holding one is the usual reason why others wait. The two
+  ask for the same privilege, `PROCESS`, but only the second says when it is missing; the
+  first silently lists the user's own sessions. That is how the tab knows it is not showing
+  them all, and says it: `SHOW GRANTS` would have to be parsed, roles included.
+- **PostgreSQL**: `pg_stat_activity`. Without `pg_read_all_stats` the others are listed, not
+  what they do.
+- **Alamo's own connections are marked**, those of every profile open in this app: by server
+  and id on MySQL, by process id and start time on PostgreSQL, where ids are used again.
+- The query text is cut at 60,000 characters, before that by the server itself (64 KB on
+  MySQL, `track_activity_query_size` on PostgreSQL, 1 KB by default): the tab says when it is.
 
 ---
 

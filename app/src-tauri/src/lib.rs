@@ -1881,6 +1881,24 @@ async fn schema_stats(
         .collect())
 }
 
+/// The sessions open on the server (§10.1), with those of this app marked,
+/// of whatever profile.
+#[tauri::command]
+async fn server_sessions(
+    state: State<'_, AppState>,
+    conn_id: u64,
+) -> Result<alamo_session::sessions::ServerSessionsOut, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    let own: Vec<_> = locked(&state.sessions)
+        .values()
+        .flat_map(|s| s.own_sessions())
+        .collect();
+    session
+        .server_sessions(&own)
+        .await
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
 #[tauri::command]
 async fn schema_relations(
     state: State<'_, AppState>,
@@ -4100,6 +4118,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             favorite_set,
             schema_list,
             schema_stats,
+            server_sessions,
             schema_relations,
             schema_relations_all,
             schema_programs,

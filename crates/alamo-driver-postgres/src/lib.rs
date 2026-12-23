@@ -15,6 +15,7 @@ pub mod execute;
 pub mod introspect;
 pub mod oid;
 pub mod program;
+pub mod sessions;
 pub mod tls;
 
 pub use dialect::PgDialect;
@@ -34,6 +35,7 @@ use tokio_postgres::{AsyncMessage, Client, NoTls, Socket};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use alamo_core::error::DbError;
+use alamo_core::server_session::SessionKey;
 use alamo_core::tls::TlsOptions;
 use alamo_core::NetOptions;
 
@@ -157,8 +159,11 @@ impl PgSession {
             .map(|row| row.get::<_, i32>(0));
         let backend_start = client
             .query_opt(
-                "SELECT backend_start::text FROM pg_catalog.pg_stat_activity \
-                 WHERE pid = pg_catalog.pg_backend_pid()",
+                &format!(
+                    "SELECT {} FROM pg_catalog.pg_stat_activity \
+                     WHERE pid = pg_catalog.pg_backend_pid()",
+                    sessions::STARTED_SQL
+                ),
                 &[],
             )
             .await
@@ -200,6 +205,15 @@ impl PgSession {
     /// Empties the queue of the notices received so far, in arrival order.
     pub fn drain_notices(&self) -> Vec<DbError> {
         self.notices.lock().unwrap().drain(..).collect()
+    }
+
+    /// This session in the server's list. `None` = its identity could not be
+    /// read at connect.
+    pub fn session_key(&self) -> Option<SessionKey> {
+        Some(SessionKey {
+            id: u64::try_from(self.backend_pid?).ok()?,
+            started: Some(self.backend_start.clone()?),
+        })
     }
 
     /// §7.2 escalation: `pg_terminate_backend` on a new connection.
@@ -244,9 +258,12 @@ impl PgSession {
         let row = match backend_start {
             Some(start) => client
                 .query_opt(
-                    "SELECT pg_catalog.pg_terminate_backend(pid) \
-                     FROM pg_catalog.pg_stat_activity \
-                     WHERE pid = $1 AND backend_start::text = $2",
+                    &format!(
+                        "SELECT pg_catalog.pg_terminate_backend(pid) \
+                         FROM pg_catalog.pg_stat_activity \
+                         WHERE pid = $1 AND {} = $2",
+                        sessions::STARTED_SQL
+                    ),
                     &[&pid, &start],
                 )
                 .await

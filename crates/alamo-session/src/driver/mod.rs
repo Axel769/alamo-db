@@ -26,6 +26,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
     SourceColumn, TriggerInfo,
 };
+use alamo_core::server_session::{OwnSession, ServerSessions};
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{TlsInfo, TlsMode, TlsOptions};
 use alamo_core::NetOptions;
@@ -258,6 +259,13 @@ pub trait Connection: Send + Sync + 'static {
     /// where the server notices dead connections by itself, or the identity
     /// cannot be read.
     fn server_conn_id(&self) -> Option<ServerConnId>;
+
+    /// This connection in the list of `server_sessions`. `None` = its
+    /// identity could not be read.
+    fn own_session(&self) -> Option<OwnSession>;
+
+    /// The sessions open on the server, this one excluded (§10.1).
+    fn server_sessions(&self) -> BoxFuture<'_, DbResult<ServerSessions>>;
 
     /// Closes on the server the connections `old` of the same profile,
     /// abandoned because they were dead for us — not necessarily for the

@@ -28,7 +28,7 @@ import {
   useStore,
 } from "./store";
 import { openDatabaseList, openDatabasePageOn } from "./databases";
-import { makePermanent, newSqlTab, newTableDraft, openTablePreview } from "./tabs";
+import { makePermanent, newSqlTab, newTableDraft, openSessions, openTablePreview } from "./tabs";
 import { createDatabase, createSchema } from "./schemaActions";
 import { IconAlert, IconCheck, IconChevronLeft, IconCopy, IconKey, IconPlus, IconRefresh, IconStar, RelIcon } from "./icons";
 import { useCopy } from "./copy";
@@ -285,6 +285,13 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
           {/* With an open database the query is born there, like "New query here". */}
           <button className="btn small" onClick={() => newQueryOn(opened)}>
             {t("New query")}
+          </button>
+          <button
+            className="btn small"
+            title={t("Who is connected to the server, and what they are running")}
+            onClick={() => openSessions(connId)}
+          >
+            {t("Sessions")}
           </button>
           <button className="btn small" onClick={() => onEditProfile(conn.profile.id)}>
             {t("Profile…")}

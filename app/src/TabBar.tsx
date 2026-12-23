@@ -27,6 +27,7 @@ import {
   closableNear,
   closeSeveral,
   closeTabsGuarded,
+  openSessions,
   databaseId,
   makePermanent,
   moveTab,
@@ -505,6 +506,17 @@ export default function TabBar() {
       )}
       {menu && menuGroup && (
         <MenuBox x={menu.x} y={menu.y}>
+          <button
+            className="tab-menu-item"
+            disabled={!menuGroup.conn}
+            onClick={() => {
+              if (menuGroup.conn) openSessions(menuGroup.conn.connId);
+              closeMenu();
+            }}
+          >
+            {t("Server sessions")}
+          </button>
+          <div className="tab-menu-sep" />
           <MenuItem
             label={t("Close this connection's tabs")}
             ids={closableInGroups(menuGroup.gid, "mine")}

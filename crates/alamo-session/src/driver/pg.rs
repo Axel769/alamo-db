@@ -12,6 +12,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
     SourceColumn, TriggerInfo,
 };
+use alamo_core::server_session::{OwnSession, ServerSessions};
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{TlsInfo, TlsMode, TlsOptions};
 use alamo_core::NetOptions;
@@ -286,6 +287,22 @@ impl Connection for PgConn {
 
     fn kill_abandoned<'a>(&'a self, _old: &'a [ServerConnId]) -> BoxFuture<'a, ()> {
         async {}.boxed()
+    }
+
+    fn own_session(&self) -> Option<OwnSession> {
+        Some(OwnSession {
+            server: None,
+            key: self.0.session_key()?,
+        })
+    }
+
+    fn server_sessions(&self) -> BoxFuture<'_, DbResult<ServerSessions>> {
+        async move {
+            alamo_driver_postgres::sessions::sessions(&self.0.client)
+                .await
+                .map_err(boxed)
+        }
+        .boxed()
     }
 
     /// Dropping the client closes the connection.

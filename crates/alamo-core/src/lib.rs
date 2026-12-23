@@ -30,6 +30,7 @@ pub mod program;
 pub mod result_set;
 pub mod schema_edit;
 pub mod schema_info;
+pub mod server_session;
 pub mod sort;
 pub mod splitter;
 pub mod stream;

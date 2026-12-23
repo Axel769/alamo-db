@@ -20,6 +20,7 @@ pub mod export;
 pub mod introspect;
 pub mod plan;
 pub mod registry;
+pub mod sessions;
 pub mod source;
 pub mod table;
 pub mod txn;
@@ -38,6 +39,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
     TriggerInfo,
 };
+use alamo_core::server_session::OwnSession;
 use alamo_core::stream::FetchOptions;
 use alamo_core::tls::{TlsInfo, TlsOptions};
 pub use alamo_core::NetOptions;
@@ -320,6 +322,16 @@ struct LaneSetup {
     query_timeout_ms: u32,
 }
 
+/// Every connection a session opened on the server.
+#[derive(Default)]
+struct Opened {
+    /// Kept for when the session ends: after a sleep they may still be alive
+    /// there (§3.2, `server_conn_ids`).
+    conns: Vec<ServerConnId>,
+    /// To tell them in the list of the server's sessions (§10.1).
+    own: Vec<OwnSession>,
+}
+
 /// The server refused the connection because the user has run out of them
 /// (`max_user_connections`). MySQL/MariaDB only for now.
 fn is_connection_limit(e: &DbError) -> bool {
@@ -367,6 +379,9 @@ pub struct Session {
     /// do NOT become 30 connections. Lazy like introspection; the dedicated
     /// sticky for editing/transactions comes with M4.
     shared: tokio::sync::Mutex<Option<DbConn>>,
+    /// The list of the server's sessions (§10.1): apart from introspection,
+    /// because it is needed most when a catalog query hangs on a lock. Lazy.
+    monitor: tokio::sync::Mutex<Option<DbConn>>,
     /// The auxiliary lanes open one at a time: whoever opens must see those
     /// just opened by the others to be able to reuse them when the user has
     /// few connections (see `lazy_session`).
@@ -396,10 +411,7 @@ pub struct Session {
     /// recreated table gets a new oid (a miss, harmless), a renamed one
     /// keeps it (a stale name, which this avoids for the app's own DDL).
     source_cache: std::sync::Mutex<HashMap<ColumnSource, Option<SourceColumn>>>,
-    /// Every connection opened on the server, kept for when the session
-    /// ends: after a sleep they may still be alive there (§3.2,
-    /// `server_conn_ids`).
-    opened: std::sync::Mutex<Vec<ServerConnId>>,
+    opened: std::sync::Mutex<Opened>,
     /// Execution limits (§16); the idle rollback lives in `txn`.
     limits: Limits,
 }
@@ -460,7 +472,7 @@ impl Session {
         tls: TlsOptions,
         net: NetOptions,
     ) -> Result<Session, Box<DbError>> {
-        let opened = std::sync::Mutex::new(Vec::new());
+        let opened = std::sync::Mutex::new(Opened::default());
         let sticky = Self::open_lane(
             &*driver,
             &opened,
@@ -491,6 +503,7 @@ impl Session {
             introspect: tokio::sync::Mutex::new(None),
             stats: tokio::sync::Mutex::new(None),
             shared: tokio::sync::Mutex::new(None),
+            monitor: tokio::sync::Mutex::new(None),
             lane_gate: tokio::sync::Mutex::new(()),
             catalog_refused_at: std::sync::Mutex::new(None),
             production,
@@ -583,7 +596,7 @@ impl Session {
     /// `wait_timeout`: the app keeps them and the next session of the same
     /// profile closes them with `kill_abandoned`.
     pub fn server_conn_ids(&self) -> Vec<ServerConnId> {
-        self.opened.lock().unwrap().clone()
+        self.opened.lock().unwrap().conns.clone()
     }
 
     /// Closes on the server the connections `old` left behind by a
@@ -731,7 +744,7 @@ impl Session {
         self.registry.abort_all();
         self.source_cache.lock().unwrap().clear();
         fresh.kill_abandoned(old.server_conn_id().as_slice()).await;
-        for slot in [&self.introspect, &self.stats, &self.shared] {
+        for slot in [&self.introspect, &self.stats, &self.shared, &self.monitor] {
             let Ok(mut lane) = slot.try_lock() else {
                 continue;
             };
@@ -1001,6 +1014,11 @@ impl Session {
         self.lazy_session(&self.stats, LaneRole::Catalog).await
     }
 
+    /// Lane of the server's sessions (§10.1), same lazy policy.
+    async fn monitor_session(&self) -> Result<DbConn, Box<DbError>> {
+        self.lazy_session(&self.monitor, LaneRole::Catalog).await
+    }
+
     /// Shared connection of the table tabs (§3.1), same lazy policy.
     async fn shared_session(&self) -> Result<DbConn, Box<DbError>> {
         self.lazy_session(&self.shared, LaneRole::Shared).await
@@ -1090,7 +1108,7 @@ impl Session {
     /// belongs to whoever is opening their lane or checking it — waiting for
     /// it, with the gate in hand, could block everything.
     async fn open_aux_lane(&self, except: &tokio::sync::Mutex<Option<DbConn>>) -> Option<DbConn> {
-        for slot in [&self.introspect, &self.shared, &self.stats] {
+        for slot in [&self.introspect, &self.shared, &self.stats, &self.monitor] {
             if std::ptr::eq(slot, except) {
                 continue;
             }
@@ -1112,7 +1130,7 @@ impl Session {
     /// one, not the sticky.
     async fn open_lane(
         driver: &dyn Driver,
-        opened: &std::sync::Mutex<Vec<ServerConnId>>,
+        opened: &std::sync::Mutex<Opened>,
         url: &str,
         tls: &TlsOptions,
         net: &NetOptions,
@@ -1138,7 +1156,11 @@ impl Session {
                     .with_category(alamo_core::error::ErrorCategory::Transport),
                 )
             })??;
-        opened.lock().unwrap().extend(conn.server_conn_id());
+        {
+            let mut opened = opened.lock().unwrap();
+            opened.conns.extend(conn.server_conn_id());
+            opened.own.extend(conn.own_session());
+        }
         // Read-only: if the SET fails, the opening fails — promising the
         // server net without having it would be a false sense of security.
         if read_only {
@@ -1187,6 +1209,24 @@ impl Session {
     /// waiting.
     pub async fn schema_stats(&self) -> Result<Vec<SchemaStats>, Box<DbError>> {
         self.stats_session().await?.schema_stats().await
+    }
+
+    /// This session's connections on the server, to tell them in the list of
+    /// `server_sessions`.
+    pub fn own_sessions(&self) -> Vec<OwnSession> {
+        self.opened.lock().unwrap().own.clone()
+    }
+
+    /// The sessions open on the server (§10.1). `own`: Alamo's connections,
+    /// of every profile: those on this server are marked.
+    pub async fn server_sessions(
+        &self,
+        own: &[OwnSession],
+    ) -> Result<sessions::ServerSessionsOut, Box<DbError>> {
+        let lane = self.monitor_session().await?;
+        let list = lane.server_sessions().await?;
+        let server = lane.own_session().and_then(|o| o.server);
+        Ok(sessions::sessions_out(list, own, server.as_deref()))
     }
 
     pub async fn relations(&self, schema: &str) -> Result<Vec<RelationInfo>, Box<DbError>> {

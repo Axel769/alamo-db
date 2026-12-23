@@ -12,8 +12,8 @@ import { keyHint } from "./keymap";
 import { ipc } from "./ipc";
 import { activeTab, profileConns, useStore } from "./store";
 import { openDatabaseList } from "./databases";
-import { activateTab, makePermanent, newSqlTab, openTablePreview } from "./tabs";
-import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconPlan, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable, TabIcon } from "./icons";
+import { activateTab, makePermanent, newSqlTab, openSessions, openTablePreview } from "./tabs";
+import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconPlan, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSessions, IconSettings, IconSql, IconTable, TabIcon } from "./icons";
 import { openSqlFile, openSqlFilePath, recentFiles, saveActiveFile, splitPath } from "./sqlFiles";
 import type { TransferKind } from "./ConnectionsTransfer";
 import { canSwitchDb } from "./engines";
@@ -130,7 +130,7 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
       t("Open tabs"),
       store.tabs.map((tb) => {
         const c = store.connections.find((x) => x.connId === tb.connId);
-        const db = (tb.table ?? tb.program)?.schema ?? c?.currentDb;
+        const db = (tb.table ?? tb.program)?.schema ?? (tb.kind === "sessions" ? undefined : c?.currentDb);
         const where = [c?.profile.name, db].filter(Boolean).join(" · ");
         return {
           // The connection name does not enter the tab search: typing it
@@ -177,6 +177,9 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
             { key: t("Explain plan"), item: { group: "", icon: <IconPlan />, title: t("Explain plan"), sub: keyHint("run.explain"), run: act(() => onExplain(false)) } },
             { key: t("Explain analyze"), item: { group: "", icon: <IconPlan />, title: t("Explain analyze"), sub: keyHint("run.explain_analyze"), run: act(() => onExplain(true)) } },
           ]
+        : []),
+      ...(conn
+        ? [{ key: t("Server sessions"), item: { group: "", icon: <IconSessions />, title: t("Server sessions"), sub: conn.profile.name, run: act(() => openSessions(conn.connId)) } }]
         : []),
       { key: t("Show schema"), item: { group: "", icon: <IconDatabase size={14} />, title: t("Show schema"), sub: keyHint("sidebar.toggle"), run: act(() => onPanel("schema")) } },
       { key: t("Query history"), item: { group: "", icon: <IconHistory size={14} />, title: t("Query history"), run: act(() => onPanel("history")) } },

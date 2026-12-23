@@ -1,0 +1,122 @@
+//! The sessions of the server (§10.1).
+
+use alamo_core::server_session::{
+    ServerSession, ServerSessions, SessionKey, SessionState, SessionsSeen, QUERY_CAP,
+};
+use tokio_postgres::{Client, Row};
+
+use crate::error::PgError;
+
+/// `backend_start` as part of a `SessionKey`: a number, because the text of a
+/// timestamp follows the time zone and date style of who reads it.
+pub(crate) const STARTED_SQL: &str = "extract(epoch from backend_start)::text";
+
+pub async fn sessions(client: &Client) -> Result<ServerSessions, PgError> {
+    let sees_all: bool = client
+        .query_one(
+            "SELECT pg_catalog.pg_has_role('pg_read_all_stats', 'USAGE')",
+            &[],
+        )
+        .await
+        .map_err(PgError::from)?
+        .get(0);
+    let sql = format!(
+        "SELECT pid, {STARTED_SQL}, usename::text,
+                coalesce(client_hostname, host(client_addr)), application_name,
+                datname::text, backend_type, state,
+                CASE WHEN wait_event_type NOT IN ('Client', 'Activity')
+                     THEN wait_event_type || ': ' || wait_event END,
+                extract(epoch FROM clock_timestamp()
+                        - CASE WHEN state = 'active' THEN query_start ELSE state_change END)::int8,
+                extract(epoch FROM clock_timestamp() - xact_start)::int8,
+                left(query, {QUERY_CAP}),
+                char_length(query) > {QUERY_CAP} OR octet_length(query)
+                    >= pg_size_bytes(current_setting('track_activity_query_size')) - 1
+         FROM pg_catalog.pg_stat_activity
+         WHERE pid <> pg_catalog.pg_backend_pid()
+         ORDER BY pid"
+    );
+    let rows = client.query(&sql, &[]).await.map_err(PgError::from)?;
+    Ok(ServerSessions {
+        sessions: rows.iter().map(session).collect(),
+        seen: if sees_all {
+            SessionsSeen::All
+        } else {
+            SessionsSeen::OthersHidden
+        },
+    })
+}
+
+fn session(row: &Row) -> ServerSession {
+    let text = |i: usize| {
+        row.get::<_, Option<String>>(i)
+            .filter(|s| !s.trim().is_empty())
+    };
+    let backend_type = text(6);
+    let state = state_of(
+        backend_type.as_deref(),
+        row.get::<_, Option<&str>>(7).unwrap_or_default(),
+    );
+    let seconds = |i: usize| {
+        row.get::<_, Option<i64>>(i)
+            .map(|s| u64::try_from(s).unwrap_or(0))
+    };
+    let hidden = state == SessionState::Hidden;
+    ServerSession {
+        key: SessionKey {
+            id: u64::try_from(row.get::<_, i32>(0)).unwrap_or(0),
+            started: row.get(1),
+        },
+        user: text(2),
+        client: text(3),
+        program: text(4),
+        database: text(5),
+        state,
+        detail: match state {
+            SessionState::Background => backend_type,
+            _ => text(8),
+        },
+        seconds: seconds(9),
+        transaction_seconds: seconds(10),
+        // To a user that may not see it the column says
+        // "<insufficient privilege>".
+        query: text(11).filter(|_| !hidden),
+        query_cut: !hidden && row.get::<_, Option<bool>>(12).unwrap_or(false),
+    }
+}
+
+fn state_of(backend_type: Option<&str>, state: &str) -> SessionState {
+    match (backend_type, state) {
+        (Some("client backend"), "idle") => SessionState::Idle,
+        (Some("client backend"), "") => SessionState::Hidden,
+        (Some("client backend"), s) if s.starts_with("idle in transaction") => {
+            SessionState::IdleInTransaction
+        }
+        (Some("client backend"), _) => SessionState::Active,
+        (Some(_), _) => SessionState::Background,
+        (None, _) => SessionState::Hidden,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_from_the_kind_of_process() {
+        let client = Some("client backend");
+        assert_eq!(state_of(client, "active"), SessionState::Active);
+        assert_eq!(state_of(client, "idle"), SessionState::Idle);
+        assert_eq!(
+            state_of(client, "idle in transaction (aborted)"),
+            SessionState::IdleInTransaction
+        );
+        assert_eq!(state_of(client, ""), SessionState::Hidden);
+        assert_eq!(state_of(None, ""), SessionState::Hidden);
+        assert_eq!(state_of(Some("walwriter"), ""), SessionState::Background);
+        assert_eq!(
+            state_of(Some("autovacuum worker"), "active"),
+            SessionState::Background
+        );
+    }
+}

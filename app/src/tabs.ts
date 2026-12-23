@@ -12,6 +12,7 @@ import { t } from "./i18n";
 import { ipc, normalizeTableQuery, ParamValue, ProgramRef, TableDef, TableQuery } from "./ipc";
 import { programDrafts, programKey } from "./programs";
 import { dropCache } from "./rowCache";
+import { forgetSessionsView } from "./serverSessions";
 import { withMarkers } from "./dbSlots";
 import { connForDatabase, openDatabaseList, openDatabasePageOn } from "./databases";
 import {
@@ -29,6 +30,7 @@ import {
   placeTab,
   profileConns,
   profileDatabase,
+  rootConnId,
   tabGroup,
   TableRef,
   TabFile,
@@ -378,6 +380,7 @@ export function closeTab(id: string): void {
   releaseTabResults(tab);
   states.delete(id);
   programDrafts.delete(id);
+  forgetSessionsView(id);
   edits.delete(id);
   void ipc.autosaveDelete(id);
   s.closeTab(id);
@@ -514,6 +517,21 @@ export function openProgramPreview(connId: number, program: ProgramRef): string 
   return openPreview(
     (t) => t.connId === connId && t.program !== null && programKey(t.program) === key,
     programTab(connId, program)
+  );
+}
+
+/// The sessions of the server (§10.1): one tab per profile's connection.
+export function openSessions(connId: number): string {
+  const s = useStore.getState();
+  const rootId = rootConnId(s.connections, connId) ?? connId;
+  const same = s.tabs.find((x) => x.kind === "sessions" && x.connId === rootId);
+  if (same) {
+    activateTab(same.id);
+    return same.id;
+  }
+  return addNewTab(
+    (id, preview) => emptyTab(id, t("Sessions"), preview, "sessions", null, rootId, profileIdOf(rootId)),
+    false
   );
 }
 

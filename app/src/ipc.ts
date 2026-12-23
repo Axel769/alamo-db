@@ -289,6 +289,30 @@ export type TriggerOut = {
   function: string | null;
 };
 
+/// A session open on the server (§10.1). `id` with `started` is which one.
+export type ServerSessionOut = {
+  id: number;
+  started: string | null;
+  user: string | null;
+  client: string | null;
+  program: string | null;
+  database: string | null;
+  state: "active" | "idle" | "idle_in_transaction" | "background" | "hidden";
+  /// What it does or waits for, in the server's words.
+  detail: string | null;
+  seconds: number | null;
+  transaction_seconds: number | null;
+  /// Of an idle session, the last one it ran (where the server keeps it).
+  query: string | null;
+  query_cut: boolean;
+  /// Opened by this Alamo.
+  own: boolean;
+};
+
+/// `seen`: whether the user may see everybody's sessions, only their own, or
+/// everybody's without what they run.
+export type ServerSessionsOut = { sessions: ServerSessionOut[]; seen: "all" | "own_only" | "others_hidden" };
+
 /// Why a result set stays read-only (§4.3.1), with what the user needs to
 /// fix the query.
 export type NotEditable =
@@ -778,6 +802,7 @@ export const ipc = {
     invoke<void>("favorite_set", { profileId, schema, table, on }),
   schemaList: (connId: number) => invoke<SchemaOut[]>("schema_list", { connId }),
   schemaStats: (connId: number) => invoke<SchemaStatsOut[]>("schema_stats", { connId }),
+  serverSessions: (connId: number) => invoke<ServerSessionsOut>("server_sessions", { connId }),
   schemaRelations: (connId: number, schema: string) =>
     invoke<RelationOut[]>("schema_relations", { connId, schema }),
   /// Names of every relation of the server in one round trip (tree

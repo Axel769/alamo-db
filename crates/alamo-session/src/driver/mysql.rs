@@ -12,6 +12,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
     SourceColumn, TriggerInfo,
 };
+use alamo_core::server_session::{OwnSession, ServerSessions, SessionKey};
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{CertSummary, TlsInfo, TlsMode, TlsOptions};
 use alamo_core::NetOptions;
@@ -391,6 +392,26 @@ impl Connection for MyConn {
 
     fn server_conn_id(&self) -> Option<ServerConnId> {
         self.server_conn.clone()
+    }
+
+    fn own_session(&self) -> Option<OwnSession> {
+        let me = self.server_conn.as_ref()?;
+        Some(OwnSession {
+            server: Some(me.server.clone()),
+            key: SessionKey {
+                id: u64::from(me.id),
+                started: None,
+            },
+        })
+    }
+
+    fn server_sessions(&self) -> BoxFuture<'_, DbResult<ServerSessions>> {
+        async move {
+            alamo_driver_mysql::sessions::sessions(&mut self.lock().await?.conn)
+                .await
+                .map_err(boxed)
+        }
+        .boxed()
     }
 
     /// `COM_QUIT`, so the slot frees up without waiting for the server to

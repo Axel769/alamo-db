@@ -137,7 +137,7 @@ export const isPaused = (st: StatementUi): boolean => st.budgetPaused || st.erro
 export type TableRef = { schema: string; name: string };
 export type TableSub = "data" | "structure" | "ddl";
 /// "program": the code of a procedure, function, event or trigger.
-export type TabKind = "sql" | "table" | "program";
+export type TabKind = "sql" | "table" | "program" | "sessions";
 /// Which connection a tab's execution runs on (§3.1): the editor's sticky
 /// or the shared one of the table tabs.
 export type Lane = "sticky" | "shared";
@@ -649,8 +649,9 @@ export function tabGroup(t: TabUi): number {
 /// Database a tab works on (§9.5). MySQL: a table's schema (the schema IS
 /// the database), an SQL tab's own database. PG: the database of the tab's
 /// connection (§3.3), kept in `tab.db` since tabs of older versions have
-/// none. "" = unknown.
+/// none. "" = unknown, or a tab of the whole server.
 export function tabDatabase(tab: TabUi, switchDb: boolean, connDb: string | null | undefined): string {
+  if (tab.kind === "sessions") return "";
   if (!switchDb) return tab.db ?? connDb ?? "";
   if (tab.kind === "table" && tab.table) return tab.table.schema;
   return tab.db ?? "";
@@ -701,8 +702,8 @@ function withOpenDb(s: Pick<Store, "openDbs">, rootId: number, db: string): Reco
 /// Bar with `tab` added (§9.5): inside its connection's group, in the block
 /// of its database — an SQL tab after the block's last SQL tab or at its
 /// start, a table after the block's last tab. A database without tabs
-/// starts a block where its marker is, or at the end of the group. No other
-/// open tab moves.
+/// starts a block where its marker is, or at the end of the group. A tab of
+/// the whole server goes before every database. No other open tab moves.
 export function placeTab(
   s: Pick<Store, "connections" | "groupOrder" | "dbOrder">,
   tabs: TabUi[],
@@ -718,14 +719,17 @@ export function placeTab(
       )
     : [];
   const sql = block.filter((i) => tabs[i].kind === "sql");
+  const first = tabs.findIndex((t) => tabGroup(t) === tabGroup(tab));
   const at =
-    block.length === 0
-      ? newBlockAt(s, tabs, tab, db)
-      : tab.kind === "sql"
-        ? sql.length > 0
-          ? sql[sql.length - 1] + 1
-          : block[0]
-        : block[block.length - 1] + 1;
+    tab.kind === "sessions"
+      ? Math.max(0, first)
+      : block.length === 0
+        ? newBlockAt(s, tabs, tab, db)
+        : tab.kind === "sql"
+          ? sql.length > 0
+            ? sql[sql.length - 1] + 1
+            : block[0]
+          : block[block.length - 1] + 1;
   return { tabs: regroup([...tabs.slice(0, at), tab, ...tabs.slice(at)], groupOrder), groupOrder };
 }
 

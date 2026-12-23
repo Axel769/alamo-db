@@ -1016,3 +1016,40 @@ async fn warnings_follow_the_packet_count_mariadb() {
     let url = require_url!(mariadb_url(), MARIADB_VAR);
     warnings_follow_the_packet_count(&url).await;
 }
+
+/// `trx_started` is written in the machine's time zone: a session in another
+/// one must not read hours of transaction (§10.1).
+#[tokio::test]
+async fn transaction_time_across_time_zones() {
+    use mysql_async::prelude::Queryable;
+    for url in [mysql_url(), mariadb_url()].into_iter().flatten() {
+        let mut holder = MySession::connect_plain(&url).await.expect("holder");
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS alamo_sessions_tz (id INT PRIMARY KEY) ENGINE=InnoDB",
+            "BEGIN",
+            "SELECT * FROM alamo_sessions_tz FOR UPDATE",
+        ] {
+            holder.conn.query_drop(sql).await.expect(sql);
+        }
+        let mut reader = MySession::connect_plain(&url).await.expect("reader");
+        for zone in ["-07:00", "+09:00"] {
+            reader
+                .conn
+                .query_drop(format!("SET time_zone = '{zone}'"))
+                .await
+                .expect("time zone");
+            let list = alamo_driver_mysql::sessions::sessions(&mut reader.conn)
+                .await
+                .expect("sessions");
+            let held = list
+                .sessions
+                .iter()
+                .find(|s| s.key.id == u64::from(holder.connection_id))
+                .expect("the holder is in the list");
+            assert!(
+                held.transaction_seconds.is_some_and(|t| t < 60),
+                "{zone}: {held:?}"
+            );
+        }
+    }
+}

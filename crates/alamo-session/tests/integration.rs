@@ -7857,3 +7857,155 @@ async fn explain_plan_mysql() {
     );
     explain_analyze_refuses_a_write(&session);
 }
+
+// ---------------------------------------------------------- server sessions (§10.1)
+
+use alamo_session::sessions::{ServerSessionOut, ServerSessionsOut};
+
+/// The list, read again until `found` sees what it waits for (5 s): another
+/// connection gets to its statement a moment after it was sent.
+async fn sessions_when(
+    s: &Session,
+    own: &Session,
+    found: impl Fn(&ServerSessionsOut) -> bool,
+) -> ServerSessionsOut {
+    let mut last = None;
+    for _ in 0..50 {
+        let list = s
+            .server_sessions(&own.own_sessions())
+            .await
+            .expect("sessions");
+        if found(&list) {
+            return list;
+        }
+        last = Some(list);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("not in the list: {last:?}");
+}
+
+fn running<'a>(list: &'a ServerSessionsOut, text: &str) -> Option<&'a ServerSessionOut> {
+    list.sessions
+        .iter()
+        .find(|s| s.state == "active" && s.query.as_deref().is_some_and(|q| q.contains(text)))
+}
+
+/// What another connection runs, whose it is, and one that holds a
+/// transaction doing nothing. `sleep_sql` lasts a few seconds.
+async fn server_sessions_list(url: &str, sleep_sql: &str, open_txn: &[&str], close_txn: &str) {
+    let me = Session::connect(url).await.expect("connection");
+    let other = Session::connect(url).await.expect("other connection");
+    let (_c, emit) = collector();
+    other
+        .execute(sleep_sql.into(), FetchOptions::default(), emit)
+        .expect("sleep");
+    let list = sessions_when(&me, &other, |l| running(l, "alamo_marker").is_some()).await;
+    let s = running(&list, "alamo_marker").unwrap();
+    assert!(s.own, "opened by the session given as own: {s:?}");
+    assert!(s.seconds.is_some() && !s.query_cut, "{s:?}");
+    assert!(s.user.is_some() && s.database.is_some(), "{s:?}");
+    assert_eq!(list.seen, "all");
+    // Not its own: the connections of `me` are not in what was given.
+    assert_eq!(list.sessions.iter().filter(|s| s.own).count(), 1);
+    // The connection that reads the list is not in it.
+    assert!(
+        list.sessions
+            .iter()
+            .filter(|s| s.state == "active")
+            .filter_map(|s| s.query.as_deref())
+            .all(|q| !q.contains("PROCESSLIST") && !q.contains("pg_stat_activity")),
+        "{list:?}"
+    );
+
+    let holder = Session::connect(url).await.expect("holder");
+    for sql in open_txn {
+        run_ok(&holder, sql).await;
+    }
+    let list = sessions_when(&me, &holder, |l| {
+        l.sessions
+            .iter()
+            .any(|s| s.own && s.state == "idle_in_transaction")
+    })
+    .await;
+    let held = list.sessions.iter().find(|s| s.own).unwrap();
+    // Read from two clocks in two time zones, on MySQL: it just began.
+    assert!(held.transaction_seconds.is_some_and(|t| t < 60), "{held:?}");
+    run_ok(&holder, close_txn).await;
+}
+
+#[tokio::test]
+async fn server_sessions_pg() {
+    let url = require_url!();
+    server_sessions_list(
+        &url,
+        "SELECT pg_sleep(6) /* alamo_marker */",
+        &["BEGIN", "SELECT txid_current()"],
+        "ROLLBACK",
+    )
+    .await;
+
+    // Without pg_read_all_stats: the others are there, not what they do.
+    let admin = Session::connect(&url).await.expect("admin");
+    run_ok(
+        &admin,
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'alamo_watcher')
+         THEN CREATE ROLE alamo_watcher LOGIN PASSWORD 'alamo'; END IF; END $$",
+    )
+    .await;
+    let (_, rest) = url.split_once('@').expect("URL with credentials");
+    let limited = Session::connect(&format!("postgres://alamo_watcher:alamo@{rest}"))
+        .await
+        .expect("limited connection");
+    let list = limited.server_sessions(&[]).await.expect("sessions");
+    assert_eq!(list.seen, "others_hidden");
+    let hidden: Vec<_> = list
+        .sessions
+        .iter()
+        .filter(|s| s.state == "hidden")
+        .collect();
+    assert!(!hidden.is_empty(), "{list:?}");
+    assert!(hidden.iter().all(|s| s.query.is_none()), "{list:?}");
+}
+
+#[tokio::test]
+async fn server_sessions_mysql() {
+    let url = require_mysql!();
+    let admin = Session::connect(&url).await.expect("admin");
+    run_ok(
+        &admin,
+        "CREATE TABLE IF NOT EXISTS alamo_sessions (id INT PRIMARY KEY, v INT) ENGINE=InnoDB;
+         REPLACE INTO alamo_sessions VALUES (1, 1)",
+    )
+    .await;
+    server_sessions_list(
+        &url,
+        "SELECT SLEEP(6) /* alamo_marker */",
+        &[
+            "BEGIN",
+            "SELECT v FROM alamo_sessions WHERE id = 1 FOR UPDATE",
+        ],
+        "ROLLBACK",
+    )
+    .await;
+
+    // Without PROCESS: only one's own, and the list says so.
+    run_ok(
+        &admin,
+        "DROP USER IF EXISTS 'alamo_watcher'@'%';
+         CREATE USER 'alamo_watcher'@'%' IDENTIFIED BY 'alamo'",
+    )
+    .await;
+    let (_, rest) = url.split_once('@').expect("URL with credentials");
+    let server = rest.split_once('/').map_or(rest, |(s, _)| s);
+    let limited = Session::connect(&format!("mysql://alamo_watcher:alamo@{server}/"))
+        .await
+        .expect("limited connection");
+    let list = limited.server_sessions(&[]).await.expect("sessions");
+    assert_eq!(list.seen, "own_only");
+    assert!(
+        list.sessions
+            .iter()
+            .all(|s| s.user.as_deref() == Some("alamo_watcher")),
+        "{list:?}"
+    );
+}

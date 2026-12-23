@@ -47,6 +47,7 @@ import { recordHistory } from "./history";
 import { runLabel, runTime } from "./clock";
 import TabBar from "./TabBar";
 import ProgramTab from "./ProgramTab";
+import SessionsTab from "./SessionsTab";
 import { programKey } from "./programs";
 import { invalidatePrograms } from "./schemaCache";
 import TableTab from "./TableTab";
@@ -2016,6 +2017,8 @@ function StudioInner() {
             <TableTab key={tab.id} tab={tab} gridHost={gridHost} gridSize={gridSize} />
           ) : tab?.kind === "program" ? (
             <ProgramTab key={`${tab.id} ${programKey(tab.program!)}`} tab={tab} />
+          ) : tab?.kind === "sessions" ? (
+            <SessionsTab key={tab.id} tab={tab} />
           ) : sqlTab && !resultsOpen ? (
             resultsAvailable && (
               <ResultsHandle open={false} summary={sel ? stmtOutcome(sel) : ""} onToggle={toggleResults} />

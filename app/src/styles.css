@@ -6881,3 +6881,141 @@ button.profile-pill:hover {
   padding: 0 4px;
   font-size: var(--text-xs);
 }
+
+/* --------------------------------------------------- server sessions (§10.1) */
+
+.sessions-tool .conn-page-filter {
+  width: auto;
+  flex: 0 1 280px;
+  min-width: 90px;
+}
+
+.sessions-tool .conn-page-count,
+.sessions-tool .seg,
+.sessions-every {
+  flex: none;
+  white-space: nowrap;
+}
+
+.sessions-every {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--cell-muted-fg);
+}
+
+.sessions-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-size: var(--text-md);
+  outline-offset: -2px;
+}
+
+/* The query takes what is left: below the sum of the minimums the list
+   scrolls sideways. */
+.session-head,
+.session-row {
+  display: grid;
+  grid-template-columns:
+    5em minmax(9em, 1.2fr) minmax(8em, 1.2fr) minmax(8em, 1.2fr)
+    minmax(15em, 2.2fr) 7.5em 7.5em minmax(16em, 4fr);
+  min-width: 82em;
+}
+
+.session-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  font-weight: 600;
+  background: var(--cell-header-bg);
+  border-bottom: 1px solid var(--cell-divider);
+}
+
+.session-row {
+  color: var(--cell-muted-fg);
+  border-bottom: 1px solid var(--cell-border);
+  cursor: default;
+}
+
+.session-head > span,
+.session-row > span {
+  padding: 3px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row .num {
+  font-variant-numeric: tabular-nums;
+}
+
+.session-row.active,
+.session-row.idle_in_transaction {
+  color: var(--cell-fg);
+}
+
+.session-row.active .session-state {
+  font-weight: 600;
+}
+
+.session-row.idle_in_transaction .session-state {
+  font-weight: 600;
+  color: var(--cell-prod);
+}
+
+.session-row.background {
+  font-style: italic;
+}
+
+.session-row:hover {
+  background: var(--state-alt);
+}
+
+.session-row.sel {
+  background: color-mix(in oklch, var(--conn) 16%, transparent);
+  box-shadow: inset 3px 0 0 var(--conn);
+}
+
+.session-detail,
+.session-query.last,
+.session-facts {
+  color: var(--cell-muted-fg);
+}
+
+.session-query {
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: var(--text-sm);
+}
+
+.session-own {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--cell-fg);
+  background: color-mix(in oklch, var(--conn) 22%, transparent);
+}
+
+.sessions-panel-head > span {
+  white-space: nowrap;
+}
+
+.session-facts {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-sql {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.session-note {
+  padding: 8px 14px 0;
+  font-size: var(--text-sm);
+  color: var(--cell-muted-fg);
+}

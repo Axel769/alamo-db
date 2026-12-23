@@ -2,6 +2,7 @@
 // the whole chrome. They are imported from here, never from lucide-react
 // directly: changing set or stroke weight stays a single change.
 import {
+  Activity,
   ArrowUpDown,
   CalendarClock,
   ListTree,
@@ -93,6 +94,8 @@ export const IconSort = (p: LucideProps) => <ArrowUpDown {...base} size={13} {..
 export const IconKey = (p: LucideProps) => <KeyRound {...base} size={12} {...p} />;
 export const IconPlay = (p: LucideProps) => <Play {...base} size={13} {...p} />;
 export const IconStop = (p: LucideProps) => <Square {...base} size={12} {...p} />;
+/// The sessions of the server.
+export const IconSessions = (p: LucideProps) => <Activity {...base} {...p} />;
 /// Tabs and entries of kind "SQL query".
 export const IconSql = (p: LucideProps) => <Terminal {...base} {...p} />;
 /// A database (a schema on PostgreSQL) by name: the marker in the tab bar.
@@ -121,6 +124,7 @@ export function ProgramIcon({ kind }: { kind: string }) {
 /// Icon of a tab from what it shows.
 export function TabIcon({ tab }: { tab: { kind: string; program: { kind: string } | null } }) {
   if (tab.program) return <ProgramIcon kind={tab.program.kind} />;
+  if (tab.kind === "sessions") return <IconSessions />;
   return tab.kind === "table" ? <IconTable /> : <IconSql />;
 }
 
