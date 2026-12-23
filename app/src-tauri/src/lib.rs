@@ -1957,6 +1957,21 @@ async fn program_source(
     Ok(source.into())
 }
 
+/// The script that runs a program; `ask`: its values as query parameters.
+#[tauri::command]
+async fn program_call_sql(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    program: alamo_session::introspect::ProgramRefIn,
+    ask: bool,
+) -> Result<String, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    session
+        .program_call(&program.try_into().map_err(internal)?, ask)
+        .await
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
 /// The script a new program starts from (`Dialect::new_program`).
 #[tauri::command]
 fn new_program_sql(
@@ -4088,6 +4103,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             table_triggers,
             program_source,
             new_program_sql,
+            program_call_sql,
             schema_columns,
             schema_foreign_keys,
             autocomplete_catalog,

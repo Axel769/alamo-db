@@ -915,6 +915,55 @@ async fn replace_program_postgres() {
 }
 
 #[tokio::test]
+async fn call_program_postgres() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let _list = SCHEMA_LIST.lock().await;
+    run_ok(
+        &session,
+        "DROP SCHEMA IF EXISTS call_s CASCADE;
+         CREATE SCHEMA call_s;
+         CREATE TYPE call_s.\"Mood\" AS ENUM ('1', 'ok');
+         CREATE FUNCTION call_s.f(a int, m call_s.\"Mood\", OUT r int, b int DEFAULT 2)
+             LANGUAGE sql AS 'SELECT a + b';
+         CREATE FUNCTION call_s.unnamed(int, text) RETURNS TABLE (x int, y text)
+             LANGUAGE sql AS 'SELECT $1, $2';
+         CREATE FUNCTION call_s.rec() RETURNS record LANGUAGE sql AS 'SELECT 1, 2';
+         CREATE FUNCTION call_s.vari(VARIADIC v int[]) RETURNS int
+             LANGUAGE sql AS 'SELECT 1';
+         CREATE PROCEDURE call_s.p(a int, INOUT b int) LANGUAGE plpgsql
+             AS $$ BEGIN b := a + b; END $$;
+         CREATE FUNCTION call_s.trg() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RETURN NEW; END $$;
+         CREATE AGGREGATE call_s.tot(int) (sfunc = int4pl, stype = int)",
+    )
+    .await;
+    let all = session.programs(Some("call_s")).await.expect("programs");
+    let find = |name: &str| {
+        let i = all.iter().find(|p| p.name == name).expect("listed");
+        ProgramRef {
+            arguments: i.arguments.clone(),
+            ..program("call_s", name, i.kind)
+        }
+    };
+    let (sql, _) = called(&session, &find("f"), "1").await;
+    assert!(
+        sql.contains("\"f\"(:a::integer, :m::call_s.\"Mood\");") && sql.contains("DEFAULT 2"),
+        "{sql}"
+    );
+    called(&session, &find("unnamed"), "1").await;
+    called(&session, &find("rec"), "").await;
+    called(&session, &find("vari"), "{1,2}").await;
+    let (sql, _) = called(&session, &find("p"), "1").await;
+    assert!(sql.contains("CALL"), "{sql}");
+    for (name, why) in [("trg", "from its trigger"), ("tot", "inside a query")] {
+        let e = session.program_call(&find(name), true).await.unwrap_err();
+        assert!(e.message.contains(why), "{e:?}");
+    }
+    run_ok(&session, "DROP SCHEMA call_s CASCADE").await;
+}
+
+#[tokio::test]
 async fn foreign_keys_postgres() {
     let url = require_url!();
     let session = Session::connect(&url).await.expect("connection");
@@ -1990,6 +2039,41 @@ fn program_fn(schema: &str, name: &str, arguments: &str) -> ProgramRef {
         arguments: Some(arguments.into()),
         ..program(schema, name, ProgramKind::Function)
     }
+}
+
+/// The script "Run…" writes for `p`, with every value it asks for set to
+/// `value`, run. Returns the script and the notices.
+async fn called(session: &Session, p: &ProgramRef, value: &str) -> (String, Vec<String>) {
+    use alamo_core::params::{bind_params, find_params, ParamValue};
+    let script = session.program_call(p, true).await.expect("call");
+    let escapes = session.capabilities().backslash_escapes;
+    let refs = find_params(&script, escapes, false);
+    let values = refs
+        .iter()
+        .map(|r| (r.name.clone(), ParamValue::Text(value.into())))
+        .collect();
+    let dialect = session.dialect();
+    let sql = bind_params(&script, &refs, &values, &*dialect)
+        .expect("bind")
+        .sql;
+    let (c, emit) = collector();
+    session
+        .execute(sql, FetchOptions::default(), emit)
+        .expect("execute");
+    wait_done(&c).await;
+    let events = c.events.lock().unwrap();
+    let mut notices = Vec::new();
+    for e in events.iter() {
+        match e {
+            ExecEvent::StatementFinished {
+                outcome: OutcomeOut::Failed { error },
+                ..
+            } => panic!("{script}: {}", error.message),
+            ExecEvent::Notice { notice, .. } => notices.push(notice.message.clone()),
+            _ => {}
+        }
+    }
+    (script, notices)
 }
 
 fn replace(p: &ProgramRef, before: &ProgramSource, code: &str) -> DdlRequest {
@@ -3358,6 +3442,44 @@ async fn replace_program_mysql() {
         .new_program(ProgramKind::Trigger, "alamo_bench", Some("rep_t"))
         .unwrap();
     run_ok(&session, &sql.replace("column_name", "n")).await;
+    for sql in clean {
+        run_ok(&session, sql).await;
+    }
+}
+
+#[tokio::test]
+async fn call_program_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    let clean = [
+        "DROP PROCEDURE IF EXISTS call_p",
+        "DROP PROCEDURE IF EXISTS call_none",
+        "DROP FUNCTION IF EXISTS call_f",
+    ];
+    for sql in clean.into_iter().chain([
+        "DELIMITER $$\nCREATE PROCEDURE call_p(a INT, INOUT `b c` INT, OUT t VARCHAR(20))
+         BEGIN SELECT a; SELECT `b c`; SET t = 'done'; SELECT 3; END$$",
+        "CREATE PROCEDURE call_none() SELECT 1",
+        "CREATE FUNCTION call_f(`x-y` INT) RETURNS INT DETERMINISTIC RETURN `x-y`",
+    ]) {
+        run_ok(&session, sql).await;
+    }
+    let p = program("alamo_bench", "call_p", ProgramKind::Procedure);
+    let (sql, notices) = called(&session, &p, "5").await;
+    assert!(
+        sql.contains("CALL `alamo_bench`.`call_p`(@a, @p2, @t);"),
+        "{sql}"
+    );
+    assert!(
+        notices.iter().any(|n| n.contains("3 result sets")),
+        "{notices:?}"
+    );
+    let p = program("alamo_bench", "call_none", ProgramKind::Procedure);
+    let (_, notices) = called(&session, &p, "").await;
+    assert!(notices.is_empty(), "{notices:?}");
+    let p = program("alamo_bench", "call_f", ProgramKind::Function);
+    let (sql, _) = called(&session, &p, "5").await;
+    assert!(sql.contains("SELECT `alamo_bench`.`call_f`(:p1);"), "{sql}");
     for sql in clean {
         run_ok(&session, sql).await;
     }

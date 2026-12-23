@@ -3,7 +3,7 @@
 
 use alamo_core::dialect::Dialect;
 use alamo_core::lexer::{tokens, TokenKind};
-use alamo_core::program::{edited_code, ProgramHead, ProgramRef, ProgramSource};
+use alamo_core::program::{edited_code, placeholder_names, ProgramHead, ProgramRef, ProgramSource};
 use alamo_core::schema_edit::DdlError;
 use alamo_core::schema_info::ProgramKind;
 
@@ -125,6 +125,76 @@ fn signature(code: &str, head: &ProgramHead) -> Vec<String> {
     out
 }
 
+/// An argument of a function or procedure, as `pg_proc` has it.
+pub struct Param {
+    pub name: String,
+    /// `proargmodes`: `i`, `o`, `b` (in and out), `v` (variadic), `t` (a
+    /// column of the result).
+    pub mode: char,
+    pub type_name: String,
+    /// `anyelement` and the like: nothing can be cast to it.
+    pub pseudo: bool,
+}
+
+pub struct Callable {
+    pub params: Vec<Param>,
+    /// How many of the last arguments may be left out.
+    pub defaults: usize,
+    /// The whole list as the server writes it, defaults included.
+    pub signature: String,
+    /// `RETURNS record` with no columns named: it has none for a `FROM`.
+    pub bare_record: bool,
+}
+
+/// The script that runs a function or a procedure, its values as `:name`
+/// (or NULL to write over). Arguments with a default are left to it: the
+/// comment on top has them, to be added by hand.
+pub fn call(d: &PgDialect, p: &ProgramRef, c: &Callable, ask: bool) -> String {
+    let procedure = p.kind == ProgramKind::Procedure;
+    let names = placeholder_names(c.params.iter().map(|x| x.name.as_str()));
+    let is_input = |x: &Param| matches!(x.mode, 'i' | 'b' | 'v');
+    let mut given = c.params.iter().filter(|x| is_input(x)).count();
+    given -= c.defaults.min(given);
+    let mut args = Vec::new();
+    for (x, name) in c.params.iter().zip(&names) {
+        if !is_input(x) {
+            // A procedure's OUT argument has a place in the CALL.
+            if procedure && x.mode == 'o' {
+                args.push("NULL".to_owned());
+            }
+            continue;
+        }
+        if given == 0 {
+            continue;
+        }
+        given -= 1;
+        let variadic = if x.mode == 'v' { "VARIADIC " } else { "" };
+        let value = if ask {
+            format!(":{name}")
+        } else {
+            "NULL".to_owned()
+        };
+        let cast = if x.pseudo {
+            String::new()
+        } else {
+            format!("::{}", x.type_name)
+        };
+        args.push(format!("{variadic}{value}{cast}"));
+    }
+    let run = match (procedure, c.bare_record) {
+        (true, _) => "CALL",
+        (_, true) => "SELECT",
+        _ => "SELECT * FROM",
+    };
+    format!(
+        "-- {}({})\n{run} {}({});\n",
+        p.name,
+        c.signature.replace(['\r', '\n'], " "),
+        qualified(d, &p.schema, &p.name),
+        args.join(", ")
+    )
+}
+
 /// A script that creates a new program, to complete in an SQL tab. `None`:
 /// the server has no such kind.
 pub fn template(
@@ -208,6 +278,40 @@ mod tests {
             assert_eq!(sql.len(), 2, "{new}");
             assert_eq!(sql[0], "DROP FUNCTION \"s\".\"f\"(a integer, b numeric)");
         }
+    }
+
+    #[test]
+    fn a_call_leaves_the_defaults_to_the_server() {
+        let one = |mode: char, name: &str, t: &str| Param {
+            name: name.into(),
+            mode,
+            type_name: t.into(),
+            pseudo: t.starts_with("any"),
+        };
+        let mut c = Callable {
+            params: vec![
+                one('i', "a", "integer"),
+                one('o', "r", "text"),
+                one('i', "", "anyelement"),
+                one('i', "z", "integer"),
+            ],
+            defaults: 1,
+            signature: "a integer, …".into(),
+            bare_record: false,
+        };
+        let d = PgDialect::default();
+        let mut p = f();
+        assert_eq!(
+            call(&d, &p, &c, true),
+            "-- f(a integer, …)\nSELECT * FROM \"s\".\"f\"(:a::integer, :p3);\n"
+        );
+        p.kind = ProgramKind::Procedure;
+        c.params[3].mode = 'v';
+        c.defaults = 0;
+        assert_eq!(
+            call(&d, &p, &c, false),
+            "-- f(a integer, …)\nCALL \"s\".\"f\"(NULL::integer, NULL, NULL, VARIADIC NULL::integer);\n"
+        );
     }
 
     #[test]

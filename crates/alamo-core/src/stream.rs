@@ -119,6 +119,8 @@ pub struct StreamOutcome {
     /// Rows touched according to the command tag: it is what distinguishes
     /// `Affected` from `Void` in outcomes without columns (§4.1).
     pub rows_affected: Option<u64>,
+    /// Result sets after the first, read and not kept (MySQL `CALL`, §11).
+    pub sets_not_shown: u32,
     /// §9.7: transaction open on the server AFTER this statement, when the
     /// driver knows it from the protocol (MySQL: `SERVER_STATUS_IN_TRANS` from
     /// the OK packet). `None` = the protocol does not expose it (tokio-postgres

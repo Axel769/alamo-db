@@ -8,11 +8,11 @@ import CatalogError from "./CatalogError";
 import { useCopy } from "./copy";
 import { codeEditorState } from "./editor";
 import { t } from "./i18n";
-import { IconCopy, IconRefresh, IconTrash } from "./icons";
+import { IconCopy, IconPlay, IconRefresh, IconTrash } from "./icons";
 import { ipc, ProgramRef, ProgramSource } from "./ipc";
 import { useAction, withKey } from "./keymap";
 import { programDrafts, programSourceKey, programTitle } from "./programs";
-import { dropProgram, saveProgram } from "./schemaActions";
+import { dropProgram, runProgram, saveProgram } from "./schemaActions";
 import { useSettings } from "./settings";
 import { connById, TabUi, useStore } from "./store";
 import { makePermanent } from "./tabs";
@@ -76,6 +76,16 @@ export default function ProgramTab({ tab }: { tab: TabUi }) {
               {t("Save")}
             </button>
           </span>
+        )}
+        {(program.kind === "procedure" || program.kind === "function") && (
+          <button
+            className="btn small"
+            title={t("Runs the code saved on the server: it asks for the values first")}
+            disabled={connId === null || edited}
+            onClick={() => void runProgram(connId!, program)}
+          >
+            <IconPlay /> {t("Run…")}
+          </button>
         )}
         <button
           className="btn small"

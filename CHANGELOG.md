@@ -18,6 +18,8 @@ Before launching "Release (alpha)": bump `version` in
 - Procedures, functions, events and triggers: a click opens their code in a tab, coloured and ready to copy (a trigger from the Structure view of its table). If the server does not show it to your user, the tab says which permission is missing.
 - Procedures, functions, events and triggers can be changed in that tab: Save (⌘S, Ctrl+S on Windows and Linux) shows the SQL first, then runs it. If the new code has an error, the one in use stays as it was; if someone else changed it in the meantime, nothing is written and the app says so.
 - New procedures, functions and events from the right-click menu of a database (or schema), new triggers from the Structure view: a script to complete opens in an SQL tab. "Drop…" is in the menu of each one, and asks for its name.
+- Procedures and functions can be run from their tab or from the tree menu ("Run…"): the app asks for the values, writes the call in an SQL tab and shows what the parameters give back. One without parameters is written and waits for your Run.
+- MySQL, MariaDB: when a procedure returns more than one result, a note says how many there were; as before, the first is the one shown.
 - Structure changes: the SQL copied or opened in a tab from the confirmation window keeps the body of a procedure in one piece.
 
 ## [0.1.0-alpha.25] - 2026-12-23

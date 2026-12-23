@@ -173,6 +173,26 @@ pub fn edited_code<'a>(
     Ok((code, head))
 }
 
+/// Names for the values a call asks for (`:name`, §9.5.4), one per
+/// parameter: its own where it can be written so, else `p1`, `p2`…
+pub fn placeholder_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (i, name) in names.enumerate() {
+        let word = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+        let mut one = if word {
+            name.to_owned()
+        } else {
+            format!("p{}", i + 1)
+        };
+        while out.iter().any(|n| n.eq_ignore_ascii_case(&one)) {
+            one.push('_');
+        }
+        out.push(one);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,6 +253,12 @@ mod tests {
             h.rewrite(code, "CREATE", ProgramKind::Procedure, Some("`d`.`tmp`")),
             "CREATE PROCEDURE `d`.`tmp`()\nSELECT 'p'"
         );
+    }
+
+    #[test]
+    fn every_parameter_gets_a_name_of_its_own() {
+        let names = placeholder_names(["id", "", "l'età", "p2", "ID"].into_iter());
+        assert_eq!(names, ["id", "p2", "p3", "p2_", "ID_"]);
     }
 
     #[test]

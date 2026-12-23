@@ -473,6 +473,7 @@ pub async fn execute_streaming(
         stats,
         error,
         rows_affected,
+        sets_not_shown: 0,
         // tokio-postgres discards the ReadyForQuery status: the session keeps
         // the transaction state from the control statements alone.
         in_transaction: None,

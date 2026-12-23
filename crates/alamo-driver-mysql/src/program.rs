@@ -10,7 +10,7 @@
 //! `OR REPLACE`, one statement each.
 
 use alamo_core::dialect::Dialect;
-use alamo_core::program::{edited_code, ProgramRef, ProgramSource};
+use alamo_core::program::{edited_code, placeholder_names, ProgramRef, ProgramSource};
 use alamo_core::schema_edit::{DdlError, DdlUndo};
 use alamo_core::schema_info::ProgramKind;
 
@@ -168,6 +168,75 @@ pub fn undo_replace(
     undo
 }
 
+/// A parameter as `information_schema.parameters` has it.
+pub struct Param {
+    /// `IN`, `OUT`, `INOUT`.
+    pub mode: String,
+    pub name: String,
+    pub type_name: String,
+}
+
+/// The script that runs a procedure or a function, its values as `:name`
+/// (or NULL to write over). What a procedure gives back in its parameters
+/// comes from variables, read at the end.
+pub fn call(d: &MyDialect, p: &ProgramRef, params: &[Param], ask: bool) -> String {
+    let names = placeholder_names(params.iter().map(|x| x.name.as_str()));
+    let value = |name: &str| {
+        if ask {
+            format!(":{name}")
+        } else {
+            "NULL".to_owned()
+        }
+    };
+    let function = p.kind == ProgramKind::Function;
+    let signature: Vec<String> = params
+        .iter()
+        .map(|x| {
+            let mode = if function {
+                String::new()
+            } else {
+                format!("{} ", x.mode)
+            };
+            format!("{mode}{} {}", x.name, x.type_name)
+        })
+        .collect();
+    let mut out = format!("-- {}({})\n", p.name, signature.join(", ")).replace(['\r', '\n'], " ");
+    out.truncate(out.trim_end().len());
+    let target = qualified(d, p, &p.name);
+    if function {
+        let args: Vec<String> = names.iter().map(|n| value(n)).collect();
+        return format!("{out}\nSELECT {target}({});\n", args.join(", "));
+    }
+    let mut args = Vec::new();
+    let mut set = Vec::new();
+    let mut read = Vec::new();
+    // A value in the SET is asked before those in the CALL: with one there,
+    // all go there, or the order would not be the procedure's.
+    let by_variable = params.iter().any(|x| x.mode == "INOUT");
+    for (x, name) in params.iter().zip(&names) {
+        if x.mode == "IN" && !by_variable {
+            args.push(value(name));
+            continue;
+        }
+        if x.mode != "OUT" {
+            set.push(format!("@{name} = {}", value(name)));
+        }
+        args.push(format!("@{name}"));
+        if x.mode == "IN" {
+            continue;
+        }
+        read.push(format!("@{name} AS {}", d.quote_identifier(&x.name)));
+    }
+    if !set.is_empty() {
+        out.push_str(&format!("\nSET {};", set.join(", ")));
+    }
+    out.push_str(&format!("\nCALL {target}({});\n", args.join(", ")));
+    if !read.is_empty() {
+        out.push_str(&format!("SELECT {};\n", read.join(", ")));
+    }
+    out
+}
+
 /// A script that creates a new program, to complete in an SQL tab.
 pub fn template(d: &MyDialect, kind: ProgramKind, schema: &str, table: Option<&str>) -> String {
     let named = |name: &str| {
@@ -297,6 +366,39 @@ mod tests {
         let code = "CREATE EVENT `p` ON SCHEDULE EVERY 1 DAY DO DO 1";
         let sql = replace(&MyDialect::default(), &e, &source(code), code).unwrap();
         assert_eq!(sql[2], "ALTER EVENT `p` ON SCHEDULE EVERY 1 DAY DO DO 1");
+    }
+
+    #[test]
+    fn a_call_reads_back_its_out_parameters() {
+        let d = MyDialect::default();
+        let one = |mode: &str, name: &str, t: &str| Param {
+            mode: mode.into(),
+            name: name.into(),
+            type_name: t.into(),
+        };
+        let mut p = program(ProgramKind::Procedure);
+        let params = [
+            one("IN", "a", "int"),
+            one("INOUT", "b c", "enum('x\n','y')"),
+            one("OUT", "t", "int"),
+        ];
+        assert_eq!(
+            call(&d, &p, &params, true),
+            "-- p(IN a int, INOUT b c enum('x ','y'), OUT t int)\n\
+             SET @a = :a, @p2 = :p2;\n\
+             CALL `shop`.`p`(@a, @p2, @t);\n\
+             SELECT @p2 AS `b c`, @t AS `t`;\n"
+        );
+        assert_eq!(
+            call(&d, &p, &params[..1], true),
+            "-- p(IN a int)\nCALL `shop`.`p`(:a);\n"
+        );
+        assert_eq!(call(&d, &p, &[], true), "-- p()\nCALL `shop`.`p`();\n");
+        p.kind = ProgramKind::Function;
+        assert_eq!(
+            call(&d, &p, &params[..1], false),
+            "-- p(a int)\nSELECT `shop`.`p`(NULL);\n"
+        );
     }
 
     #[test]

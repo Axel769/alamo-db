@@ -420,6 +420,21 @@ impl Connection for PgConn {
         .boxed()
     }
 
+    fn program_call<'a>(&'a self, p: &'a ProgramRef, ask: bool) -> BoxFuture<'a, DbResult<String>> {
+        async move {
+            let callable = introspect::callable(&self.0.client, p)
+                .await
+                .map_err(boxed)?;
+            Ok(alamo_driver_postgres::program::call(
+                &alamo_driver_postgres::PgDialect::default(),
+                p,
+                &callable,
+                ask,
+            ))
+        }
+        .boxed()
+    }
+
     fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>> {
         async move {
             introspect::program_source(&self.0.client, p)

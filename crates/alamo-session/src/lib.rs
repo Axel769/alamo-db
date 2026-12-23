@@ -1221,6 +1221,11 @@ impl Session {
         self.introspect_session().await?.program_source(p).await
     }
 
+    /// The script that runs a procedure or function (§10).
+    pub async fn program_call(&self, p: &ProgramRef, ask: bool) -> Result<String, Box<DbError>> {
+        self.introspect_session().await?.program_call(p, ask).await
+    }
+
     pub async fn columns(
         &self,
         schema: &str,

@@ -74,6 +74,11 @@ export function registerEditor(e: SqlEditor, run: (mode: RunMode) => void, docCh
   onDocChanged = docChanged;
 }
 
+/// Runs the SQL tab in front, as its Run button does.
+export function runActiveTab(mode: RunMode): void {
+  onRun(mode);
+}
+
 export function unregisterEditor(): void {
   // The active tab's state survives the unmounting of the view.
   saveActiveState();

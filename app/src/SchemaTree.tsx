@@ -33,6 +33,7 @@ import {
   dropTable,
   newProgram,
   renameTable,
+  runProgram,
   truncateTable,
 } from "./schemaActions";
 import {
@@ -42,6 +43,7 @@ import {
   IconCopy,
   IconDatabase,
   IconPlus,
+  IconPlay,
   IconRefresh,
   IconSql,
   IconStar,
@@ -267,6 +269,9 @@ function TreeMenu() {
     head = p.name;
     items.push(
       { label: t("Open"), icon: <ProgramIcon kind={p.kind} />, run: () => makePermanent(openProgramPreview(id, programRef(p))) },
+      ...(p.kind === "event"
+        ? []
+        : [{ label: t("Run…"), icon: <IconPlay />, run: () => void runProgram(id, programRef(p)) }]),
       "sep",
       copyItem(p.name),
       "sep",

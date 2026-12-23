@@ -331,6 +331,10 @@ pub trait Connection: Send + Sync + 'static {
     /// The code of a program or trigger; an error says why there is none.
     fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>>;
 
+    /// The script that runs a procedure or function; `ask`: with its values
+    /// as query parameters (§9.5.4), else NULL.
+    fn program_call<'a>(&'a self, p: &'a ProgramRef, ask: bool) -> BoxFuture<'a, DbResult<String>>;
+
     fn columns<'a>(
         &'a self,
         schema: &'a str,

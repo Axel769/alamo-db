@@ -1963,6 +1963,13 @@ dialect's rules both would look like reads.
   under the `sql_mode` (and an event's `time_zone`) it was created with. The name cannot
   change there: it would leave, or drop, a program without the user having asked. A new
   program starts from a script in an SQL tab (`Dialect::new_program`).
+- **Running a stored program** (decided 2026-12-23): "Run…" writes the call in an SQL tab,
+  its values as query parameters (§9.5.4), and starts it: the dialog that asks for them is
+  the one every query has, with the same gates after it. A program without parameters is
+  written and not started, since a click on a menu must not run a procedure. The values go
+  in the program's order, `OUT` parameters come back through variables read at the end
+  (MySQL) or as the row of the `CALL` (PostgreSQL), arguments with a default are left to it
+  and listed in the comment on top.
 
 ---
 
@@ -1975,7 +1982,7 @@ dialect's rules both would look like reads.
 | Warnings | asynchronous `NOTICE`/`WARNING` | explicit `SHOW WARNINGS` |
 | Error code | SQLSTATE | errno **+** SQLSTATE |
 | Half-consumed stream | portal, blocks vacuum | **occupies the connection** |
-| Several result sets from one statement | no | `CALL`: one per SELECT of the procedure, then an OK or the error that stopped it. Only the first is shown; the driver reads the rest before the statement ends, so a late error is the CALL's and the warning count is the last one (the next command would read them otherwise) |
+| Several result sets from one statement | no | `CALL`: one per SELECT of the procedure, then an OK or the error that stopped it. Only the first is shown; the driver reads the rest before the statement ends, so a late error is the CALL's, a notice says how many there were, and the warning count is the last one (the next command would read them otherwise) |
 | Database change within session | **impossible** (needs a new connection) | `USE db` |
 | Binary format | per single column (Bind) | only with prepared statements |
 | Column source metadata | `table_oid` + `attnum` | `db` + `org_table` + `org_name` |

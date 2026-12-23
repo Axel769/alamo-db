@@ -551,6 +551,21 @@ impl Connection for MyConn {
         .boxed()
     }
 
+    fn program_call<'a>(&'a self, p: &'a ProgramRef, ask: bool) -> BoxFuture<'a, DbResult<String>> {
+        async move {
+            let params = introspect::program_params(&mut self.lock().await?.conn, p)
+                .await
+                .map_err(boxed)?;
+            Ok(alamo_driver_mysql::program::call(
+                &self.my_dialect(),
+                p,
+                &params,
+                ask,
+            ))
+        }
+        .boxed()
+    }
+
     fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>> {
         async move {
             let source = introspect::program_source(&mut self.lock().await?.conn, p)

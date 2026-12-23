@@ -8,7 +8,8 @@ import { ErrorOut, ipc, SqlFileOut } from "./ipc";
 import { unsavedCount, useStore } from "./store";
 import { activateTab, editCount, flushAutosave, makePermanent, newSqlTab, persistWorkspace, replaceTabText, tabSql } from "./tabs";
 
-/// What the file banner of the Studio says: an error, a save refused
+/// What the file banner of the Studio says: an error (also of a tree action
+/// that opens an SQL tab, schemaActions.ts), a save refused
 /// because another program changed the file (`conflict`: the banner offers
 /// Overwrite), or a modified tab whose file changed meanwhile (`reload`:
 /// the banner offers to read the file again), or a tab whose file is gone

@@ -223,6 +223,8 @@ const IT: Record<string, string> = {
   "The code in use is not touched if the new one has an error.": "Se il nuovo codice ha un errore, quello in uso non viene toccato.",
   "Its code goes with it: copy it first if you may need it again. It cannot be undone.": "Va perso anche il codice: copialo prima, se può servire ancora. Non si può annullare.",
   "New procedure…": "Nuova procedura…",
+  "Run…": "Esegui…",
+  "Runs the code saved on the server: it asks for the values first": "Esegue il codice salvato sul server: prima chiede i valori",
   "New function…": "Nuova funzione…",
   "New event…": "Nuovo evento…",
   "Functions": "Funzioni",
@@ -1300,6 +1302,12 @@ const MSG: Record<string, string> = {
     "Il codice sul server è cambiato dopo che è stato aperto qui: non è stato salvato nulla",
   "Copy your changes, discard them to read the code again, then put them back.":
     "Copia le tue modifiche, scartale per rileggere il codice, poi rimettile.",
+  "The procedure returned {n} result sets: only the first is shown":
+    "La procedura ha restituito {n} risultati: si vede solo il primo",
+  "An aggregate or window function runs inside a query, over its rows":
+    "Una funzione di aggregazione o finestra si usa dentro una query, sulle sue righe",
+  "A trigger function runs only from its trigger, when the table changes":
+    "Una funzione trigger viene eseguita solo dal suo trigger, quando la tabella cambia",
   "The previous code could not be put back: {why}. Discard in the tab shows it: copy it before closing.":
     "Non è stato possibile rimettere il codice precedente: {why}. Con Scarta nella scheda lo rivedi: copialo prima di chiudere.",
   "The server does not show this code to this user": "Il server non mostra questo codice a questo utente",

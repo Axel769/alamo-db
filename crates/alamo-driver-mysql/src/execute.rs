@@ -90,21 +90,24 @@ async fn ensure_single_statement(conn: &mut Conn, sql: &str) -> Result<(), MyErr
     }
 }
 
-/// Reads what is left of a statement's answer and returns the error it ends
-/// with, if any. A `CALL` answers with one result set per SELECT of the
+/// Reads what is left of a statement's answer: how many more result sets
+/// there were, or the error it ends with. A `CALL` answers with one result set per SELECT of the
 /// procedure, then an OK or the error that stopped it, and only the first
 /// set is shown (§11). Left unread, the rest is read by the next command on
 /// the connection: it would report the procedure's error as its own, and
 /// the warning count would be the first set's.
-async fn read_rest(qr: &mut QueryResult<'_, '_, TextProtocol>) -> Option<mysql_async::Error> {
+async fn read_rest(qr: &mut QueryResult<'_, '_, TextProtocol>) -> Result<u32, mysql_async::Error> {
+    // The first answer is over: this is already the next one.
+    let mut sets = u32::from(!qr.columns_ref().is_empty());
     loop {
         match qr.next().await {
             Ok(Some(_)) => {}
             // The end of the last set: an error in place of the next one is
             // kept by `mysql_async` and comes out at the next read.
-            Ok(None) if qr.is_empty() => return qr.next().await.err(),
-            Ok(None) => {}
-            Err(e) => return Some(e),
+            Ok(None) if qr.is_empty() => return qr.next().await.map(|_| sets),
+            // On to the next answer; the last one, an OK, has no columns.
+            Ok(None) => sets += u32::from(!qr.columns_ref().is_empty()),
+            Err(e) => return Err(e),
         }
     }
 }
@@ -134,9 +137,7 @@ pub async fn execute_streaming(
     let columns = qr.columns().filter(|c| !c.is_empty());
     let Some(columns) = columns else {
         let rows_affected = qr.affected_rows();
-        if let Some(e) = read_rest(&mut qr).await {
-            return Err(MyError::from(e));
-        }
+        let sets_not_shown = read_rest(&mut qr).await.map_err(MyError::from)?;
         drop(qr);
         stats.total = started.elapsed();
         return Ok(StreamOutcome {
@@ -144,6 +145,7 @@ pub async fn execute_streaming(
             stats,
             error: None,
             rows_affected: Some(rows_affected),
+            sets_not_shown,
             in_transaction: server_in_txn(conn),
         });
     };
@@ -172,6 +174,7 @@ pub async fn execute_streaming(
     let mut layout_bytes_total: u64 = 0;
     let mut state = ResultSetState::Complete;
     let mut error = None;
+    let mut sets_not_shown = 0;
     // Moving threshold: every "Continue" grants another budget increment.
     let mut budget_threshold = opts.soft_budget_bytes;
     let mut row_pause = opts.pause_after_rows;
@@ -329,7 +332,7 @@ pub async fn execute_streaming(
     // is the interruption we asked for.
     if state != ResultSetState::Complete && error.is_none() {
         let drain = async {
-            read_rest(&mut qr).await;
+            let _ = read_rest(&mut qr).await;
         };
         if state == ResultSetState::PartialCancelled {
             drain.await;
@@ -339,14 +342,17 @@ pub async fn execute_streaming(
     } else if error.is_none() {
         // The first set is complete, the statement may not be: a procedure
         // that fails after a SELECT has failed, with its rows kept (§7.3).
-        if let Some(e) = read_rest(&mut qr).await {
-            let db = MyError::from(e).into_db_error();
-            state = if db.is_cancellation() {
-                ResultSetState::PartialCancelled
-            } else {
-                ResultSetState::Truncated
-            };
-            error = Some(db);
+        match read_rest(&mut qr).await {
+            Ok(sets) => sets_not_shown = sets,
+            Err(e) => {
+                let db = MyError::from(e).into_db_error();
+                state = if db.is_cancellation() {
+                    ResultSetState::PartialCancelled
+                } else {
+                    ResultSetState::Truncated
+                };
+                error = Some(db);
+            }
         }
     }
     drop(qr);
@@ -358,6 +364,7 @@ pub async fn execute_streaming(
         stats,
         error,
         rows_affected: None,
+        sets_not_shown,
         in_transaction,
     })
 }

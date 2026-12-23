@@ -238,6 +238,33 @@ pub async fn triggers(
         .collect())
 }
 
+/// The parameters of a procedure or function, in order.
+pub async fn program_params(
+    conn: &mut Conn,
+    p: &ProgramRef,
+) -> Result<Vec<crate::program::Param>, MyError> {
+    let rows: Vec<Row> = conn
+        .exec(
+            "SELECT parameter_mode, parameter_name, dtd_identifier
+             FROM information_schema.parameters
+             WHERE specific_schema = ? AND specific_name = ? AND routine_type = ?
+               AND ordinal_position > 0
+             ORDER BY ordinal_position",
+            (&p.schema, &p.name, p.kind.sql()),
+        )
+        .await
+        .map_err(MyError::from)?;
+    let rows: Vec<(Option<String>, Option<String>, String)> = rows_as(rows)?;
+    Ok(rows
+        .into_iter()
+        .map(|(mode, name, type_name)| crate::program::Param {
+            mode: mode.unwrap_or_default(),
+            name: name.unwrap_or_default(),
+            type_name,
+        })
+        .collect())
+}
+
 /// The code of a program or trigger. `None`: the program exists but the
 /// server does not show its code to this user.
 pub async fn program_source(

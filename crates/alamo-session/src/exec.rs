@@ -466,6 +466,14 @@ async fn run_execution(
             .map(|o| o.error.is_none() && o.state == ResultSetState::Complete)
             .unwrap_or(false)
         {
+            let unseen = outcome.as_ref().map_or(0, |o| o.sets_not_shown);
+            if unseen > 0 {
+                emit(ExecEvent::Notice {
+                    exec_id,
+                    index,
+                    notice: ErrorOut::from(&sets_notice(unseen + 1)),
+                });
+            }
             for w in conn.post_statement_warnings().await {
                 emit(ExecEvent::Notice {
                     exec_id,
@@ -842,6 +850,15 @@ fn incomplete_export_notice(rows: u64, part: &std::path::Path) -> DbError {
     let mut db = DbError::internal(format!(
         "The export is incomplete: the {rows} rows received are in {}",
         part.display()
+    ));
+    db.severity = Severity::Warning;
+    db
+}
+
+/// A procedure answered with more result sets than the one shown (§11).
+fn sets_notice(sets: u32) -> DbError {
+    let mut db = DbError::internal(format!(
+        "The procedure returned {sets} result sets: only the first is shown"
     ));
     db.severity = Severity::Warning;
     db

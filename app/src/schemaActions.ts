@@ -4,12 +4,15 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { openDdl } from "./DdlDialog";
 import { locale, t } from "./i18n";
+import { asErrorOut } from "./errors";
 import { ipc, ProgramRef } from "./ipc";
 import { canSwitchDb, transactionalDdl } from "./engines";
 import { programKey, programSourceKey } from "./programs";
+import { setting } from "./settings";
+import { useFileNote } from "./sqlFiles";
 import { guardUnsaved } from "./pending";
 import { invalidatePrograms, invalidateSchemas, invalidateTable } from "./schemaCache";
-import { closeLoss, closeTab, disconnectConn, newSqlTab, persistWorkspace, releaseTabResults } from "./tabs";
+import { closeLoss, closeTab, disconnectConn, newSqlTab, persistWorkspace, runActiveTab, releaseTabResults } from "./tabs";
 import { connById, openConnFor, useStore } from "./store";
 
 const tableTabs = (connId: number, schema: string, name: string) =>
@@ -212,10 +215,33 @@ export function dropSchema(qc: QueryClient, connId: number, name: string): void 
 /// "New procedure" and its kin: the script to complete, in an SQL tab. It
 /// runs from there like any other, so nothing is created before Run.
 export async function newProgram(connId: number, kind: ProgramRef["kind"], schema: string, table: string | null = null): Promise<void> {
-  const sql = await ipc.newProgramSql(connId, kind, schema, table);
+  try {
+    scriptTab(connId, schema, await ipc.newProgramSql(connId, kind, schema, table));
+  } catch (e) {
+    useFileNote.setState({ note: { error: asErrorOut(e) } });
+  }
+}
+
+/// An SQL tab with `sql`, on that connection and database.
+function scriptTab(connId: number, schema: string, sql: string, title?: string): void {
   useStore.setState({ activeConnId: connId });
   const switchDb = canSwitchDb(connById(useStore.getState(), connId)?.profile.dialect);
-  newSqlTab(sql, false, undefined, switchDb ? schema : undefined);
+  newSqlTab(sql, false, title, switchDb ? schema : undefined);
+}
+
+/// "Run…" on a procedure or function: its call in an SQL tab. With values to
+/// give it starts at once, since the dialog that asks for them comes first;
+/// without any it waits for Run: a click on a menu must not run a procedure.
+export async function runProgram(connId: number, program: ProgramRef): Promise<void> {
+  const ask = setting("editor.query_parameters") !== "off";
+  try {
+    const sql = await ipc.programCallSql(connId, program, ask);
+    const values = ask ? await ipc.sqlParams(connId, sql, false) : [];
+    scriptTab(connId, program.schema, sql, program.name);
+    if (values.length > 0) runActiveTab("all");
+  } catch (e) {
+    useFileNote.setState({ note: { error: asErrorOut(e) } });
+  }
 }
 
 const dialectOf = (connId: number) => connById(useStore.getState(), connId)?.profile.dialect ?? "";

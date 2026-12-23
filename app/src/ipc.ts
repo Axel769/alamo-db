@@ -789,6 +789,10 @@ export const ipc = {
   tableTriggers: (connId: number, schema: string, table: string) =>
     invoke<TriggerOut[]>("table_triggers", { connId, schema, table }),
   programSource: (connId: number, program: ProgramRef) => invoke<ProgramSource>("program_source", { connId, program }),
+  /// The script that runs a procedure or function; `ask`: its values as
+  /// query parameters (§9.5.4), else NULL to write over.
+  programCallSql: (connId: number, program: ProgramRef, ask: boolean) =>
+    invoke<string>("program_call_sql", { connId, program, ask }),
   /// The script a new program starts from.
   newProgramSql: (connId: number, kind: ProgramRef["kind"], schema: string, table: string | null) =>
     invoke<string>("new_program_sql", { connId, kind, schema, table }),

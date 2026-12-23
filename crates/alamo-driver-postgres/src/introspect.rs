@@ -12,6 +12,7 @@ use alamo_core::schema_info::{
 };
 use tokio_postgres::Client;
 
+use crate::program::{Callable, Param};
 use crate::PgError;
 
 /// Schemas of the current database. The system ones (`pg_catalog`, toast,
@@ -333,6 +334,78 @@ pub async fn triggers(
         .collect())
 }
 
+/// How to call a function or a procedure.
+pub async fn callable(client: &Client, p: &ProgramRef) -> Result<Callable, PgError> {
+    let row = client
+        .query_opt(
+            "SELECT p.prokind::text, t.typname::text, p.proargnames, p.proargmodes::text[],
+                    ARRAY(SELECT pg_catalog.format_type(a.oid, NULL)
+                          FROM unnest(COALESCE(p.proallargtypes, p.proargtypes::oid[]))
+                               WITH ORDINALITY a(oid, n) ORDER BY n),
+                    ARRAY(SELECT y.typtype = 'p'
+                          FROM unnest(COALESCE(p.proallargtypes, p.proargtypes::oid[]))
+                               WITH ORDINALITY a(oid, n)
+                          JOIN pg_catalog.pg_type y ON y.oid = a.oid ORDER BY n),
+                    p.pronargdefaults, pg_catalog.pg_get_function_arguments(p.oid)
+             FROM pg_catalog.pg_proc p
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             JOIN pg_catalog.pg_type t ON t.oid = p.prorettype
+             WHERE n.nspname = $1 AND p.proname = $2
+               AND pg_catalog.pg_get_function_identity_arguments(p.oid) = COALESCE($3, '')",
+            &[&p.schema, &p.name, &p.arguments],
+        )
+        .await
+        .map_err(PgError::from)?
+        .ok_or_else(|| refuse("It no longer exists on the server: refresh the tree"))?;
+    let kind: String = row.get(0);
+    let returns: String = row.get(1);
+    if kind == "a" || kind == "w" {
+        return Err(refuse(
+            "An aggregate or window function runs inside a query, over its rows",
+        ));
+    }
+    if returns == "trigger" || returns == "event_trigger" {
+        return Err(refuse(
+            "A trigger function runs only from its trigger, when the table changes",
+        ));
+    }
+    let names: Option<Vec<String>> = row.get(2);
+    let modes: Option<Vec<String>> = row.get(3);
+    let types: Vec<String> = row.get(4);
+    let pseudo: Vec<bool> = row.get(5);
+    let defaults: i16 = row.get(6);
+    let params: Vec<Param> = types
+        .into_iter()
+        .zip(pseudo)
+        .enumerate()
+        .map(|(i, (type_name, pseudo))| Param {
+            name: names
+                .as_ref()
+                .and_then(|n| n.get(i).cloned())
+                .unwrap_or_default(),
+            // No modes at all: every argument is an input.
+            mode: modes
+                .as_ref()
+                .and_then(|m| m.get(i)?.chars().next())
+                .unwrap_or('i'),
+            type_name,
+            pseudo,
+        })
+        .collect();
+    Ok(Callable {
+        bare_record: returns == "record" && !params.iter().any(|x| "obt".contains(x.mode)),
+        params,
+        defaults: usize::try_from(defaults).unwrap_or(0),
+        signature: row.get(7),
+    })
+}
+
+fn refuse(message: &str) -> PgError {
+    PgError::Db(Box::new(
+        DbError::internal(message).with_category(ErrorCategory::Sql),
+    ))
+}
+
 /// The code of a program or trigger. A trigger's code is its `CREATE
 /// TRIGGER`: what it does is in the function it calls.
 pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSource, PgError> {
@@ -375,11 +448,6 @@ pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSo
             .await
     }
     .map_err(PgError::from)?;
-    let refuse = |m: &str| {
-        PgError::Db(Box::new(
-            DbError::internal(m).with_category(ErrorCategory::Sql),
-        ))
-    };
     let row = row.ok_or_else(|| refuse("It no longer exists on the server: refresh the tree"))?;
     let code: Option<String> = row.get(0);
     let code = code
