@@ -11,7 +11,7 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
-## Unreleased
+## [0.1.0-alpha.25] - 2026-12-23
 
 - Tab bar: the right-click menu of a tab has a new order and new entries. "Close others", "Close to the left", "Close to the right" and "Close all" now act on the whole bar, on the tabs of every connection; pinned tabs and those running a query stay open. To close the tabs of one connection or one database only, right-click its name in the bar. A table tab can copy the table's name and add it to the favorites; a query tab can open a new query on the same database and, with a file, copy the file's path.
 - Tab bar: ⌘1 to ⌘8 (Ctrl+1 to Ctrl+8 on Windows and Linux) go to the tab at that place, counted from the left across the connections; ⌘9 goes to the last one. The tooltip of a tab shows its shortcut, and all of them can be changed in Settings, Shortcuts.
