@@ -430,18 +430,21 @@ fn start(
         Engine::MySql => Some("mysqld"),
         Engine::MariaDb => Some("mariadbd"),
     } {
+        // The binary log is on by default on MySQL only, and it makes the
+        // server refuse functions it would accept otherwise (§10).
+        let log = (target.engine == Engine::MariaDb).then(|| "--log-bin".to_owned());
+        let mut command = vec![server.to_owned()];
+        command.extend(log);
         // A `@@socket` this machine can create: the driver suite listens
         // there to prove that nothing of ours connects to it (§12). One per
         // run, so a file left by a killed run is never in the way.
-        request = request.with_cmd([
-            server.to_owned(),
-            format!(
-                "--socket=/tmp/alamo-matrix-{}-{}-{}.sock",
-                std::process::id(),
-                target.image,
-                target.tag
-            ),
-        ]);
+        command.push(format!(
+            "--socket=/tmp/alamo-matrix-{}-{}-{}.sock",
+            std::process::id(),
+            target.image,
+            target.tag
+        ));
+        request = request.with_cmd(command);
     }
     let container = request
         .start()

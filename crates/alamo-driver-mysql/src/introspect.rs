@@ -312,6 +312,23 @@ pub async fn program_source(
     }))
 }
 
+/// Those of `chars` that the character set `charset` does not have.
+pub async fn missing_chars(conn: &mut Conn, charset: &str, chars: &str) -> Result<String, MyError> {
+    // The name comes from a collation of the server, never from the user.
+    let there: Option<String> = conn
+        .exec_first(
+            format!(
+                "SELECT CONVERT(CONVERT(CONVERT(? USING utf8mb4) USING {}) USING utf8mb4)",
+                quote_ident(charset)
+            ),
+            (chars,),
+        )
+        .await
+        .map_err(MyError::from)?;
+    let there = there.unwrap_or_default();
+    Ok(chars.chars().filter(|c| !there.contains(*c)).collect())
+}
+
 /// Row of `key_column_usage`: constraint, child (schema, table, column),
 /// parent (schema, table, column), then the delete and update rules.
 type FkRow = (

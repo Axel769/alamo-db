@@ -134,6 +134,12 @@ pub trait Dialect: Send + Sync {
         DdlUndo::default()
     }
 
+    /// The server says that what was asked for does not exist: not that it
+    /// could not answer.
+    fn is_missing(&self, _error: &DbError) -> bool {
+        false
+    }
+
     /// A script that creates a new stored program in `schema`, to complete
     /// in an SQL tab; `table` for a trigger. `None`: no such kind here.
     fn new_program(

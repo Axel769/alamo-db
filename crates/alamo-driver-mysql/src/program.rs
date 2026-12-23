@@ -6,11 +6,13 @@
 //! under a temporary name first, which also checks the privileges a `CREATE`
 //! needs and a `DROP` does not (another `DEFINER`, the binary log). A trigger
 //! does it with its table locked: for that moment there are two, and no
-//! write may run both, or neither. Events have `ALTER EVENT` and MariaDB has
-//! `OR REPLACE`, one statement each.
+//! write may run both, or neither. MariaDB has `OR REPLACE`, which keeps the
+//! permissions, but for a procedure or a function it drops the old one and
+//! then makes some checks (binary log, length of the comment): there too the
+//! new code is tried first. Events have `ALTER EVENT`.
 
 use alamo_core::dialect::Dialect;
-use alamo_core::lexer::{tokens, Token};
+use alamo_core::lexer::{tokens, Token, TokenKind};
 use alamo_core::program::{
     comment_line, edited_code, placeholder_names, ProgramHead, ProgramRef, ProgramSource,
 };
@@ -32,8 +34,10 @@ pub fn drop(d: &MyDialect, p: &ProgramRef) -> String {
 /// undo when a later one fails.
 struct Replacement {
     statements: Vec<String>,
-    /// The `CREATE` under the temporary name; the `DROP` follows it.
+    /// The `CREATE` under the temporary name.
     temporary: Option<usize>,
+    /// The first one that may take the old program away.
+    danger: usize,
 }
 
 fn replacement(
@@ -60,22 +64,35 @@ fn replacement(
         statements.push(assignments(d, before, |n| format!("@@SESSION.{n}")));
     }
     let mut temporary = None;
+    let danger;
+    // On the line of the CREATE: the server's error counts the lines.
+    let tried = |temp: &str| {
+        format!(
+            "/* tried under a temporary name first */ {}",
+            write(d, p, code, &head, "CREATE", temp)
+        )
+    };
+    let temp = temporary_name(d, p);
+    let drop_temp = format!("DROP {} {temp}", p.kind.sql());
     if p.kind == ProgramKind::Event {
         let code = keep_event_defaults(&before.code, code);
+        danger = statements.len();
         statements.push(head.rewrite(&code, "ALTER", p.kind, &name));
     } else if d.mariadb {
+        if p.kind != ProgramKind::Trigger {
+            temporary = Some(statements.len());
+            statements.push(tried(&temp));
+            statements.push(drop_temp);
+        }
+        danger = statements.len();
         statements.push(write(d, p, code, &head, "CREATE OR REPLACE", &name));
     } else {
         temporary = Some(statements.len());
-        let temp = temporary_name(d, p);
-        // On the line of the CREATE: the server's error counts the lines.
-        statements.push(format!(
-            "/* tried under a temporary name first */ {}",
-            write(d, p, code, &head, "CREATE", &temp)
-        ));
+        statements.push(tried(&temp));
+        danger = statements.len();
         statements.push(drop(d, p));
         statements.push(write(d, p, code, &head, "CREATE", &name));
-        statements.push(format!("DROP {} {temp}", p.kind.sql()));
+        statements.push(drop_temp);
     }
     if !before.settings.is_empty() {
         statements.push(leave(before, |n| format!("@alamo_{n}")));
@@ -86,6 +103,7 @@ fn replacement(
     Ok(Replacement {
         statements,
         temporary,
+        danger,
     })
 }
 
@@ -99,33 +117,14 @@ fn write(
     verb: &str,
     name: &str,
 ) -> String {
-    let table = (p.kind == ProgramKind::Trigger)
-        .then(|| bare_table_at(code, head.name_span.end))
-        .flatten();
-    match table {
-        Some(at) => {
+    match head.table.as_ref().filter(|t| t.schema.is_none()) {
+        Some(t) => {
             let schema = d.quote_identifier(&p.schema);
-            let code = format!("{}{schema}.{}", &code[..at], &code[at..]);
+            let code = format!("{}{schema}.{}", &code[..t.start], &code[t.start..]);
             head.rewrite(&code, verb, p.kind, name)
         }
         None => head.rewrite(code, verb, p.kind, name),
     }
-}
-
-/// Where the table of a trigger is written (`ON t`), if without a database.
-fn bare_table_at(code: &str, from: usize) -> Option<usize> {
-    let toks: Vec<Token> = tokens(code, true).filter(|t| t.start >= from).collect();
-    let mut i = toks.iter().position(|t| t.is_word(code, "on"))? + 1;
-    let at = toks.get(i)?.start;
-    // An unquoted name may be several tokens (`2day`), one after the other.
-    while toks
-        .get(i + 1)
-        .is_some_and(|n| n.start == toks[i].end && !n.is_symbol(code, b'.'))
-    {
-        i += 1;
-    }
-    let dot = toks.get(i + 1).is_some_and(|t| t.is_symbol(code, b'.'));
-    (!dot).then_some(at)
 }
 
 /// `ALTER EVENT` leaves alone what it does not name: a clause the user took
@@ -244,28 +243,27 @@ pub fn undo_replace(
     };
     // The variables put aside, or on a new connection its own.
     let own = |n: &str| format!("COALESCE(@alamo_{n}, @@SESSION.{n})");
-    if let Some(temporary) = r.temporary {
-        if failed > temporary {
-            if !before.settings.is_empty() {
-                undo.restore.push(assignments(d, before, own));
+    if failed >= r.danger {
+        if !before.settings.is_empty() {
+            undo.restore.push(assignments(d, before, own));
+        }
+        undo.restore.push(match edited_code(p, &before.code, true) {
+            Ok((old, head)) => {
+                let name = qualified(d, &p.schema, &p.name);
+                write(d, p, old, &head, "CREATE", &name)
             }
-            undo.restore.push(match edited_code(p, &before.code, true) {
-                Ok((old, head)) => {
-                    let name = qualified(d, &p.schema, &p.name);
-                    write(d, p, old, &head, "CREATE", &name)
-                }
-                Err(_) => before.code.clone(),
-            });
-        }
-        // Refused by the server, a program with the temporary name is not
-        // ours.
-        if failed > temporary || (failed == temporary && lost) {
-            undo.cleanup.push(format!(
-                "DROP {} IF EXISTS {}",
-                p.kind.sql(),
-                temporary_name(d, p)
-            ));
-        }
+            Err(_) => before.code.clone(),
+        });
+    }
+    // Refused by the server, a program with the temporary name is not ours.
+    if r.temporary
+        .is_some_and(|at| failed > at || (failed == at && lost))
+    {
+        undo.cleanup.push(format!(
+            "DROP {} IF EXISTS {}",
+            p.kind.sql(),
+            temporary_name(d, p)
+        ));
     }
     if !before.settings.is_empty() {
         undo.session.push(leave(before, own));
@@ -274,6 +272,48 @@ pub fn undo_replace(
         undo.session.push("UNLOCK TABLES".into());
     }
     undo
+}
+
+/// The character set the program keeps, and the characters of its new
+/// strings to try in it: the server converts a string to it when the program
+/// runs, and one it does not have becomes `?` without an error. `None`:
+/// nothing to try.
+pub fn strings_to_try(before: &ProgramSource, code: &str) -> Option<(String, String)> {
+    let setting = |name: &str| {
+        let found = before.settings.iter().find(|(n, _)| n == name);
+        found.map_or("", |(_, v)| v.as_str())
+    };
+    let charset = setting("collation_connection").split('_').next()?;
+    if charset.is_empty() || charset == "utf8mb4" {
+        return None;
+    }
+    let names_in_quotes = setting("sql_mode").contains("ANSI_QUOTES");
+    let old = converted_strings(&before.code, names_in_quotes);
+    let mut chars: Vec<char> = converted_strings(code, names_in_quotes)
+        .iter()
+        .filter(|s| !old.contains(s))
+        .flat_map(|s| s.chars())
+        .filter(|c| !c.is_ascii())
+        .collect();
+    chars.sort_unstable();
+    chars.dedup();
+    (!chars.is_empty()).then(|| (charset.to_owned(), chars.into_iter().collect()))
+}
+
+/// The strings of `code`, without those that name their character set
+/// (`_utf8mb4'…'`).
+fn converted_strings(code: &str, names_in_quotes: bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut named = false;
+    for t in tokens(code, true) {
+        let text = t.text(code);
+        let string = text.starts_with('\'') || (text.starts_with('"') && !names_in_quotes);
+        if t.kind == TokenKind::Quoted && string && !named {
+            out.push(text);
+        }
+        named = t.kind == TokenKind::Word && text.starts_with('_');
+    }
+    out
 }
 
 /// A parameter as `information_schema.parameters` has it.
@@ -461,27 +501,40 @@ mod tests {
     }
 
     #[test]
-    fn a_table_with_its_database_stays_as_written() {
-        fn at(code: &str) -> Option<&str> {
-            bare_table_at(code, 0).map(|i| &code[i..])
-        }
-        assert_eq!(at("x ON 2day FOR"), Some("2day FOR"));
-        assert_eq!(at("x ON `a b` FOR"), Some("`a b` FOR"));
-        assert_eq!(at("x ON shop.t FOR"), None);
-        assert_eq!(at("x ON `shop` . `t` FOR"), None);
-    }
-
-    #[test]
-    fn one_statement_where_the_engine_has_one() {
+    fn mariadb_tries_the_new_code_before_or_replace() {
         let maria = MyDialect {
             mariadb: true,
             ..MyDialect::default()
         };
         let p = program(ProgramKind::Procedure);
         let sql = replace(&maria, &p, &source(OLD), NEW).unwrap();
-        assert_eq!(sql[1], "CREATE OR REPLACE PROCEDURE `shop`.`p`() SELECT 2");
-        let undo = undo_replace(&maria, &p, &source(OLD), NEW, 1, true);
-        assert!(undo.restore.is_empty() && undo.cleanup.is_empty());
+        assert!(sql[1].ends_with("CREATE PROCEDURE `shop`.`p_alamo_new`() SELECT 2"));
+        assert_eq!(sql[2], "DROP PROCEDURE `shop`.`p_alamo_new`");
+        assert_eq!(sql[3], "CREATE OR REPLACE PROCEDURE `shop`.`p`() SELECT 2");
+        let undo = |failed| undo_replace(&maria, &p, &source(OLD), NEW, failed, true);
+        assert!(undo(2).restore.is_empty() && !undo(2).cleanup.is_empty());
+        assert_eq!(undo(3).restore[1], "CREATE PROCEDURE `shop`.`p`() SELECT 1");
+        // A trigger is replaced in one statement.
+        let g = program(ProgramKind::Trigger);
+        let code = "CREATE TRIGGER `p` BEFORE INSERT ON `t` FOR EACH ROW SET @a = 1";
+        let sql = replace(&maria, &g, &source(code), code).unwrap();
+        assert!(sql[1].starts_with("CREATE OR REPLACE TRIGGER"), "{sql:?}");
+    }
+
+    #[test]
+    fn only_new_strings_are_tried_in_the_character_set() {
+        let of = |collation: &str| ProgramSource {
+            settings: vec![("collation_connection".into(), collation.into())],
+            ..source("CREATE PROCEDURE p() SELECT '日'")
+        };
+        let try_in = |collation: &str, code: &str| strings_to_try(&of(collation), code);
+        let new = "CREATE PROCEDURE p() SELECT '日', 'è€è', _utf8mb4'本', `ù` -- 語";
+        assert_eq!(
+            try_in("latin1_swedish_ci", new),
+            Some(("latin1".into(), "è€".into()))
+        );
+        assert_eq!(try_in("utf8mb4_general_ci", new), None);
+        assert_eq!(try_in("latin1_swedish_ci", "SELECT 'a'"), None);
     }
 
     #[test]

@@ -263,7 +263,9 @@ export function saveProgram(qc: QueryClient, tabId: string, code: string): void 
       if (keepsAll) return undefined;
       if (program.kind === "trigger")
         return t("If the table has other triggers for the same moment, this one will run after them.");
-      return sql.some((s) => s.startsWith("DROP "))
+      // With `OR REPLACE` the only one dropped is the copy it was tried on.
+      const replaced = sql.some((s) => s.startsWith("CREATE OR REPLACE "));
+      return !replaced && sql.some((s) => s.startsWith("DROP "))
         ? t("It is dropped and created again: the permissions given on it alone are lost.")
         : undefined;
     },
@@ -274,7 +276,10 @@ export function saveProgram(qc: QueryClient, tabId: string, code: string): void 
     },
     build: () => ({ kind: "replace_program", program, before, code }),
     onDone: (r) => {
-      if (r.error) return;
+      if (r.error) {
+        if (!r.rolled_back) invalidatePrograms(qc, connId);
+        return;
+      }
       void endDraft(qc, tabId, connId, program, code, known).finally(() => invalidatePrograms(qc, connId));
     },
   });

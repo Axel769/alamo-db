@@ -1969,21 +1969,32 @@ dialect's rules both would look like reads.
     it would take the place of another function with those arguments. What the `CREATE`
     does not say comes back after it (`ProgramSource::after`): owner, permissions and
     comment of a function, comment and disabled state of a trigger, one by one on its
-    partitions. The `search_path` of that transaction starts from the program's schema.
-  - **MariaDB** has `CREATE OR REPLACE`, and an event has `ALTER EVENT` on both engines:
-    one statement each. `ALTER EVENT` keeps the clauses it does not find, so one the user
-    took out is written with its default.
-  - **MySQL** has neither for the rest and its DDL commits at once: the new code is created
-    **under a temporary name first**, so a syntax error, a missing privilege or the binary
-    log's rules stop it with the old program still there. A trigger does it with its table
-    under `LOCK TABLES`, or a write in between would run both or none. If a later statement
-    fails, `Dialect::ddl_undo` says how to put things back, but the session looks at the
-    server first: when the connection falls, whether the `DROP` ran is not known, and the
-    temporary one may be the last copy. "Not touched" is read there too, never assumed.
+    partitions. The permissions are written whole, `PUBLIC` included, after a `REVOKE`: a new
+    function is born with the default privileges of today, which may give more or less than
+    the old one had. The `search_path` of that transaction starts from the program's schema.
+  - An **event** has `ALTER EVENT` on both engines, one statement. It keeps the clauses it
+    does not find, so one the user took out is written with its default.
+  - **MySQL** has nothing like `OR REPLACE` and its DDL commits at once: the new code is
+    created **under a temporary name first**, so a syntax error, a missing privilege or the
+    binary log's rules stop it with the old program still there. A trigger does it with its
+    table under `LOCK TABLES`, or a write in between would run both or none.
+  - **MariaDB** has `CREATE OR REPLACE`, which keeps the permissions but is not all or
+    nothing: for a procedure or a function it drops the old one, then makes some checks
+    (error 1418 or 1419 of the binary log, a comment too long), and failing there leaves
+    none (2026-12-23, seen on 10.11 and 11.8). So there too the temporary name comes first.
+    A trigger is replaced in one statement. The matrix runs MariaDB with the binary log.
+  - If a later statement fails, `Dialect::ddl_undo` says how to put things back, but the
+    session looks at the server first: when the connection falls, whether the `DROP` ran is
+    not known, and the temporary one may be the last copy. Only an answer that the program
+    does not exist counts as missing (`Dialect::is_missing`); a server that does not answer
+    leaves the state unknown, and the message says that.
   - The program is written under the `sql_mode`, `collation_connection` and (event)
-    `time_zone` it was created with. Not given back on MySQL: the permissions on that
-    program alone and a trigger's place (the dialog says so before), and the database's
-    default collation of the time, if it changed since.
+    `time_zone` it was created with. With that collation comes its character set, and a
+    string with a character it does not have would run as `?` with no error: the new strings
+    are tried on the server first, and refused with the way out (`_utf8mb4'…'`). Not given
+    back on MySQL: the permissions on that program alone and a trigger's place (the dialog
+    says so before), and the database's default collation of the time, if it changed since.
+  - The table of a trigger, like the name, cannot change there.
 - **Running a stored program** (decided 2026-12-23): "Run…" writes the call in an SQL tab,
   its values as query parameters (§9.5.4), and starts it: the dialog that asks for them is
   the one every query has, with the same gates after it. A program without parameters is

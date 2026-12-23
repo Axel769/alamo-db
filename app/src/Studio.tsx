@@ -665,13 +665,13 @@ function StudioInner() {
     if (useStore.getState().connections.length === 0) openConnectDialog();
   }, []);
 
+  /// Connections that ran a DDL since their last commit: inside a
+  /// transaction the others see it only then.
+  const ddlRun = useRef(new Set<number>());
   /// Real execution: releases the previous results and fires the execute.
   /// Separate from `run` because on prod profiles the confirmation sits in
   /// between. With `toFile`, the direct export (§5): the rows go to disk.
   /// `explain`: "Explain plan" instead (§9.5.5), with ANALYZE when true.
-  /// Connections that ran a DDL since their last commit: inside a
-  /// transaction the others see it only then.
-  const ddlRun = useRef(new Set<number>());
   const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions, bound?: Bound, explain?: boolean) => {
     const s = useStore.getState();
     const tab = s.tabs.find((t) => t.id === tabId);
@@ -700,8 +700,11 @@ function StudioInner() {
       useStore.getState().handleEvent(connId, ev);
       if (ev.type === "finished") {
         void ddl.then((yes) => {
-          if (!yes) return;
-          ddlRun.current.add(connId);
+          const open = !!connById(useStore.getState(), connId)?.txn;
+          if (yes) ddlRun.current.add(connId);
+          // Also a COMMIT typed after it, in a run of its own.
+          if (!ddlRun.current.has(connId) || (open && !yes)) return;
+          if (!open) ddlRun.current.delete(connId);
           void queryClient.invalidateQueries({ queryKey: ["autocomplete", connId] });
           invalidatePrograms(queryClient, connId);
         });

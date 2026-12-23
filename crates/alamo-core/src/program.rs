@@ -43,6 +43,16 @@ pub struct ProgramHead {
     pub name_span: Range<usize>,
     pub schema: Option<String>,
     pub name: String,
+    /// Of a trigger.
+    pub table: Option<TriggerTable>,
+}
+
+/// The table in the `ON` of a trigger.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerTable {
+    pub start: usize,
+    pub schema: Option<String>,
+    pub name: String,
 }
 
 impl ProgramHead {
@@ -77,19 +87,25 @@ impl ProgramHead {
             i += 3;
         }
         let start = toks.get(i)?.start;
-        let (first, mut end) = identifier(code, &toks, &mut i, mysql)?;
-        let (mut schema, mut name) = (None, first);
-        if toks.get(i).is_some_and(|t| t.is_symbol(code, b'.')) {
-            i += 1;
-            let (second, e) = identifier(code, &toks, &mut i, mysql)?;
-            schema = Some(std::mem::replace(&mut name, second));
-            end = e;
-        }
+        let (schema, name, end) = qualified_name(code, &toks, &mut i, mysql)?;
+        let table = (kind == ProgramKind::Trigger)
+            .then(|| {
+                i += toks[i..].iter().position(|t| t.is_word(code, "on"))? + 1;
+                let start = toks.get(i)?.start;
+                let (schema, name, _) = qualified_name(code, &toks, &mut i, mysql)?;
+                Some(TriggerTable {
+                    start,
+                    schema,
+                    name,
+                })
+            })
+            .flatten();
         Some(ProgramHead {
             modifiers: toks[verb].end..toks[at].start,
             name_span: start..end,
             schema,
             name,
+            table,
         })
     }
 
@@ -105,6 +121,22 @@ impl ProgramHead {
             &code[self.name_span.end..]
         )
     }
+}
+
+/// `[schema.]name` from token `i`, and where it ends.
+fn qualified_name(
+    code: &str,
+    toks: &[Token],
+    i: &mut usize,
+    mysql: bool,
+) -> Option<(Option<String>, String, usize)> {
+    let (first, end) = identifier(code, toks, i, mysql)?;
+    if !toks.get(*i).is_some_and(|t| t.is_symbol(code, b'.')) {
+        return Some((None, first, end));
+    }
+    *i += 1;
+    let (second, end) = identifier(code, toks, i, mysql)?;
+    Some((Some(first), second, end))
 }
 
 /// An identifier from token `i`, unquoted, and where it ends. An unquoted
@@ -160,12 +192,23 @@ pub fn edited_code<'a>(
     })?;
     // Names of programs ignore case on MySQL; those of databases do not on
     // every server, and another database is another program.
-    let same_name = head.name == p.name || (mysql && head.name.eq_ignore_ascii_case(&p.name));
-    if !same_name || head.schema.as_ref().is_some_and(|s| *s != p.schema) {
+    let same = |schema: &Option<String>, name: &str, of: &str| {
+        (name == of || (mysql && name.eq_ignore_ascii_case(of)))
+            && schema.as_ref().is_none_or(|s| *s == p.schema)
+    };
+    if !same(&head.schema, &head.name, &p.name) {
         return Err(DdlError(
             "The name cannot change here: create a new one with that name, then drop this one"
                 .into(),
         ));
+    }
+    if let (Some(new), Some(old)) = (&head.table, &p.table) {
+        if !same(&new.schema, &new.name, old) {
+            return Err(DdlError(
+                "The table of a trigger cannot change here: create a new one on that table, then drop this one"
+                    .into(),
+            ));
+        }
     }
     Ok((code, head))
 }
@@ -285,5 +328,28 @@ mod tests {
         ] {
             assert!(!ok(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_trigger_stays_on_its_table() {
+        let p = ProgramRef {
+            schema: "s".into(),
+            name: "g".into(),
+            kind: ProgramKind::Trigger,
+            arguments: None,
+            table: Some("t".into()),
+        };
+        let ok = |on: &str, mysql| {
+            let code = format!("CREATE TRIGGER g BEFORE INSERT ON {on} FOR EACH ROW x");
+            edited_code(&p, &code, mysql).is_ok()
+        };
+        for on in ["t", "s.t", "\"s\" . \"t\"", "T"] {
+            assert!(ok(on, false), "{on}");
+        }
+        assert!(ok("`s`.`T`", true));
+        for on in ["t2", "other.t", "\"T\""] {
+            assert!(!ok(on, false), "{on}");
+        }
+        assert!(!ok("`2day`", true));
     }
 }

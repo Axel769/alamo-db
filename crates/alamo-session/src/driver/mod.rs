@@ -331,6 +331,16 @@ pub trait Connection: Send + Sync + 'static {
     /// The code of a program or trigger; an error says why there is none.
     fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>>;
 
+    /// Whether the edited code of a program would run as it is written, for
+    /// what the server says neither then nor when it is saved.
+    fn check_program<'a>(
+        &'a self,
+        _before: &'a ProgramSource,
+        _code: &'a str,
+    ) -> BoxFuture<'a, DbResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// The script that runs a procedure or function; `ask`: with its values
     /// as query parameters (§9.5.4), else NULL.
     fn program_call<'a>(&'a self, p: &'a ProgramRef, ask: bool) -> BoxFuture<'a, DbResult<String>>;

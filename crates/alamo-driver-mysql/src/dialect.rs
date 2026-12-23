@@ -114,6 +114,17 @@ impl Dialect for MyDialect {
         }
     }
 
+    fn is_missing(&self, error: &DbError) -> bool {
+        // Procedure or function, trigger, event.
+        matches!(
+            error.code,
+            ErrorCode::MySql {
+                errno: 1305 | 1360 | 1539,
+                ..
+            }
+        )
+    }
+
     fn new_program(&self, kind: ProgramKind, schema: &str, table: Option<&str>) -> Option<String> {
         Some(crate::program::template(self, kind, schema, table))
     }

@@ -942,6 +942,42 @@ async fn replace_program_postgres() {
     );
     assert_eq!(elsewhere.await, "0");
 
+    // Who may run it stays the same, whatever the default privileges give
+    // now: nobody more, nobody less.
+    let acl = |name: &str| {
+        format!(
+            "SELECT COALESCE((SELECT string_agg(COALESCE(r.rolname, 'PUBLIC'), ',' ORDER BY r.rolname)
+                              FROM aclexplode(p.proacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee), 'default')
+             FROM pg_proc p WHERE proname = '{name}' AND pronamespace = 'rep_s'::regnamespace"
+        )
+    };
+    run_ok(
+        &session,
+        "CREATE FUNCTION rep_s.open(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION rep_s.mine(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         REVOKE ALL ON FUNCTION rep_s.mine FROM PUBLIC;
+         ALTER FUNCTION rep_s.mine OWNER TO pg_monitor;
+         GRANT EXECUTE ON FUNCTION rep_s.mine TO postgres;
+         ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+         ALTER DEFAULT PRIVILEGES IN SCHEMA rep_s
+             GRANT EXECUTE ON FUNCTIONS TO pg_read_all_stats",
+    )
+    .await;
+    for (name, who) in [("open", "postgres,PUBLIC"), ("mine", "pg_monitor,postgres")] {
+        let p = program_fn("rep_s", name, "a integer");
+        let before = session.program_source(&p).await.expect("source");
+        let code = before.code.replace("a integer", "a bigint");
+        applied(&session, &replace(&p, &before, &code)).await;
+        assert_eq!(scalar(&session, &acl(name)).await, who, "{name}");
+    }
+    run_ok(
+        &session,
+        "ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO PUBLIC;
+         ALTER DEFAULT PRIVILEGES IN SCHEMA rep_s
+             REVOKE EXECUTE ON FUNCTIONS FROM pg_read_all_stats",
+    )
+    .await;
+
     // One partition with the trigger off keeps it off.
     run_ok(
         &session,
@@ -966,6 +1002,17 @@ async fn replace_program_postgres() {
     let now = session.program_source(&t).await.expect("source");
     assert!(now.code.contains("AFTER INSERT"), "{}", now.code);
     assert_eq!(now.after, before.after);
+
+    // It does not move to another table.
+    let e = session
+        .apply_ddl(&replace(
+            &t,
+            &now,
+            &now.code.replace("rep_s.part", "rep_s.t"),
+        ))
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("table of a trigger"), "{e:?}");
 
     // A trigger stays disabled and keeps its comment.
     let mut t = program("rep_s", "t_ins", ProgramKind::Trigger);
@@ -3439,6 +3486,8 @@ async fn replace_program_mysql() {
         "DROP TABLE IF EXISTS rep_t, rep_log",
         "DROP PROCEDURE IF EXISTS rep_p",
         "DROP PROCEDURE IF EXISTS rep_p_alamo_new",
+        "DROP PROCEDURE IF EXISTS rep_l",
+        "DROP FUNCTION IF EXISTS rep_f",
         "DROP EVENT IF EXISTS rep_e",
         "DROP PROCEDURE IF EXISTS new_procedure",
         "DROP FUNCTION IF EXISTS new_function",
@@ -3527,14 +3576,47 @@ async fn replace_program_mysql() {
     assert!(out.error.is_some() && out.rolled_back, "{out:?}");
     assert_eq!(session.program_source(&p).await.expect("source"), now);
 
+    // The binary log refuses it: the old function stays, whatever `OR
+    // REPLACE` does first.
+    run_ok(
+        &session,
+        "CREATE FUNCTION rep_f() RETURNS INT DETERMINISTIC RETURN 1",
+    )
+    .await;
+    let f = program("alamo_bench", "rep_f", ProgramKind::Function);
+    let was = session.program_source(&f).await.expect("source");
+    let out = session
+        .apply_ddl(&replace(&f, &was, &was.code.replace("DETERMINISTIC", "")))
+        .await
+        .expect("outcome");
+    assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+    assert_eq!(session.program_source(&f).await.expect("source"), was);
+    run_ok(&session, "DROP FUNCTION rep_f").await;
+
+    // A string its character set does not have would run as `?`.
+    run_ok(&session, "SET NAMES latin1").await;
+    run_ok(&session, "CREATE PROCEDURE rep_l() SELECT 'a' AS a").await;
+    run_ok(&session, "SET NAMES utf8mb4").await;
+    let l = program("alamo_bench", "rep_l", ProgramKind::Procedure);
+    let was = session.program_source(&l).await.expect("source");
+    let with = |text: &str| replace(&l, &was, &was.code.replace("'a'", text));
+    let e = session.apply_ddl(&with("'è日'")).await.unwrap_err();
+    assert!(e.message.ends_with("does not have: 日"), "{e:?}");
+    applied(&session, &with("CONCAT('è', _utf8mb4'日')")).await;
+    assert_eq!(scalar(&session, "CALL rep_l()").await, "è日");
+    run_ok(&session, "DROP PROCEDURE rep_l").await;
+
     // The last CREATE fails, or the answer to the DROP is lost, which a test
     // cannot cause: the undo, by hand, with the program missing.
     let req = replace(&p, &now, &now.code.replace("SELECT 3", "SELECT 5"));
     let stmts = session.ddl_sql(&req).expect("sql");
-    if let Some(drop) = stmts.iter().position(|s| s.starts_with("DROP")) {
-        run_ok(&session, &format!("DELIMITER $$\n{}$$", stmts[drop - 1])).await;
-        run_ok(&session, &stmts[drop]).await;
-        let undo = session.dialect().ddl_undo(&req, drop, true);
+    let last = stmts.len() - 1;
+    if stmts
+        .iter()
+        .any(|s| s == "DROP PROCEDURE `alamo_bench`.`rep_p`")
+    {
+        run_ok(&session, "DROP PROCEDURE rep_p").await;
+        let undo = session.dialect().ddl_undo(&req, last, true);
         for sql in undo
             .restore
             .iter()

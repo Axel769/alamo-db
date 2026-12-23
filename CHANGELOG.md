@@ -22,6 +22,7 @@ Before launching "Release (alpha)": bump `version` in
 - Procedures and functions can be run from their tab or from the tree menu ("Run…"): the app asks for the values, writes the call in an SQL tab and shows what the parameters give back. One without parameters is written and waits for your Run.
 - Table tab: changes to the structure not saved yet are no longer lost when you click another table in the tree.
 - Disconnect closes the tabs of the connection too, instead of leaving them in the bar, disconnected. Pinned tabs and queries not saved in a file stay, and other unsaved work is asked about first. A connection that drops, or Reconnect, closes no tab.
+- After a connection is closed, or the last tab of one, "+" opens the new query on the connection of the tab in front, not on another one.
 - SQL tabs: closing another tab right after typing no longer takes back the last characters typed in the tab in front.
 - MySQL, MariaDB: when a procedure returns more than one result, a note says how many there were; as before, the first is the one shown.
 

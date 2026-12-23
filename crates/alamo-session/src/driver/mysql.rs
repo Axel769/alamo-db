@@ -566,6 +566,35 @@ impl Connection for MyConn {
         .boxed()
     }
 
+    fn check_program<'a>(
+        &'a self,
+        before: &'a ProgramSource,
+        code: &'a str,
+    ) -> BoxFuture<'a, DbResult<()>> {
+        async move {
+            let Some((charset, chars)) = alamo_driver_mysql::program::strings_to_try(before, code)
+            else {
+                return Ok(());
+            };
+            let missing = introspect::missing_chars(&mut self.lock().await?.conn, &charset, &chars)
+                .await
+                .map_err(boxed)?;
+            if missing.is_empty() {
+                return Ok(());
+            }
+            let mut e = DbError::internal(format!(
+                "The program works in the character set {charset}, which does not have: {missing}"
+            ))
+            .with_category(ErrorCategory::Sql);
+            e.hint = Some(
+                "They would become ? when it runs. Write _utf8mb4 before the text that has them: _utf8mb4'…'"
+                    .into(),
+            );
+            Err(Box::new(e))
+        }
+        .boxed()
+    }
+
     fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>> {
         async move {
             let source = introspect::program_source(&mut self.lock().await?.conn, p)

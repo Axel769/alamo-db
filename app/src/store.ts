@@ -865,6 +865,8 @@ export const useStore = create<Store>((set, get) => ({
       const connections = s.connections.filter((c) => !gone.has(c.connId));
       const roots = profileConns(connections);
       const closed = s.connections.find((c) => c.connId === connId);
+      const connPage = s.connPage !== null && gone.has(s.connPage) ? null : s.connPage;
+      const front = s.tabs.find((t) => t.id === s.activeTabId)?.connId ?? null;
       return {
         connections,
         openedDb: without(s.openedDb, (id) => gone.has(id)),
@@ -877,10 +879,11 @@ export const useStore = create<Store>((set, get) => ({
         ),
         // A profile without tabs leaves the bar with its connection.
         groupOrder: liveGroups(s.groupOrder, connections, s.tabs),
-        connPage: s.connPage !== null && gone.has(s.connPage) ? null : s.connPage,
+        connPage,
+        // The one of what is left in front, if it has one.
         activeConnId:
           s.activeConnId !== null && gone.has(s.activeConnId)
-            ? roots[roots.length - 1]?.connId ?? null
+            ? (connPage ?? (front !== null && !gone.has(front) ? front : roots[roots.length - 1]?.connId ?? null))
             : s.activeConnId,
         // The old connection's data dies with it: statements zeroed, the
         // tab remains as a disconnected placeholder.
@@ -1065,7 +1068,11 @@ export const useStore = create<Store>((set, get) => ({
       const activeTabId = mru.find((x) => tabs.some((t) => t.id === x)) ?? tabs[0]?.id ?? "";
       const back = mru.find((x) => x === activeTabId || s.connections.some((c) => x === pageMru(c.connId)));
       const page = s.connPage === null ? s.connections.find((c) => back === pageMru(c.connId)) : undefined;
-      if (!page) return { tabs, mru, groupOrder, activeTabId };
+      if (!page) {
+        // The current connection follows the tab that comes to the front.
+        const front = s.connPage === null ? tabs.find((t) => t.id === activeTabId)?.connId : null;
+        return { tabs, mru, groupOrder, activeTabId, activeConnId: front ?? s.activeConnId };
+      }
       const connPage = pageConn(s, page.connId);
       return { tabs, mru, groupOrder, activeTabId, connPage, activeConnId: connPage };
     }),

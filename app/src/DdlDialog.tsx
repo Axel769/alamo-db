@@ -284,7 +284,8 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
                   ? ask.recovery
                     ? t("The code in use is still the one from before.")
                     : t("Nothing was changed.")
-                  : t("The {n} statements before it were applied and stay.", { n: result.applied.length })}
+                  : // Of a program, the error says what became of the code.
+                    !ask.recovery && t("The {n} statements before it were applied and stay.", { n: result.applied.length })}
               </div>
             </>
           )}

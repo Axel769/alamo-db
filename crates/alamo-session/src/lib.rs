@@ -1439,7 +1439,9 @@ impl Session {
         }
         let stmts = self.ddl_sql(req)?;
         if let DdlRequest::ReplaceProgram {
-            program, before, ..
+            program,
+            before,
+            code,
         } = req
         {
             // Read again: writing over someone else's change would lose it,
@@ -1455,6 +1457,10 @@ impl Session {
                 );
                 return Err(Box::new(e));
             }
+            self.introspect_session()
+                .await?
+                .check_program(before, code)
+                .await?;
         }
         let database = matches!(
             req,
@@ -1485,10 +1491,13 @@ impl Session {
             return;
         };
         let lost = error.category == "transport";
-        let undo = self.sticky().dialect().ddl_undo(req, failed as usize, lost);
-        let mut now = self.program_source(program).await;
-        let missing = now.is_err();
+        let dialect = self.sticky().dialect();
+        let undo = dialect.ddl_undo(req, failed as usize, lost);
+        let touched = !undo.restore.is_empty();
+        let copy_left = !undo.cleanup.is_empty();
+        let mut now = self.program_after(program).await;
         let mut why = None;
+        let mut again = false;
         // Not through the registry: a table loading now would refuse it, and
         // the program would stay missing. The connection makes it wait.
         match self.shared_session().await {
@@ -1503,9 +1512,12 @@ impl Session {
                         }
                     }
                 };
-                if missing {
+                // Only when the server says it is gone: one that does not
+                // answer says nothing about the program.
+                if touched && now.as_ref().is_err_and(|e| dialect.is_missing(e)) {
                     why = run(undo.restore).await;
-                    now = self.program_source(program).await;
+                    again = why.is_none();
+                    now = self.program_after(program).await;
                 }
                 if now.is_ok() {
                     run(undo.cleanup).await;
@@ -1516,21 +1528,43 @@ impl Session {
             }
             Err(e) => why = Some(e.message),
         }
-        out.rolled_back = now.as_ref().is_ok_and(|now| now == before);
-        match now {
-            Err(e) => {
+        out.rolled_back = match &now {
+            Ok(now) => now == before,
+            Err(_) => !touched,
+        };
+        let hint = match now {
+            Err(e) if dialect.is_missing(&e) => {
                 let why = why.unwrap_or(e.message);
-                error.hint = Some(format!(
+                format!(
                     "The previous code could not be put back: {why}. Discard in the tab shows it: copy it before closing."
-                ));
+                )
             }
-            Ok(_) if missing => {
-                error.hint = Some(
-                    "The previous code had to be created again: the permissions given on it alone are lost, and a trigger now runs after the others for the same moment."
-                        .into(),
-                );
+            Err(_) if touched => {
+                "The server no longer answers: whether the previous code is still there is not known. Copy your changes, and read the code again when the server is back."
+                    .into()
             }
-            Ok(_) => {}
+            Err(_) if copy_left => {
+                "The server no longer answers. The code in use was not touched, but a copy of the new one, with a name ending in _alamo_new, may have stayed there."
+                    .into()
+            }
+            Ok(_) if again => {
+                "The previous code had to be created again: the permissions given on it alone are lost, and a trigger now runs after the others for the same moment."
+                    .into()
+            }
+            Ok(_) if !out.rolled_back => {
+                "The new code is in use all the same: only a later step failed. Discard in the tab reads it again.".into()
+            }
+            _ => return,
+        };
+        error.hint = Some(hint);
+    }
+
+    /// The code after a change that failed. The connection may have fallen
+    /// with it, and the next use opens a new one: a second try.
+    async fn program_after(&self, p: &ProgramRef) -> Result<ProgramSource, Box<DbError>> {
+        match self.program_source(p).await {
+            Err(e) if e.category == ErrorCategory::Transport => self.program_source(p).await,
+            other => other,
         }
     }
 

@@ -452,34 +452,68 @@ pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSo
             )
             .await
     } else {
-        // `pg_get_functiondef` fails on an aggregate: it has no body. The
-        // owner comes last: the statements before it need the one they run as.
+        // `pg_get_functiondef` fails on an aggregate: it has no body.
+        // The permissions are given back whole: a new function starts from
+        // the default privileges of the user that creates it, not from
+        // none. Then the owner, since the statements before need the one
+        // they run as; what that user had for itself goes after, or it would
+        // become the new owner's.
         let target = crate::program::target(&PgDialect::default(), p);
         client
             .query_opt(
-                "SELECT CASE WHEN p.prokind <> 'a'
-                             THEN pg_catalog.pg_get_functiondef(p.oid) END,
+                "WITH f AS (
+                   SELECT p.oid, p.prokind, p.proowner, p.proacl, p.pronamespace,
+                          (SELECT r.oid FROM pg_catalog.pg_roles r
+                           WHERE r.rolname = current_user) AS me,
+                          format('%s %s', CASE p.prokind WHEN 'p' THEN 'PROCEDURE'
+                                                         ELSE 'FUNCTION' END, $4::text) AS target
+                   FROM pg_catalog.pg_proc p
+                   JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = $1 AND p.proname = $2
+                     AND pg_catalog.pg_get_function_identity_arguments(p.oid) = COALESCE($3, '')
+                 ),
+                 born AS (
+                   SELECT d.defaclacl
+                   FROM f JOIN pg_catalog.pg_default_acl d
+                     ON d.defaclrole = f.me AND d.defaclobjtype = 'f'
+                    AND d.defaclnamespace IN (0, f.pronamespace)
+                 ),
+                 acl AS (
+                   SELECT a.grantee, bool_or(a.is_grantable) AS grantable
+                   FROM f, pg_catalog.aclexplode(
+                     COALESCE(f.proacl, pg_catalog.acldefault('f', f.proowner))) a
+                   WHERE (f.proacl IS NOT NULL OR EXISTS (SELECT 1 FROM born))
+                     AND a.grantee <> f.proowner
+                   GROUP BY a.grantee
+                 ),
+                 grants AS (
+                   SELECT acl.grantee,
+                          format('GRANT EXECUTE ON %s TO %s%s', f.target,
+                                 CASE WHEN acl.grantee = 0 THEN 'PUBLIC'
+                                      ELSE quote_ident(r.rolname) END,
+                                 CASE WHEN acl.grantable THEN ' WITH GRANT OPTION'
+                                      ELSE '' END) AS sql,
+                          COALESCE(r.rolname, '') AS name
+                   FROM f, acl LEFT JOIN pg_catalog.pg_roles r ON r.oid = acl.grantee
+                 )
+                 SELECT CASE WHEN f.prokind <> 'a'
+                             THEN pg_catalog.pg_get_functiondef(f.oid) END,
                         array_remove(ARRAY[
-                          format('COMMENT ON %s %s IS ', k.word, $4::text)
-                            || quote_literal(pg_catalog.obj_description(p.oid, 'pg_proc')),
-                          CASE WHEN p.proacl IS NOT NULL AND NOT EXISTS (
-                                 SELECT 1 FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee = 0)
-                               THEN format('REVOKE ALL ON %s %s FROM PUBLIC', k.word, $4) END], NULL)
-                        || ARRAY(SELECT format('GRANT EXECUTE ON %s %s TO %I%s', k.word, $4, r.rolname,
-                                               CASE WHEN a.is_grantable
-                                                    THEN ' WITH GRANT OPTION' ELSE '' END)
-                                 FROM pg_catalog.aclexplode(p.proacl) a
-                                 JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
-                                 WHERE a.grantee <> p.proowner ORDER BY r.rolname)
-                        || ARRAY(SELECT format('ALTER %s %s OWNER TO %I', k.word, $4, r.rolname)
+                          format('COMMENT ON %s IS ', f.target)
+                            || quote_literal(pg_catalog.obj_description(f.oid, 'pg_proc')),
+                          CASE WHEN f.proacl IS NOT NULL OR EXISTS (SELECT 1 FROM born)
+                               THEN format('REVOKE ALL ON %s FROM PUBLIC', f.target)
+                                 || COALESCE((SELECT string_agg(DISTINCT ', ' || quote_ident(r.rolname), '')
+                                              FROM born, pg_catalog.aclexplode(born.defaclacl) a
+                                              JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+                                              WHERE a.grantee <> f.me), '') END], NULL)
+                        || ARRAY(SELECT g.sql FROM grants g
+                                 WHERE g.grantee <> f.me ORDER BY g.name)
+                        || ARRAY(SELECT format('ALTER %s OWNER TO %I', f.target, r.rolname)
                                  FROM pg_catalog.pg_roles r
-                                 WHERE r.oid = p.proowner AND r.rolname <> current_user)
-                 FROM pg_catalog.pg_proc p
-                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                 CROSS JOIN LATERAL (SELECT CASE p.prokind WHEN 'p' THEN 'PROCEDURE'
-                                                           ELSE 'FUNCTION' END) k(word)
-                 WHERE n.nspname = $1 AND p.proname = $2
-                   AND pg_catalog.pg_get_function_identity_arguments(p.oid) = COALESCE($3, '')",
+                                 WHERE r.oid = f.proowner AND f.proowner <> f.me)
+                        || ARRAY(SELECT g.sql FROM grants g WHERE g.grantee = f.me)
+                 FROM f",
                 &[&p.schema, &p.name, &p.arguments, &target],
             )
             .await

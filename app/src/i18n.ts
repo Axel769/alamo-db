@@ -1307,6 +1307,18 @@ const MSG: Record<string, string> = {
   "The previous code had to be created again: the permissions given on it alone are lost, and a trigger now runs after the others for the same moment.":
     "È stato necessario ricreare il codice precedente: i permessi dati solo su di esso sono andati persi, e un trigger ora viene eseguito dopo gli altri dello stesso momento.",
   "The trigger needs its table": "Al trigger serve la sua tabella",
+  "The table of a trigger cannot change here: create a new one on that table, then drop this one":
+    "Qui la tabella di un trigger non si può cambiare: creane uno nuovo su quella tabella, poi elimina questo",
+  "The program works in the character set {charset}, which does not have: {missing}":
+    "Il programma usa il set di caratteri {charset}, che non ha: {missing}",
+  "They would become ? when it runs. Write _utf8mb4 before the text that has them: _utf8mb4'…'":
+    "Durante l'esecuzione diventerebbero ?. Scrivi _utf8mb4 prima del testo che li contiene: _utf8mb4'…'",
+  "The server no longer answers: whether the previous code is still there is not known. Copy your changes, and read the code again when the server is back.":
+    "Il server non risponde più: non si sa se il codice precedente c'è ancora. Copia le tue modifiche e rileggi il codice quando il server torna.",
+  "The server no longer answers. The code in use was not touched, but a copy of the new one, with a name ending in _alamo_new, may have stayed there.":
+    "Il server non risponde più. Il codice in uso non è stato toccato, ma potrebbe esserci rimasta una copia di quello nuovo, con un nome che finisce in _alamo_new.",
+  "The new code is in use all the same: only a later step failed. Discard in the tab reads it again.":
+    "Il codice nuovo è comunque in uso: è fallito solo un passo successivo. Con Scarta nella scheda lo rileggi.",
   "The procedure returned {n} result sets: only the first is shown":
     "La procedura ha restituito {n} risultati: si vede solo il primo",
   "An aggregate or window function runs inside a query, over its rows":
