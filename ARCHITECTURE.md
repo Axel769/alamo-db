@@ -1507,6 +1507,10 @@ With a monospace font: `column width = len_p95 × advance + padding`. One
 multiplication, **no `measureText` on any cell**. With a proportional font you would have to
 sample and measure, with an approximate outcome anyway.
 
+The header counts for its name alone: the sort arrow gets its room when the column is sorted
+(2026-12-22). Kept free in every header, it made `error` or `source` half as wide again as
+their content.
+
 → Statistics in `ColumnMeta` (§4.3): **`len_p95`** (percentile, not maximum: a single
 5000-character cell would produce an absurd column) and **`is_ascii`**.
 

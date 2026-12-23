@@ -33,6 +33,8 @@ import { ExportDialog } from "./ExportDialog";
 /// Right end of the header that sorts (the arrows): a click
 /// there sorts, a click on the rest of the header selects the column.
 const SORT_ZONE = 24;
+/// Space between the sort mark and the right edge of the header.
+const MARK_RIGHT = 6;
 /// Right end of a foreign-key cell with the link arrow: a click there opens
 /// the linked record, a click on the rest of the cell selects it.
 const LINK_ZONE = 18;
@@ -347,30 +349,37 @@ export default function GridView({
   // survives reloads (new resultId) and tab switches — a widened UUID stays
   // widened after the UPDATE that reloads the grid.
   const savedWidths = widthsFor(widthKey ?? `conn:${connId}`);
-  // Content-fitted widths (first rows): like the manual ones, per column
-  // name and outside React — a reload does not make the grid jump. Per
-  // font too: a new text size measures again.
-  const fitWidths = fitWidthsFor(`${widthKey ?? `conn:${connId}`}@${font}`);
+  // Longest value of the first rows, in characters: like the manual widths,
+  // per column name and outside React — a reload does not make the grid jump.
+  const fitChars = fitCharsFor(widthKey ?? `conn:${connId}`);
   const [widthEpoch, setWidthEpoch] = useState(0);
+  const serverOrder = serverSort?.order;
   const gridColumns = useMemo<GridColumn[]>(
-    () =>
-      columns.map((c) => ({
-        title: c.name,
-        width:
-          savedWidths.get(c.name) ??
-          fitWidths.get(c.name) ??
-          Math.min(320, Math.max(70, 24 + c.name.length * 8, widthHint(c))),
-      })),
+    () => {
+      const cw = monoCharWidth(font);
+      return columns.map((c, i) => {
+        const chars = fitChars.get(c.name);
+        const mark = headerMark(c.name, i, sort, serverOrder).trim();
+        return {
+          title: c.name,
+          width:
+            savedWidths.get(c.name) ??
+            (chars !== undefined
+              ? fitWidth(c.name, mark, chars, linkCols?.has(i) === true, cw)
+              : Math.min(320, Math.max(70, 24 + c.name.length * 8, widthHint(c)))),
+        };
+      });
+    },
     // widthEpoch: bumped on resize — the map is mutable, an identity is needed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, savedWidths, fitWidths, widthEpoch]
+    [columns, savedWidths, fitChars, widthEpoch, font, sort, serverOrder, linkCols]
   );
 
   // Sort mark drawn in the sort zone of the header (not in the title: the
   // zone is also the click target); on hover an empty "⇅" shows where to
-  // click. Default drawing first, then the zone is painted over so a long
-  // name never runs under the mark.
-  const serverOrder = serverSort?.order;
+  // click. Default drawing first, then the mark's place is painted over so a
+  // long name never runs under it. A sorted column has room for both
+  // (`fitWidth`); the "⇅" covers the end of a tight name while hovered.
   const drawHeader = useCallback(
     (
       args: {
@@ -389,14 +398,16 @@ export default function GridView({
       const mark = headerMark(name, columnIndex, sort, serverOrder).trim();
       if (mark === "" && !isHovered) return;
       ctx.save();
-      ctx.fillStyle = isHovered ? theme.bgHeaderHovered : theme.bgHeader;
-      ctx.fillRect(rect.x + rect.width - SORT_ZONE, rect.y, SORT_ZONE, rect.height);
+      const shown = mark === "" ? "⇅" : mark;
       ctx.font = `${theme.headerFontStyle} ${theme.fontFamily}`;
+      const zone = Math.ceil(ctx.measureText(shown).width) + MARK_RIGHT + 2;
+      ctx.fillStyle = isHovered ? theme.bgHeaderHovered : theme.bgHeader;
+      ctx.fillRect(rect.x + rect.width - zone, rect.y, zone, rect.height);
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillStyle = theme.textHeader;
       if (mark === "") ctx.globalAlpha = 0.45;
-      ctx.fillText(mark === "" ? "⇅" : mark, rect.x + rect.width - 6, rect.y + rect.height / 2 + 1);
+      ctx.fillText(shown, rect.x + rect.width - MARK_RIGHT, rect.y + rect.height / 2 + 1);
       ctx.restore();
     },
     [columns, sort, serverOrder]
@@ -644,12 +655,12 @@ export default function GridView({
   // not yet have a fitted width are measured.
   useEffect(() => {
     const w = cache.peekBlock(0);
-    if (w && fitColumns(columns, w, fitWidths, font, data, loc)) setWidthEpoch((e) => e + 1);
-  }, [cache, columns, fitWidths, font, data, loc]);
+    if (w && fitColumns(columns, w, fitChars, data, loc)) setWidthEpoch((e) => e + 1);
+  }, [cache, columns, fitChars, data, loc]);
 
   useEffect(() => {
     cache.onBlock = (_b, w) => {
-      if (w.row_start === 0 && fitColumns(columns, w, fitWidths, font, data, loc)) setWidthEpoch((e) => e + 1);
+      if (w.row_start === 0 && fitColumns(columns, w, fitChars, data, loc)) setWidthEpoch((e) => e + 1);
       // A block may arrive again with changed values (rows re-read after a
       // save): the memo of those rows is no longer valid.
       // Memo and Glide count screen rows, the block view rows.
@@ -663,7 +674,7 @@ export default function GridView({
       }
       if (cells.length > 0) gridRef.current?.updateCells(cells);
     };
-  }, [cache, cellMemo, columns, fitWidths, layout]);
+  }, [cache, cellMemo, columns, fitChars, layout]);
 
   // The grid got shorter (the cell panel opens under it, the window
   // shrinks): the selected cell, on screen before, must stay on screen —
@@ -1868,18 +1879,30 @@ export function commitCellEditor(): boolean {
 
 // Fitted width: the column widens up to the longest value of the first
 // rows (and the name), but not beyond FIT_MAX — from there the text is cut.
-const FIT_MIN = 60;
+// FIT_MIN leaves the name something to click beside the sort zone.
+const FIT_MIN = 50;
 const FIT_MAX = 420;
+/// Glide's cell padding, 8 px on each side, and the column's border.
+const CELL_PAD = 17;
 
-const fitWidthsByKey = new Map<string, Map<string, number>>();
+const fitCharsByKey = new Map<string, Map<string, number>>();
 
-function fitWidthsFor(key: string): Map<string, number> {
-  let m = fitWidthsByKey.get(key);
+function fitCharsFor(key: string): Map<string, number> {
+  let m = fitCharsByKey.get(key);
   if (!m) {
     m = new Map();
-    fitWidthsByKey.set(key, m);
+    fitCharsByKey.set(key, m);
   }
   return m;
+}
+
+/// Width that fits the name and `chars` characters of value, `cw` px each.
+/// The sort mark gets its room only while the column is sorted: kept free in
+/// every header, it was the widest part of the short columns.
+function fitWidth(name: string, mark: string, chars: number, link: boolean, cw: number): number {
+  const header = (name.length + mark.length) * cw + (mark ? CELL_PAD + MARK_RIGHT - 2 : CELL_PAD);
+  const value = chars * cw + CELL_PAD + (link ? LINK_ZONE : 0);
+  return Math.ceil(Math.min(FIT_MAX, Math.max(FIT_MIN, header, value)));
 }
 
 /// Width of one character of the grid font (monospace: the same for all).
@@ -1902,31 +1925,29 @@ function monoCharWidth(font: string): number {
   return w;
 }
 
-/// Measures the columns without a fitted width from block `w`. Returns
-/// whether it added any (a re-render is needed).
+/// Measures the columns not measured yet from block `w`. Returns whether it
+/// added any (a re-render is needed).
 function fitColumns(
   columns: ColumnOut[],
   w: WindowOut,
   into: Map<string, number>,
-  font: string,
   data: DataSettings,
   loc: string
 ): boolean {
   if (w.row_end <= w.row_start) return false;
-  const cw = monoCharWidth(font);
   const nul = nullText(data).length;
   let added = false;
   for (const col of w.columns) {
     const meta = columns[col.index];
     if (!meta || into.has(meta.name)) continue;
-    // +2: room for the sort arrow in the header. The text is measured as it
-    // is drawn (`displayText`: newlines as "↵", dates and numbers formatted).
-    let chars = meta.name.length + 2;
+    // The text is measured as it is drawn (`displayText`: newlines as "↵",
+    // dates and numbers formatted).
+    let chars = 0;
     for (let i = 0; i < col.values.length; i++) {
       const n = col.nulls[i] ? nul : displayText(meta, col.values[i], data, loc).length + (col.truncated[i] ? 1 : 0);
       if (n > chars) chars = n;
     }
-    into.set(meta.name, Math.round(Math.min(FIT_MAX, Math.max(FIT_MIN, chars * cw + 24))));
+    into.set(meta.name, chars);
     added = true;
   }
   return added;
