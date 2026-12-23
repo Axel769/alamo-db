@@ -1266,6 +1266,11 @@ the grid shows.
   the time they were read; an error takes their place, a cancel leaves them. Not until
   the columns: servers send those before a slow query has any row. A pinned
   result is kept as in a run (§9.5.7); a kept one on screen is not refreshed.
+- **On the database it was read from** (`TabUi.execDb`, and the `USE`s before the
+  statement in its script), even if the tab has moved to another one since: with
+  databases that share a schema the rows would change without a sign. The tab stays on
+  its own database, and the next Run goes back to it. The rest of the session (`SET`,
+  temporary tables) is as it is now.
 - It is not recorded in the history: the query is already there.
 - The key is always handled on a SQL tab: the webview would reload the app.
 

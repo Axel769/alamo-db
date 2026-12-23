@@ -622,19 +622,15 @@ function StudioInner() {
     }
   }, []);
 
-  /// Before executing on MySQL: if the tab's database is not the sticky's,
-  /// `USE` on that one. `false` = USE refused (database gone or no
-  /// permissions): the execution does not start, the banner says so.
-  const syncDb = useCallback(async (connId: number, tabId: string): Promise<boolean> => {
-    const s = useStore.getState();
-    const cur = s.tabs.find((x) => x.id === tabId);
-    const conn = connById(s, connId);
-    if (!cur || !conn || !canSwitchDb(conn.profile.dialect) || cur.db === null || cur.db === conn.currentDb) {
-      return true;
-    }
+  /// Before executing on MySQL: if `db` is not the sticky's database, `USE`
+  /// on it. `false` = USE refused (database gone or no permissions): the
+  /// execution does not start, the banner says so.
+  const syncDb = useCallback(async (connId: number, db: string | null): Promise<boolean> => {
+    const conn = connById(useStore.getState(), connId);
+    if (!conn || !canSwitchDb(conn.profile.dialect) || db === null || db === conn.currentDb) return true;
     try {
-      await ipc.useDatabase(connId, cur.db);
-      useStore.getState().setCurrentDb(connId, cur.db);
+      await ipc.useDatabase(connId, db);
+      useStore.getState().setCurrentDb(connId, db);
       return true;
     } catch (e) {
       setExecError(asErrorOut(e));
@@ -740,12 +736,14 @@ function StudioInner() {
 
   /// The tab's connection can take an execution: no pending edits left
   /// (§9.5.1: they belong to the results it replaces), sticky free, alive,
-  /// on the tab's database. `false` = a banner or a dialog said why.
-  const connReady = useCallback(async (connId: number, tabId: string): Promise<boolean> => {
+  /// on database `db` (the tab's if missing). `false` = a banner or a
+  /// dialog said why.
+  const connReady = useCallback(async (connId: number, tabId: string, db?: string | null): Promise<boolean> => {
     if (!(await guardUnsaved([tabId]))) return false;
     if (!(await stickyReady(connId))) return false;
     if (!(await ensureLive(connId))) return false;
-    if (!(await syncDb(connId, tabId))) return false;
+    const tabDb = useStore.getState().tabs.find((x) => x.id === tabId)?.db ?? null;
+    if (!(await syncDb(connId, db ?? tabDb))) return false;
     editorRef.current?.clearError();
     return true;
   }, [ensureLive, stickyReady, syncDb]);
@@ -794,14 +792,17 @@ function StudioInner() {
     if (!st || st.startedAt === null || st.outcome?.kind === "exported") return;
     const sql = statementText(tab.execSql, tab.statements, index);
     try {
-      if (!st.plan) {
-        const classes = await ipc.classifySql(connId, sql);
-        if (classes.length !== 1 || classes[0].class !== "read") {
-          setExecError(asErrorOut(t("Refresh runs again only queries that read data. To repeat this one, use Run.")));
-          return;
-        }
+      const classes = await ipc.classifySql(connId, tab.execSql);
+      if (!st.plan && classes[index]?.class !== "read") {
+        setExecError(asErrorOut(t("Refresh runs again only queries that read data. To repeat this one, use Run.")));
+        return;
       }
-      if (!(await connReady(connId, tab.id))) return;
+      // The database it was read from: where the execution started, or where
+      // the last `USE` before the statement went.
+      const db = classes
+        .slice(0, index)
+        .reduce((at, c, i) => (tab.statements[i]?.outcome?.kind === "failed" ? at : (c.use_database ?? at)), tab.execDb);
+      if (!(await connReady(connId, tab.id, db))) return;
       // The checks take a moment: another run may have replaced the results.
       const now = useStore.getState().tabs.find((x) => x.id === tab.id);
       if (!now || now.connId !== connId || now.execId !== tab.execId || stickyRunningTab(useStore.getState(), connId)) return;

@@ -355,6 +355,23 @@ pub fn txn_control(sql: &str, rules: Rules) -> Option<TxnControl> {
     }
 }
 
+/// Database a MySQL `USE` moves to; `None` for any other statement.
+pub fn use_database(sql: &str, rules: Rules) -> Option<String> {
+    let mut toks = tokens(sql, rules.backslash_escapes);
+    if !toks.next()?.is_word(sql, "use") {
+        return None;
+    }
+    let name = toks.next()?;
+    if name.kind == TokenKind::Quoted {
+        let inner = name.text(sql).strip_prefix('`')?.strip_suffix('`')?;
+        return Some(inner.replace("``", "`"));
+    }
+    // Not the token's text: a bare name may start with a digit (`2024_shop`).
+    let bare = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let text: String = sql[name.start..].chars().take_while(|c| bare(*c)).collect();
+    (!text.is_empty()).then_some(text)
+}
+
 fn first_words(sql: &str, rules: Rules, n: usize) -> Vec<String> {
     let toks: Vec<Token> = tokens(sql, rules.backslash_escapes).take(n).collect();
     leading_words(sql, &toks, n)
@@ -808,6 +825,16 @@ mod tests {
         assert!(is_dynamic_sql("execute s", MY));
         assert!(!is_dynamic_sql("DEALLOCATE PREPARE s", MY));
         assert!(!is_dynamic_sql("SELECT 1", MY));
+    }
+
+    #[test]
+    fn use_statement_names_its_database() {
+        let db = |sql| use_database(sql, MY);
+        assert_eq!(db("USE shop"), Some("shop".into()));
+        assert_eq!(db("/* c */ use `a``b c` "), Some("a`b c".into()));
+        assert_eq!(db("USE 2024_shop;"), Some("2024_shop".into()));
+        assert_eq!(db("USE"), None);
+        assert_eq!(db("SELECT 1"), None);
     }
 
     #[test]

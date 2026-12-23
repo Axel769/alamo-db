@@ -2390,6 +2390,8 @@ struct StatementClassOut {
     irreversible: bool,
     /// `UPDATE`/`DELETE` without WHERE: confirmed on every profile.
     unfiltered: bool,
+    /// MySQL `USE`: the database it moves to (§9.5.9).
+    use_database: Option<String>,
 }
 
 /// Boundaries of a statement in the editor text, in characters (code
@@ -2560,7 +2562,7 @@ async fn classify_sql(
     conn_id: u64,
     sql: String,
 ) -> Result<Vec<StatementClassOut>, String> {
-    use alamo_core::classify::{classify_statement, Rules, StatementClass};
+    use alamo_core::classify::{classify_statement, use_database, Rules, StatementClass};
     let session = state.session(conn_id)?;
     let caps = session.capabilities();
     let rules = Rules::from(&caps);
@@ -2582,6 +2584,7 @@ async fn classify_sql(
                     is_write: info.class.counts_as_write(),
                     irreversible: info.irreversible,
                     unfiltered: info.unfiltered,
+                    use_database: use_database(&stmt.sql, rules),
                 }
             })
             .collect(),

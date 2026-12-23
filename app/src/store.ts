@@ -283,6 +283,8 @@ export type TabUi = {
   /// SQL of the current or last execution: the labels of the statement
   /// strip come from here (the editor may have changed in the meantime).
   execSql: string;
+  /// Database `execSql` started on: a refresh (§9.5.9) goes back to it.
+  execDb: string | null;
   /// Offset (code point) of `execSql` in the editor text: errors arrive
   /// relative to the SQL sent and this is added to highlight them.
   execBase: number;
@@ -403,6 +405,7 @@ export function emptyTab(
     pins: [],
     pinShown: null,
     execSql: "",
+    execDb: null,
     execBase: 0,
     pending: {},
     newRows: [],
@@ -1198,6 +1201,7 @@ export const useStore = create<Store>((set, get) => ({
               statements: [],
               selected: 0,
               execSql: sql,
+              execDb: s.connections.find((c) => c.connId === t.connId)?.currentDb ?? null,
               execBase: base,
               execSpans: spans,
               refresh: null,
@@ -1462,14 +1466,15 @@ export const useStore = create<Store>((set, get) => ({
         .catch(() => {});
       // On MySQL a `USE` in the text changes the sticky's database: it is
       // re-read and becomes the database of the tab that executed (and of
-      // the connection, for new tabs).
+      // the connection, for new tabs). Not after a refresh (§9.5.9): it goes
+      // back to the database of the result, the tab stays on its own.
       const conn = get().connections.find((c) => c.connId === connId);
       if (canSwitchDb(conn?.profile.dialect)) {
         void ipc
           .currentDatabase(connId)
           .then((db) => {
             get().setCurrentDb(connId, db);
-            get().setTabDb(tab.id, db);
+            if (!tab.refresh) get().setTabDb(tab.id, db);
           })
           .catch(() => {});
       }

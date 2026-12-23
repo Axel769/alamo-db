@@ -485,6 +485,8 @@ export type StatementClassOut = {
   irreversible: boolean;
   /// UPDATE/DELETE without WHERE: confirmed on every profile.
   unfiltered: boolean;
+  /// MySQL `USE`: the database it moves to.
+  use_database: string | null;
 };
 
 /// Boundaries of a statement in the editor text, in characters (code points).
