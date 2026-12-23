@@ -134,6 +134,8 @@ const PRESETS: Record<Exclude<Settings["shortcuts"]["preset"], "alamo">, Preset>
     "editor.toggle_comment": "Ctrl-/",
     "editor.format": "Shift-Mod-f",
     "run.explain": "Shift-Mod-e",
+    // Not Mod+R too: on Windows and Linux it is this preset's discard.
+    "run.refresh": "F5",
     "table.save": "Mod-s",
     "table.discard": "Ctrl-r",
     "grid.row_add": "Alt-Insert",
