@@ -272,7 +272,7 @@ export default function TabBar() {
     const ro = new ResizeObserver(check);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [tabs]);
+  }, [tabs, openDbs, connections]);
 
   // The activated tab (from MRU, dropdown, closing), or the database or
   // connection selected in its place, must be visible, and
@@ -280,10 +280,21 @@ export default function TabBar() {
   // under the database marker pinned beside it.
   useLayoutEffect(() => {
     const strip = stripRef.current;
-    const el = strip?.querySelector<HTMLElement>(
-      pageRoot === null ? `[data-tab-id="${CSS.escape(active)}"]` : ".tab-db.active, .tab-group.active"
-    );
-    if (!strip || !el) return;
+    if (!strip) return;
+    const inFront = [
+      ...strip.querySelectorAll<HTMLElement>(
+        pageRoot === null ? `[data-tab-id="${CSS.escape(active)}"]` : ".tab-db.active, .tab-group.active"
+      ),
+    ];
+    // A database split in several runs has as many markers: one on screen is
+    // enough, or the bar would scroll away from the one just clicked.
+    const box = strip.getBoundingClientRect();
+    const onScreen = (m: HTMLElement) => {
+      const r = m.getBoundingClientRect();
+      return r.left >= Math.max(box.left, coverRight(m)) - 1 && r.right <= box.right + 1;
+    };
+    const el = inFront.find(onScreen) ?? inFront[0];
+    if (!el) return;
     // A label is sticky: scrolled past, it counts as visible at the left edge
     // while the next group's covers it. Its own place is what must show.
     const label = el.classList.contains("tab-group");
@@ -388,6 +399,7 @@ export default function TabBar() {
                   (front && pageDb === null ? " active" : "")
                 }
                 style={style}
+                aria-current={(front && pageDb === null) || undefined}
                 // The label is cut at 220 px: the whole name first.
                 title={`${profile?.name ?? t("no profile")}\n${
                   conn

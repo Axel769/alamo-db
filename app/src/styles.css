@@ -1030,6 +1030,11 @@ body,
   opacity: 0.6;
 }
 
+/* In front, its title must read on the connection's colour. */
+.tab.off.active {
+  opacity: 1;
+}
+
 .tab-text {
   display: flex;
   flex-direction: column;
@@ -4776,10 +4781,6 @@ select:focus-visible {
   transition: background-color var(--ui-ease);
 }
 
-.tab-group:hover:not(.off) {
-  background: color-mix(in oklab, var(--conn) 28%, transparent);
-}
-
 /* Activity bar and list items: hover with a background, not just a color change. */
 .activity-btn {
   border-radius: 6px;
@@ -5317,6 +5318,7 @@ select:focus-visible {
   opacity: 0;
 }
 
+.tabbar .tab-close:focus-visible,
 .tab:hover > .tab-close,
 .tab.active > .tab-close,
 .tab-db:hover > .tab-close,
@@ -5389,7 +5391,7 @@ select:focus-visible {
   color: var(--cell-prod);
 }
 
-.tab-group:hover:not(.off) {
+.tab-group:hover:not(.off):not(.active) {
   background: color-mix(in oklab, var(--conn) 20%, var(--cell-header-bg));
 }
 
