@@ -553,11 +553,13 @@ export async function closeTabsGuarded(ids: string[]): Promise<boolean> {
   return true;
 }
 
-/// Of these tabs, the ones a closing command for several tabs may close:
-/// spares the pinned ones and those executing, because an execution occupies
-/// its connection and must be cancelled first.
+/// Whether a closing command for several tabs may close this one: spares the
+/// pinned ones and those executing, because an execution occupies its
+/// connection and must be cancelled first.
+const isFree = (tab: TabUi) => !tab.pinned && !tab.running;
+
 export function closable(tabs: TabUi[]): string[] {
-  return tabs.filter((t) => !t.pinned && !t.running).map((t) => t.id);
+  return tabs.filter(isFree).map((t) => t.id);
 }
 
 /// A database of the bar, as a thing to close beside the tabs: tab ids are
@@ -599,7 +601,7 @@ function barItems(): { id: string; gid: number; free: boolean }[] {
   const s = useStore.getState();
   return s.groupOrder.flatMap((gid) => {
     const own = s.tabs.filter((t) => tabGroup(t) === gid);
-    const items = own.map((t) => ({ id: t.id, gid, free: !t.pinned && !t.running }));
+    const items = own.map((t) => ({ id: t.id, gid, free: isFree(t) }));
     const root = profileConns(s.connections).find((c) => c.profile.id === gid);
     if (!root) return items;
     return withMarkers(items, markersOf(s, root), (db) => ({ id: databaseId(root.connId, db), gid, free: true }));
