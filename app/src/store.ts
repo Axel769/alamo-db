@@ -285,6 +285,8 @@ export type TabUi = {
   execSql: string;
   /// Database `execSql` started on: a refresh (§9.5.9) goes back to it.
   execDb: string | null;
+  /// The execution is an "Explain plan" (§9.5.5), with ANALYZE if true.
+  execExplain: boolean | null;
   /// Offset (code point) of `execSql` in the editor text: errors arrive
   /// relative to the SQL sent and this is added to highlight them.
   execBase: number;
@@ -407,6 +409,7 @@ export function emptyTab(
     pinShown: null,
     execSql: "",
     execDb: null,
+    execExplain: null,
     execBase: 0,
     pending: {},
     newRows: [],
@@ -532,7 +535,7 @@ type Store = {
     out: TableMoreOut | null,
     error: ErrorOut | null
   ) => void;
-  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[]) => void;
+  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[], explain?: boolean | null) => void;
   /// Execution `execId` runs statement `index` of the tab again, alone.
   startRefresh: (tabId: string, execId: number, index: number, stale: boolean) => void;
   setParams: (id: string, params: Record<string, ParamValue>) => void;
@@ -1185,7 +1188,7 @@ export const useStore = create<Store>((set, get) => ({
       }),
     })),
 
-  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0, spans = []) => {
+  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0, spans = [], explain = null) => {
     set((s) => ({
       tabs: s.tabs.map((t) =>
         t.id === tabId
@@ -1203,6 +1206,7 @@ export const useStore = create<Store>((set, get) => ({
               selected: 0,
               execSql: sql,
               execDb: s.connections.find((c) => c.connId === t.connId)?.currentDb ?? null,
+              execExplain: explain,
               execBase: base,
               execSpans: spans,
               refresh: null,

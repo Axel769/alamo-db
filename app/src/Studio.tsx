@@ -712,7 +712,7 @@ function StudioInner() {
         release();
         execId = explain === undefined ? await ipc.execute(connId, sql, onEvent) : await ipc.explain(connId, sql, explain, onEvent);
       }
-      useStore.getState().startExecution(tabId, execId, "sticky", sql, base, bound?.spans);
+      useStore.getState().startExecution(tabId, execId, "sticky", sql, base, bound?.spans, explain);
       setResultsCollapsed((c) => (c[tabId] ? { ...c, [tabId]: false } : c));
       // Only executions that really started go into the history: a rejected
       // execute (or one blocked by the prod gate) is not history.
@@ -792,7 +792,7 @@ function StudioInner() {
     const sql = statementText(tab.execSql, tab.statements, index);
     try {
       const classes = await ipc.classifySql(connId, tab.execSql);
-      if (!st.plan && classes[index]?.class !== "read") {
+      if (tab.execExplain === null && classes[index]?.class !== "read") {
         setExecError(asErrorOut(t("Refresh runs again only queries that read data. To repeat this one, use Run.")));
         return;
       }
@@ -815,7 +815,8 @@ function StudioInner() {
       if (overTab() || edited(now)) return;
       setExecError(null);
       const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
-      const execId = st.plan ? await ipc.explain(connId, sql, st.plan.analyzed, onEvent) : await ipc.execute(connId, sql, onEvent);
+      const execId =
+        tab.execExplain === null ? await ipc.execute(connId, sql, onEvent) : await ipc.explain(connId, sql, tab.execExplain, onEvent);
       useStore.getState().startRefresh(tab.id, execId, index, stale);
     } catch (e) {
       setExecError(asErrorOut(e));
