@@ -14,7 +14,6 @@ import {
   activeTab,
   connById,
   lastDb,
-  connFamily,
   familyWrites,
   profileConns,
   profileDatabase,
@@ -64,10 +63,10 @@ import { toDelimited } from "./delimited";
 import {
   activatePosition,
   closeLoss,
+  closeConnection,
   closeTabsGuarded,
   cycleMru,
   cyclePositional,
-  disconnectConn,
   flushAutosave,
   loadWorkspace,
   makePermanent,
@@ -1042,13 +1041,7 @@ function StudioInner() {
   /// Closes the connection; `false` = not closed (Cancel on the unsaved
   /// changes question).
   const closeConn = async (connId: number): Promise<boolean> => {
-    // With the connections to the server's other databases (§3.3).
-    const family = connFamily(useStore.getState().connections, connId);
-    if (!(await guardUnsaved(dirtyTabIds((tb) => tb.connId !== null && family.has(tb.connId))))) return false;
-    void disconnectConn(connId);
-    // Drop the introspection cache of THESE connections: the others stay
-    // warm (keys ["...", connId, ...]).
-    queryClient.removeQueries({ predicate: (q) => family.has(q.queryKey[1] as number) });
+    if (!(await closeConnection(queryClient, connId))) return false;
     if (useStore.getState().connections.length === 0) openConnectDialog();
     return true;
   };
@@ -1993,7 +1986,7 @@ function StudioInner() {
                   title={
                     pageWrites
                       ? t("The open transaction has uncommitted writes: disconnecting = ROLLBACK (§9.7.2)")
-                      : t("Closes the connection \"{name}\"; its tabs remain, detached", {
+                      : t("Closes the connection \"{name}\" and its tabs; pinned ones stay", {
                           name: page.profile.name,
                         })
                   }

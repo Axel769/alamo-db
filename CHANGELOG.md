@@ -21,6 +21,7 @@ Before launching "Release (alpha)": bump `version` in
 - PostgreSQL: a function saved with other arguments keeps its owner, permissions and comment.
 - Procedures and functions can be run from their tab or from the tree menu ("Run…"): the app asks for the values, writes the call in an SQL tab and shows what the parameters give back. One without parameters is written and waits for your Run.
 - Table tab: changes to the structure not saved yet are no longer lost when you click another table in the tree.
+- Disconnect closes the tabs of the connection too, instead of leaving them in the bar, disconnected. Pinned tabs stay, and unsaved work is asked about first. A connection that drops, or Reconnect, closes no tab.
 - MySQL, MariaDB: when a procedure returns more than one result, a note says how many there were; as before, the first is the one shown.
 
 ## [0.1.0-alpha.25] - 2026-12-23

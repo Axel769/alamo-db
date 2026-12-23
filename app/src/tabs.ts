@@ -5,6 +5,7 @@
 // The backend stays at one execution at a time (single sticky, §3): tabs
 // share the connection, they do not multiply it.
 import { EditorState } from "@codemirror/state";
+import type { QueryClient } from "@tanstack/react-query";
 import { guardUnsaved } from "./pending";
 import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
@@ -716,7 +717,7 @@ export function closeLoss(s: { connections: ConnUi[]; tabs: TabUi[] }, rootId: n
 }
 
 /// Disconnection of ONE connection (M3.5): releases the results of its tabs
-/// (which remain, disconnected) and closes the session in Rust, with those
+/// (which remain, disconnected: see `closeConnection`) and closes the session in Rust, with those
 /// to its server's other databases (§3.3). A query still running ends
 /// there: it is the way out of one stuck on the server (§7.2).
 export function disconnectConn(connId: number): Promise<void> {
@@ -728,6 +729,24 @@ export function disconnectConn(connId: number): Promise<void> {
   s.removeConnection(connId);
   persistWorkspace();
   return ipc.disconnect(connId);
+}
+
+/// "Disconnect" (§9.5): closes a profile's connection and its tabs, after the
+/// question on unsaved work. Pinned tabs stay, disconnected. `false` = the
+/// user cancelled, nothing was closed.
+export async function closeConnection(qc: QueryClient, connId: number): Promise<boolean> {
+  const s = useStore.getState();
+  const gid = connById(s, connId)?.profile.id;
+  const own = s.tabs.filter((x) => tabGroup(x) === gid);
+  // A pinned tab loses its unsaved edits with the connection, not its file.
+  if (!(await guardUnsaved(own.filter((x) => !x.pinned || hasUnsaved(x)).map((x) => x.id), true))) return false;
+  const family = connFamily(useStore.getState().connections, connId);
+  // First the connection: a tab whose query runs does not close before.
+  void disconnectConn(connId);
+  for (const x of own) if (!x.pinned) closeTab(x.id);
+  // The introspection of the other connections stays (keys ["...", connId, ...]).
+  qc.removeQueries({ predicate: (q) => family.has(q.queryKey[1] as number) });
+  return true;
 }
 
 /// The tab at a place of the bar, counted from the left across the groups

@@ -8,8 +8,7 @@ import { useEffect, useState } from "react";
 import { t } from "./i18n";
 import { ipc } from "./ipc";
 import { familyWrites, profileConns, rootConnId, useStore } from "./store";
-import { closeLoss, disconnectConn } from "./tabs";
-import { dirtyTabIds, guardUnsaved } from "./pending";
+import { closeConnection, closeLoss } from "./tabs";
 import { IconMore, IconX } from "./icons";
 import type { TransferKind } from "./ConnectionsTransfer";
 import { connColor } from "./connColor";
@@ -64,12 +63,7 @@ export default function ConnectionsPanel({ onOpenDialog, onTransfer }: Props) {
       return false;
     }
     setArmedId(null);
-    // Unsaved grid edits on its tabs: the question comes first.
-    if (!(await guardUnsaved(dirtyTabIds((t) => t.connId === connId)))) return true;
-    void disconnectConn(connId);
-    // Drop the introspection cache of THIS connection (keys
-    // ["...", connId, ...]) — as in Studio.
-    qc.removeQueries({ predicate: (q) => q.queryKey[1] === connId });
+    if (!(await closeConnection(qc, connId))) return true;
     if (useStore.getState().connections.length === 0) onOpenDialog(null);
     return true;
   };
@@ -146,7 +140,7 @@ export default function ConnectionsPanel({ onOpenDialog, onTransfer }: Props) {
                   armed && familyWrites(allConns, c.connId)
                     ? t("Uncommitted writes — confirm? (disconnecting = ROLLBACK)")
                     : (armed && closeLoss({ connections: allConns, tabs }, c.connId)) ||
-                      t("Closes the connection \"{name}\"; its tabs remain, detached", {
+                      t("Closes the connection \"{name}\" and its tabs; pinned ones stay", {
                         name: c.profile.name,
                       })
                 }
