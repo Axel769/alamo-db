@@ -13,7 +13,7 @@ use alamo_core::schema_info::{
 use tokio_postgres::Client;
 
 use crate::program::{Callable, Param};
-use crate::PgError;
+use crate::{PgDialect, PgError};
 
 /// Schemas of the current database. The system ones (`pg_catalog`, toast,
 /// temp, `information_schema`) are recognised here and the UI folds them at
@@ -336,10 +336,12 @@ pub async fn triggers(
 
 /// How to call a function or a procedure.
 pub async fn callable(client: &Client, p: &ProgramRef) -> Result<Callable, PgError> {
+    // Type modifier -1, not NULL: `character` in a cast is `character(1)`,
+    // and would cut the value; so it is written `bpchar`.
     let row = client
         .query_opt(
             "SELECT p.prokind::text, t.typname::text, p.proargnames, p.proargmodes::text[],
-                    ARRAY(SELECT pg_catalog.format_type(a.oid, NULL)
+                    ARRAY(SELECT pg_catalog.format_type(a.oid, -1)
                           FROM unnest(COALESCE(p.proallargtypes, p.proargtypes::oid[]))
                                WITH ORDINALITY a(oid, n) ORDER BY n),
                     ARRAY(SELECT y.typtype = 'p'
@@ -410,40 +412,75 @@ fn refuse(message: &str) -> PgError {
 /// TRIGGER`: what it does is in the function it calls.
 pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSource, PgError> {
     let row = if p.kind == ProgramKind::Trigger {
+        // The state is the user's (a disabled trigger), and each partition
+        // has its own.
         client
             .query_opt(
-                "SELECT pg_catalog.pg_get_triggerdef(t.oid),
-                        array_remove(ARRAY[
-                          CASE WHEN t.tgenabled <> 'O' THEN
-                            format('ALTER TABLE %I.%I %s TRIGGER %I', n.nspname, c.relname,
-                                   CASE t.tgenabled WHEN 'D' THEN 'DISABLE'
-                                                    WHEN 'R' THEN 'ENABLE REPLICA'
-                                                    ELSE 'ENABLE ALWAYS' END,
-                                   t.tgname) END,
-                          CASE WHEN pg_catalog.obj_description(t.oid, 'pg_trigger') IS NOT NULL THEN
-                            format('COMMENT ON TRIGGER %I ON %I.%I IS %L', t.tgname,
-                                   n.nspname, c.relname,
-                                   pg_catalog.obj_description(t.oid, 'pg_trigger')) END], NULL)
-                 FROM pg_catalog.pg_trigger t
-                 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE n.nspname = $1 AND t.tgname = $2 AND c.relname = $3
-                   AND NOT t.tgisinternal",
+                "WITH RECURSIVE tree AS (
+                   SELECT t.oid, t.tgname, t.tgenabled, t.tgrelid, 0 AS depth, t.tgenabled AS top
+                   FROM pg_catalog.pg_trigger t
+                   JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = $1 AND t.tgname = $2 AND c.relname = $3
+                     AND NOT t.tgisinternal
+                   UNION ALL
+                   SELECT k.oid, k.tgname, k.tgenabled, k.tgrelid, tree.depth + 1, tree.top
+                   FROM pg_catalog.pg_trigger k JOIN tree ON k.tgparentid = tree.oid
+                 )
+                 SELECT pg_catalog.pg_get_triggerdef(x.oid),
+                        ARRAY(SELECT format('ALTER TABLE %s%I.%I %s TRIGGER %I',
+                                            CASE WHEN r.depth > 0 THEN 'ONLY ' ELSE '' END,
+                                            n.nspname, c.relname,
+                                            CASE r.tgenabled WHEN 'O' THEN 'ENABLE'
+                                                             WHEN 'D' THEN 'DISABLE'
+                                                             WHEN 'R' THEN 'ENABLE REPLICA'
+                                                             ELSE 'ENABLE ALWAYS' END,
+                                            r.tgname)
+                              FROM tree r
+                              JOIN pg_catalog.pg_class c ON c.oid = r.tgrelid
+                              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                              WHERE r.tgenabled <> CASE r.depth WHEN 0 THEN 'O' ELSE r.top END
+                              ORDER BY r.depth, n.nspname, c.relname)
+                        || ARRAY(SELECT format('COMMENT ON TRIGGER %I ON %I.%I IS %L',
+                                               x.tgname, n.nspname, c.relname, o.text)
+                                 FROM (SELECT pg_catalog.obj_description(x.oid, 'pg_trigger')) o(text)
+                                 JOIN pg_catalog.pg_class c ON c.oid = x.tgrelid
+                                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                                 WHERE o.text IS NOT NULL)
+                 FROM tree x WHERE x.depth = 0",
                 &[&p.schema, &p.name, &p.table],
             )
             .await
     } else {
-        // `pg_get_functiondef` fails on an aggregate: it has no body.
+        // `pg_get_functiondef` fails on an aggregate: it has no body. The
+        // owner comes last: the statements before it need the one they run as.
+        let target = crate::program::target(&PgDialect::default(), p);
         client
             .query_opt(
                 "SELECT CASE WHEN p.prokind <> 'a'
                              THEN pg_catalog.pg_get_functiondef(p.oid) END,
-                        ARRAY[]::text[]
+                        array_remove(ARRAY[
+                          format('COMMENT ON %s %s IS ', k.word, $4::text)
+                            || quote_literal(pg_catalog.obj_description(p.oid, 'pg_proc')),
+                          CASE WHEN p.proacl IS NOT NULL AND NOT EXISTS (
+                                 SELECT 1 FROM pg_catalog.aclexplode(p.proacl) a WHERE a.grantee = 0)
+                               THEN format('REVOKE ALL ON %s %s FROM PUBLIC', k.word, $4) END], NULL)
+                        || ARRAY(SELECT format('GRANT EXECUTE ON %s %s TO %I%s', k.word, $4, r.rolname,
+                                               CASE WHEN a.is_grantable
+                                                    THEN ' WITH GRANT OPTION' ELSE '' END)
+                                 FROM pg_catalog.aclexplode(p.proacl) a
+                                 JOIN pg_catalog.pg_roles r ON r.oid = a.grantee
+                                 WHERE a.grantee <> p.proowner ORDER BY r.rolname)
+                        || ARRAY(SELECT format('ALTER %s %s OWNER TO %I', k.word, $4, r.rolname)
+                                 FROM pg_catalog.pg_roles r
+                                 WHERE r.oid = p.proowner AND r.rolname <> current_user)
                  FROM pg_catalog.pg_proc p
                  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                 CROSS JOIN LATERAL (SELECT CASE p.prokind WHEN 'p' THEN 'PROCEDURE'
+                                                           ELSE 'FUNCTION' END) k(word)
                  WHERE n.nspname = $1 AND p.proname = $2
                    AND pg_catalog.pg_get_function_identity_arguments(p.oid) = COALESCE($3, '')",
-                &[&p.schema, &p.name, &p.arguments],
+                &[&p.schema, &p.name, &p.arguments, &target],
             )
             .await
     }

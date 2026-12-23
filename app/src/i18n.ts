@@ -220,6 +220,7 @@ const IT: Record<string, string> = {
   "Drop": "Elimina",
   "If the table has other triggers for the same moment, this one will run after them.": "Se la tabella ha altri trigger per lo stesso momento, questo verrà eseguito dopo di loro.",
   "It is dropped and created again: the permissions given on it alone are lost.": "Viene eliminata e ricreata: i permessi dati solo su di essa vanno persi.",
+  "The code in use is still the one from before.": "Il codice in uso è ancora quello di prima.",
   "The code in use is not touched if the new one has an error.": "Se il nuovo codice ha un errore, quello in uso non viene toccato.",
   "Its code goes with it: copy it first if you may need it again. It cannot be undone.": "Va perso anche il codice: copialo prima, se può servire ancora. Non si può annullare.",
   "New procedure…": "Nuova procedura…",
@@ -1302,6 +1303,9 @@ const MSG: Record<string, string> = {
     "Il codice sul server è cambiato dopo che è stato aperto qui: non è stato salvato nulla",
   "Copy your changes, discard them to read the code again, then put them back.":
     "Copia le tue modifiche, scartale per rileggere il codice, poi rimettile.",
+  "The previous code had to be created again: the permissions given on it alone are lost, and a trigger now runs after the others for the same moment.":
+    "È stato necessario ricreare il codice precedente: i permessi dati solo su di esso sono andati persi, e un trigger ora viene eseguito dopo gli altri dello stesso momento.",
+  "The trigger needs its table": "Al trigger serve la sua tabella",
   "The procedure returned {n} result sets: only the first is shown":
     "La procedura ha restituito {n} risultati: si vede solo il primo",
   "An aggregate or window function runs inside a query, over its rows":

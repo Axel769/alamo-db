@@ -86,6 +86,10 @@ pub struct Capabilities {
     pub drop_cascade: bool,
     /// Scheduled events exist (MySQL/MariaDB).
     pub events: bool,
+    /// Saving a program that has to be dropped and created again gives back
+    /// its permissions, and a trigger its place among those of the same
+    /// moment (PG, where they run by name).
+    pub replace_keeps_all: bool,
 }
 
 pub trait Dialect: Send + Sync {
@@ -124,8 +128,9 @@ pub trait Dialect: Send + Sync {
     fn ddl(&self, req: &DdlRequest) -> Result<Vec<String>, DdlError>;
 
     /// What to run after statement `failed` (0-based) of `ddl(req)`, where
-    /// the engine cannot roll the ones before it back.
-    fn ddl_undo(&self, _req: &DdlRequest, _failed: usize) -> DdlUndo {
+    /// the engine cannot roll the ones before it back. `lost`: the connection
+    /// fell, so that statement may have run.
+    fn ddl_undo(&self, _req: &DdlRequest, _failed: usize, _lost: bool) -> DdlUndo {
         DdlUndo::default()
     }
 

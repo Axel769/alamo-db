@@ -232,8 +232,8 @@ pub struct BatchUpdateOut {
     /// true = the batch is inside the sticky's transaction (manual commit §9.7):
     /// no auto-commit, the user closes it with Commit/Rollback.
     pub in_transaction: bool,
-    /// true = error on the shared lane, everything undone with ROLLBACK
-    /// (all or nothing); the database is as it was before the batch.
+    /// true = error on the shared lane and the database is as it was before
+    /// the batch: a ROLLBACK, or a stored program put back (§9.5.8).
     pub rolled_back: bool,
     /// Inserted rows re-read and appended to the `AppendTo` result set (like
     /// the following pages): the grid shows them without reloading. Fewer
@@ -1405,7 +1405,7 @@ impl Session {
             .map_err(|e| Box::new(DbError::internal(e.0).with_category(ErrorCategory::Sql)))?;
         let caps = self.capabilities();
         // The code of a program is the user's own statement, with `;` inside:
-        // that it is a single one, the server checks (§6.5).
+        // that it is a single one, the driver checks when it runs (§9.5.8).
         let written = matches!(req, DdlRequest::ReplaceProgram { .. });
         if !written
             && stmts.iter().any(|s| {
@@ -1472,8 +1472,8 @@ impl Session {
     }
 
     /// Where DDL is not transactional, the change that failed half way is
-    /// put back by the dialect's own statements. Whether it worked is read
-    /// from the server, not deduced from them.
+    /// put back by the dialect's own statements. What to do, and whether it
+    /// worked, is read from the server, not deduced from the error.
     async fn undo_ddl(&self, req: &DdlRequest, out: &mut BatchUpdateOut) {
         let DdlRequest::ReplaceProgram {
             program, before, ..
@@ -1484,29 +1484,53 @@ impl Session {
         let (Some(error), Some(failed)) = (&mut out.error, out.error_index) else {
             return;
         };
-        let undo = self.sticky().dialect().ddl_undo(req, failed as usize);
+        let lost = error.category == "transport";
+        let undo = self.sticky().dialect().ddl_undo(req, failed as usize, lost);
+        let mut now = self.program_source(program).await;
+        let missing = now.is_err();
+        let mut why = None;
         // Not through the registry: a table loading now would refuse it, and
         // the program would stay missing. The connection makes it wait.
-        let undone = match self.shared_session().await {
+        match self.shared_session().await {
             Ok(shared) => {
-                let items = plain_items(undo.restore);
-                let done = Self::batch_atomic(&shared, &items, &mut None, false).await;
+                let run = |statements: Vec<String>| {
+                    let shared = &shared;
+                    async move {
+                        let items = plain_items(statements);
+                        match Self::batch_atomic(shared, &items, &mut None, false).await {
+                            Ok(o) => o.error.map(|e| e.message),
+                            Err(e) => Some(e.message),
+                        }
+                    }
+                };
+                if missing {
+                    why = run(undo.restore).await;
+                    now = self.program_source(program).await;
+                }
+                if now.is_ok() {
+                    run(undo.cleanup).await;
+                }
                 for sql in undo.session {
                     let _ = Self::batch_stmt_outcome(&shared, &sql).await;
                 }
-                done.map(|o| o.error.map(|e| e.message))
             }
-            Err(e) => Err(e),
-        };
-        out.rolled_back = self
-            .program_source(program)
-            .await
-            .is_ok_and(|now| now == *before);
-        let why = undone.unwrap_or_else(|e| Some(e.message));
-        if let (false, Some(why)) = (out.rolled_back, why) {
-            error.hint = Some(format!(
-                "The previous code could not be put back: {why}. Discard in the tab shows it: copy it before closing."
-            ));
+            Err(e) => why = Some(e.message),
+        }
+        out.rolled_back = now.as_ref().is_ok_and(|now| now == before);
+        match now {
+            Err(e) => {
+                let why = why.unwrap_or(e.message);
+                error.hint = Some(format!(
+                    "The previous code could not be put back: {why}. Discard in the tab shows it: copy it before closing."
+                ));
+            }
+            Ok(_) if missing => {
+                error.hint = Some(
+                    "The previous code had to be created again: the permissions given on it alone are lost, and a trigger now runs after the others for the same moment."
+                        .into(),
+                );
+            }
+            Ok(_) => {}
         }
     }
 

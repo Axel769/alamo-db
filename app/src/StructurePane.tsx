@@ -92,6 +92,8 @@ export default function StructurePane({ connId, tab }: { connId: number; tab: Ta
   const update: Update = (fn) => {
     const next = fn(def);
     const s = useStore.getState();
+    // There is work inside: the next click in the tree must not replace it.
+    if (tab.preview) makePermanent(tab.id);
     if (base && sameDef(next, base)) s.setStructEdit(tab.id, null);
     else s.setStructEdit(tab.id, { before: base, after: next });
   };
@@ -886,7 +888,11 @@ function TriggersSection({ connId, table, readOnly }: { connId: number; table: T
                   <button
                     className="btn link small mono"
                     title={t("Open the code")}
-                    onClick={() => makePermanent(openProgramPreview(connId, triggerRef(table.schema, table.name, g.name)))}
+                    onClick={() => {
+                      // The table one comes from stays open too.
+                      makePermanent(useStore.getState().activeTabId);
+                      makePermanent(openProgramPreview(connId, triggerRef(table.schema, table.name, g.name)));
+                    }}
                   >
                     {g.name}
                   </button>

@@ -48,6 +48,7 @@ import { recordHistory } from "./history";
 import { runLabel, runTime } from "./clock";
 import TabBar from "./TabBar";
 import ProgramTab from "./ProgramTab";
+import { programKey } from "./programs";
 import { invalidatePrograms } from "./schemaCache";
 import TableTab from "./TableTab";
 import { freeSticky, stopExecution } from "./sticky";
@@ -669,6 +670,9 @@ function StudioInner() {
   /// Separate from `run` because on prod profiles the confirmation sits in
   /// between. With `toFile`, the direct export (§5): the rows go to disk.
   /// `explain`: "Explain plan" instead (§9.5.5), with ANALYZE when true.
+  /// Connections that ran a DDL since their last commit: inside a
+  /// transaction the others see it only then.
+  const ddlRun = useRef(new Set<number>());
   const doExecute = useCallback(async (connId: number, tabId: string, sql: string, base = 0, toFile?: ExportOptions, bound?: Bound, explain?: boolean) => {
     const s = useStore.getState();
     const tab = s.tabs.find((t) => t.id === tabId);
@@ -698,6 +702,7 @@ function StudioInner() {
       if (ev.type === "finished") {
         void ddl.then((yes) => {
           if (!yes) return;
+          ddlRun.current.add(connId);
           void queryClient.invalidateQueries({ queryKey: ["autocomplete", connId] });
           invalidatePrograms(queryClient, connId);
         });
@@ -766,6 +771,10 @@ function StudioInner() {
     // §9.5.1: a run releases the results the pending edits belong to.
     if (!(await guardUnsaved([tab.id]))) return null;
     if (!(await connReady(connId, tab.id))) return null;
+    // Another tab came to the front in the meantime (a slow server, a
+    // reconnection): the editor has its text now, and that is not what was
+    // asked to run.
+    if (useStore.getState().activeTabId !== tab.id) return null;
     flushAutosave();
     const toRun = await editorRef.current?.sqlToRun(mode);
     if (!toRun || !toRun.sql.trim()) return null;
@@ -965,6 +974,10 @@ function StudioInner() {
           : await ipc.txnRollback(conn.connId);
       useStore.getState().setTxnState(conn.connId, st);
       if (action === "rollback" && conn.txn?.hasWrites) useStore.getState().noteUndone(conn.connId);
+      if (ddlRun.current.delete(conn.connId) && action === "commit") {
+        void queryClient.invalidateQueries({ queryKey: ["autocomplete", conn.connId] });
+        invalidatePrograms(queryClient, conn.connId);
+      }
       setTxnError(null);
     } catch (e) {
       setTxnError(asErrorOut(e));
@@ -1598,6 +1611,12 @@ function StudioInner() {
         <div className="banner warn" role="alert">
           <span>
             {tMsg(fileNote.error.message)}
+            {fileNote.error.detail && <span className="banner-note">{fileNote.error.detail}</span>}
+            {fileNote.error.hint && (
+              <span className="banner-note">
+                {t("Hint:")} {tMsg(fileNote.error.hint)}
+              </span>
+            )}
             {fileNote.reload !== undefined && (
               <span className="banner-note">
                 {t("Reload drops this tab's changes; closing this message keeps them, and Save will ask before overwriting.")}
@@ -2000,7 +2019,7 @@ function StudioInner() {
           ) : tab?.kind === "table" ? (
             <TableTab key={tab.id} tab={tab} gridHost={gridHost} gridSize={gridSize} />
           ) : tab?.kind === "program" ? (
-            <ProgramTab key={tab.id} tab={tab} />
+            <ProgramTab key={`${tab.id} ${programKey(tab.program!)}`} tab={tab} />
           ) : sqlTab && !resultsOpen ? (
             resultsAvailable && (
               <ResultsHandle open={false} summary={sel ? stmtOutcome(sel) : ""} onToggle={toggleResults} />

@@ -1156,7 +1156,9 @@ export const useStore = create<Store>((set, get) => ({
       tabs: s.tabs.map((t) =>
         t.kind === "table" && t.connId === connId && t.table?.schema === from.schema && t.table.name === from.name
           ? { ...t, table: to, title: to.name }
-          : t
+          : t.connId === connId && t.program?.schema === from.schema && t.program.table === from.name
+            ? { ...t, program: { ...t.program, schema: to.schema, table: to.name } }
+            : t
       ),
     })),
 

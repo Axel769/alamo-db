@@ -3,17 +3,21 @@
 
 use alamo_core::dialect::Dialect;
 use alamo_core::lexer::{tokens, TokenKind};
-use alamo_core::program::{edited_code, placeholder_names, ProgramHead, ProgramRef, ProgramSource};
+use alamo_core::program::{
+    comment_line, edited_code, placeholder_names, ProgramHead, ProgramRef, ProgramSource,
+};
 use alamo_core::schema_edit::DdlError;
 use alamo_core::schema_info::ProgramKind;
 
+use crate::ddl::qualified;
 use crate::PgDialect;
 
-fn qualified(d: &PgDialect, schema: &str, name: &str) -> String {
+/// A function or procedure as the statements about it name it.
+pub(crate) fn target(d: &PgDialect, p: &ProgramRef) -> String {
     format!(
-        "{}.{}",
-        d.quote_identifier(schema),
-        d.quote_identifier(name)
+        "{}({})",
+        qualified(d, &p.schema, &p.name),
+        p.arguments.as_deref().unwrap_or("")
     )
 }
 
@@ -29,11 +33,7 @@ pub fn drop(d: &PgDialect, p: &ProgramRef, cascade: bool) -> Result<String, DdlE
             qualified(d, &p.schema, table)
         )
     } else {
-        format!(
-            "{}({})",
-            qualified(d, &p.schema, &p.name),
-            p.arguments.as_deref().unwrap_or("")
-        )
+        target(d, p)
     };
     let cascade = if cascade { " CASCADE" } else { "" };
     Ok(format!("DROP {} {what}{cascade}", p.kind.sql()))
@@ -42,7 +42,9 @@ pub fn drop(d: &PgDialect, p: &ProgramRef, cascade: bool) -> Result<String, DdlE
 /// `OR REPLACE` keeps permissions, owner and dependents, but only for the
 /// same arguments and result: with others it is refused, or it creates a
 /// second function next to the old one. Then, and for a trigger, the old
-/// one is dropped first.
+/// one is dropped first and `before.after` gives back the rest. The new one
+/// is a plain `CREATE` there: with `OR REPLACE` it would take the place of
+/// another function that has those arguments already.
 pub fn replace(
     d: &PgDialect,
     p: &ProgramRef,
@@ -50,13 +52,31 @@ pub fn replace(
     code: &str,
 ) -> Result<Vec<String>, DdlError> {
     let (code, head) = edited_code(p, code, false)?;
-    let same_signature = ProgramHead::read(&before.code, p.kind, false)
-        .is_some_and(|old| signature(&before.code, &old) == signature(code, &head));
-    if p.kind != ProgramKind::Trigger && same_signature {
-        return Ok(vec![head.rewrite(code, "CREATE OR REPLACE", p.kind, None)]);
+    // For what the code names without a schema (a trigger's table, those an
+    // SQL function is checked against). Until the end of the transaction.
+    let mut out = vec![format!(
+        "SELECT set_config('search_path', concat_ws(', ', {}, nullif(current_setting('search_path'), '')), true)",
+        d.quote_string_literal(&d.quote_identifier(&p.schema))
+    )];
+    if p.kind == ProgramKind::Trigger {
+        out.push(drop(d, p, false)?);
+        let name = d.quote_identifier(&p.name);
+        out.push(head.rewrite(code, "CREATE", p.kind, &name));
+        out.extend(before.after.iter().cloned());
+        return Ok(out);
     }
-    let mut out = vec![drop(d, p, false)?, code.to_owned()];
-    out.extend(before.after.iter().cloned());
+    let name = qualified(d, &p.schema, &p.name);
+    let new = Signature::read(code, &head);
+    let old =
+        ProgramHead::read(&before.code, p.kind, false).map(|h| Signature::read(&before.code, &h));
+    if old.is_some_and(|old| new.replaces(&old)) {
+        out.push(head.rewrite(code, "CREATE OR REPLACE", p.kind, &name));
+        return Ok(out);
+    }
+    out.push(drop(d, p, false)?);
+    out.push(head.rewrite(code, "CREATE", p.kind, &name));
+    let (from, to) = (target(d, p), format!("{name}({})", new.arguments));
+    out.extend(before.after.iter().map(|s| s.replacen(&from, &to, 1)));
     Ok(out)
 }
 
@@ -85,44 +105,79 @@ const OPTIONS: [&str; 21] = [
     "returns",
 ];
 
-/// Arguments (without their defaults, which `OR REPLACE` may change) and
-/// result, as tokens: blanks and case of the keywords do not count.
-fn signature(code: &str, head: &ProgramHead) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0u32;
-    let mut in_default = false;
-    let mut in_result = false;
-    for t in tokens(code, false).skip_while(|t| t.start < head.name_span.end) {
-        let is = |c: u8| t.is_symbol(code, c);
-        if depth == 0 && t.kind == TokenKind::Word {
-            let word = t.text(code).to_lowercase();
-            // `RETURNS NULL ON NULL INPUT` is an option, and comes second.
-            let result = word == "returns" && !in_result;
-            if !result && OPTIONS.contains(&word.as_str()) {
-                break;
+struct Signature {
+    /// Arguments without their defaults, and result, as tokens: blanks and
+    /// the case of keywords do not count.
+    tokens: Vec<String>,
+    /// The arguments as written, without their defaults.
+    arguments: String,
+    /// The arguments with a default, by position.
+    defaults: Vec<usize>,
+}
+
+impl Signature {
+    fn read(code: &str, head: &ProgramHead) -> Signature {
+        let mut out = Signature {
+            tokens: Vec::new(),
+            arguments: String::new(),
+            defaults: Vec::new(),
+        };
+        let mut depth = 0u32;
+        let mut argument = 0;
+        let mut in_default = false;
+        let mut in_result = false;
+        // End of the last token taken into `arguments`.
+        let mut last = None;
+        for t in tokens(code, false).skip_while(|t| t.start < head.name_span.end) {
+            let is = |c: u8| t.is_symbol(code, c);
+            if depth == 0 && t.kind == TokenKind::Word {
+                let word = t.text(code).to_lowercase();
+                // `RETURNS NULL ON NULL INPUT` is an option, and comes second.
+                let result = word == "returns" && !in_result;
+                if !result && OPTIONS.contains(&word.as_str()) {
+                    break;
+                }
+                in_result |= result;
             }
-            in_result |= result;
+            if is(b')') || is(b']') {
+                depth = depth.saturating_sub(1);
+            }
+            if (depth == 1 && is(b',')) || (depth == 0 && is(b')')) {
+                in_default = false;
+            }
+            if depth == 1 && is(b',') {
+                argument += 1;
+            }
+            if depth == 1 && !in_default && (is(b'=') || t.is_word(code, "default")) {
+                in_default = true;
+                if !in_result {
+                    out.defaults.push(argument);
+                }
+            }
+            if !in_default {
+                out.tokens.push(match t.kind {
+                    TokenKind::Word => t.text(code).to_lowercase(),
+                    _ => t.text(code).to_owned(),
+                });
+                if depth > 0 && !in_result {
+                    if last.is_some_and(|end| end < t.start) && !is(b',') {
+                        out.arguments.push(' ');
+                    }
+                    out.arguments.push_str(t.text(code));
+                    last = Some(t.end);
+                }
+            }
+            if is(b'(') || is(b'[') {
+                depth += 1;
+            }
         }
-        if is(b')') || is(b']') {
-            depth = depth.saturating_sub(1);
-        }
-        if (depth == 1 && is(b',')) || (depth == 0 && is(b')')) {
-            in_default = false;
-        }
-        if depth == 1 && (is(b'=') || t.is_word(code, "default")) {
-            in_default = true;
-        }
-        if !in_default {
-            out.push(match t.kind {
-                TokenKind::Word => t.text(code).to_lowercase(),
-                _ => t.text(code).to_owned(),
-            });
-        }
-        if is(b'(') || is(b'[') {
-            depth += 1;
-        }
+        out
     }
-    out
+
+    /// `OR REPLACE` accepts new defaults, not the loss of one.
+    fn replaces(&self, old: &Signature) -> bool {
+        self.tokens == old.tokens && old.defaults.iter().all(|i| self.defaults.contains(i))
+    }
 }
 
 /// An argument of a function or procedure, as `pg_proc` has it.
@@ -187,9 +242,8 @@ pub fn call(d: &PgDialect, p: &ProgramRef, c: &Callable, ask: bool) -> String {
         _ => "SELECT * FROM",
     };
     format!(
-        "-- {}({})\n{run} {}({});\n",
-        p.name,
-        c.signature.replace(['\r', '\n'], " "),
+        "{}{run} {}({});\n",
+        comment_line(&format!("{}({})", p.name, c.signature)),
         qualified(d, &p.schema, &p.name),
         args.join(", ")
     )
@@ -248,6 +302,8 @@ mod tests {
         replace(&PgDialect::default(), p, &before, new).unwrap()
     }
 
+    const PATH: &str = "SELECT set_config('search_path', concat_ws(', ', '\"s\"', nullif(current_setting('search_path'), '')), true)";
+
     #[test]
     fn same_signature_is_replaced_in_place() {
         for new in [
@@ -261,8 +317,12 @@ mod tests {
             OLD.replace("LANGUAGE sql", "LANGUAGE sql STRICT"),
         ] {
             let sql = run(&f(), OLD, &new, &[]);
-            assert_eq!(sql.len(), 1, "{sql:?}");
-            assert!(sql[0].starts_with("CREATE OR REPLACE"), "{sql:?}");
+            assert_eq!((sql.len(), sql[0].as_str()), (2, PATH));
+            let start = "CREATE OR REPLACE FUNCTION \"s\".\"f\"(";
+            assert!(
+                sql[1].to_uppercase().starts_with(&start.to_uppercase()),
+                "{sql:?}"
+            );
         }
     }
 
@@ -273,10 +333,12 @@ mod tests {
             OLD.replace("a integer", "c integer"),
             OLD.replace("DEFAULT 1.5)", "DEFAULT 1.5, c text)"),
             OLD.replace("RETURNS integer", "RETURNS SETOF integer"),
+            OLD.replace(" DEFAULT 1.5", ""),
         ] {
             let sql = run(&f(), OLD, &new, &[]);
-            assert_eq!(sql.len(), 2, "{new}");
-            assert_eq!(sql[0], "DROP FUNCTION \"s\".\"f\"(a integer, b numeric)");
+            assert_eq!(sql.len(), 3, "{new}");
+            assert_eq!(sql[1], "DROP FUNCTION \"s\".\"f\"(a integer, b numeric)");
+            assert!(sql[2].starts_with("CREATE FUNCTION"), "{sql:?}");
         }
     }
 
@@ -315,6 +377,18 @@ mod tests {
     }
 
     #[test]
+    fn what_goes_with_the_old_function_comes_back_on_the_new() {
+        let new = OLD.replace("DEFAULT 1.5)", "DEFAULT f(1, 2), OUT c text[])");
+        let old = "\"s\".\"f\"(a integer, b numeric)";
+        let comment = format!("COMMENT ON FUNCTION {old} IS '{old}'");
+        let sql = run(&f(), OLD, &new, &[&comment]);
+        assert_eq!(
+            sql[3],
+            format!("COMMENT ON FUNCTION \"s\".\"f\"(a integer, b numeric(10,2), OUT c text[]) IS '{old}'")
+        );
+    }
+
+    #[test]
     fn a_trigger_keeps_what_its_create_does_not_say() {
         let mut p = f();
         p.kind = ProgramKind::Trigger;
@@ -322,6 +396,10 @@ mod tests {
         let code = "CREATE TRIGGER f BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.g()";
         let off = "ALTER TABLE s.t DISABLE TRIGGER f";
         let sql = run(&p, code, code, &[off]);
-        assert_eq!(sql, ["DROP TRIGGER \"f\" ON \"s\".\"t\"", code, off]);
+        let create = code.replace("TRIGGER f", "TRIGGER \"f\"");
+        assert_eq!(
+            sql,
+            [PATH, "DROP TRIGGER \"f\" ON \"s\".\"t\"", &create, off]
+        );
     }
 }

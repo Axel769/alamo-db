@@ -849,13 +849,15 @@ async fn replace_program_postgres() {
 
     // Same signature: in place, one statement.
     let req = replace(&f, &before, &edit("SELECT 1", "SELECT 2"));
-    assert_eq!(session.ddl_sql(&req).expect("sql").len(), 1);
+    let sql = session.ddl_sql(&req).expect("sql");
+    assert!(!sql.iter().any(|s| s.starts_with("DROP")), "{sql:?}");
     applied(&session, &req).await;
     let now = session.program_source(&f).await.expect("source");
     assert!(now.code.contains("SELECT 2"), "{}", now.code);
     // What the user edited is no longer what is there: refused.
     let e = session.apply_ddl(&req).await.unwrap_err();
     assert!(e.message.contains("changed after"), "{e:?}");
+    refused_read_only(&url, &replace(&f, &now, &now.code)).await;
     // Two statements in one: refused by the server, nothing changes.
     let two = format!("{}; DROP TABLE rep_s.t", now.code);
     let out = session
@@ -883,6 +885,87 @@ async fn replace_program_postgres() {
         .map(|p| p.arguments.as_deref().unwrap())
         .collect();
     assert_eq!(args, ["a bigint, b text"]);
+
+    // Arguments another function has already: refused, both stay.
+    run_ok(
+        &session,
+        "CREATE FUNCTION rep_s.two(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION rep_s.two(a bigint) RETURNS int LANGUAGE sql AS 'SELECT 2'",
+    )
+    .await;
+    let two = program_fn("rep_s", "two", "a integer");
+    let before = session.program_source(&two).await.expect("source");
+    let code = before.code.replace("a integer", "a bigint");
+    let out = session
+        .apply_ddl(&replace(&two, &before, &code))
+        .await
+        .expect("outcome");
+    assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+    for (args, body) in [("a integer", "SELECT 1"), ("a bigint", "SELECT 2")] {
+        let two = program_fn("rep_s", "two", args);
+        let now = session.program_source(&two).await.expect("source");
+        assert!(now.code.contains(body), "{}", now.code);
+    }
+
+    // Written without its schema it stays in it, and its body finds the
+    // tables there; owner, comment and permissions follow new arguments.
+    run_ok(
+        &session,
+        "SET search_path = rep_s, public;
+         CREATE FUNCTION rep_s.own(a int DEFAULT 1) RETURNS bigint LANGUAGE sql
+             AS 'SELECT count(*) FROM t';
+         RESET search_path;
+         COMMENT ON FUNCTION rep_s.own IS 'only for rep_s.own(a integer)';
+         REVOKE ALL ON FUNCTION rep_s.own FROM PUBLIC;
+         GRANT EXECUTE ON FUNCTION rep_s.own TO pg_read_all_data WITH GRANT OPTION;
+         ALTER FUNCTION rep_s.own OWNER TO pg_monitor",
+    )
+    .await;
+    let own = program_fn("rep_s", "own", "a integer");
+    let before = session.program_source(&own).await.expect("source");
+    let code = before
+        .code
+        .replace("rep_s.own(a integer DEFAULT 1)", "own(a integer)");
+    assert_ne!(code, before.code);
+    applied(&session, &replace(&own, &before, &code)).await;
+    let now = session.program_source(&own).await.expect("source");
+    assert!(!now.code.contains("DEFAULT"), "{}", now.code);
+    assert_eq!((now.after.len(), &now.after), (4, &before.after));
+    let code = now.code.replace("(a integer)", "(a integer, b text)");
+    applied(&session, &replace(&own, &now, &code)).await;
+    let own = program_fn("rep_s", "own", "a integer, b text");
+    let now = session.program_source(&own).await.expect("source");
+    assert_eq!(now.after.len(), 4, "{:?}", now.after);
+    let elsewhere = scalar(
+        &session,
+        "SELECT count(*)::text FROM pg_proc WHERE proname = 'own' AND pronamespace = 'public'::regnamespace",
+    );
+    assert_eq!(elsewhere.await, "0");
+
+    // One partition with the trigger off keeps it off.
+    run_ok(
+        &session,
+        "CREATE TABLE rep_s.part (id int) PARTITION BY RANGE (id);
+         CREATE TABLE rep_s.p1 PARTITION OF rep_s.part FOR VALUES FROM (0) TO (10);
+         CREATE TABLE rep_s.p2 PARTITION OF rep_s.part FOR VALUES FROM (10) TO (20);
+         CREATE TRIGGER part_ins BEFORE INSERT ON rep_s.part
+             FOR EACH ROW EXECUTE FUNCTION rep_s.trg();
+         ALTER TABLE rep_s.p1 DISABLE TRIGGER part_ins",
+    )
+    .await;
+    let mut t = program("rep_s", "part_ins", ProgramKind::Trigger);
+    t.table = Some("part".into());
+    let before = session.program_source(&t).await.expect("source");
+    assert_eq!(before.after.len(), 1, "{:?}", before.after);
+    // The table without its schema, as someone may write it.
+    let code = before
+        .code
+        .replace("BEFORE INSERT ON rep_s.part", "AFTER INSERT ON part");
+    assert_ne!(code, before.code);
+    applied(&session, &replace(&t, &before, &code)).await;
+    let now = session.program_source(&t).await.expect("source");
+    assert!(now.code.contains("AFTER INSERT"), "{}", now.code);
+    assert_eq!(now.after, before.after);
 
     // A trigger stays disabled and keeps its comment.
     let mut t = program("rep_s", "t_ins", ProgramKind::Trigger);
@@ -935,7 +1018,12 @@ async fn call_program_postgres() {
              AS $$ BEGIN b := a + b; END $$;
          CREATE FUNCTION call_s.trg() RETURNS trigger LANGUAGE plpgsql
              AS $$ BEGIN RETURN NEW; END $$;
-         CREATE AGGREGATE call_s.tot(int) (sfunc = int4pl, stype = int)",
+         CREATE FUNCTION call_s.fixed(c char(9), b bit(3)) RETURNS text
+             LANGUAGE sql AS 'SELECT c::text || b::text';
+         CREATE AGGREGATE call_s.tot(int) (sfunc = int4pl, stype = int);
+         CREATE TABLE call_s.kept (id int);
+         CREATE FUNCTION call_s.\"x\nDROP TABLE call_s.kept; --\"(a int) RETURNS int
+             LANGUAGE sql AS 'SELECT 1'",
     )
     .await;
     let all = session.programs(Some("call_s")).await.expect("programs");
@@ -946,16 +1034,27 @@ async fn call_program_postgres() {
             ..program("call_s", name, i.kind)
         }
     };
-    let (sql, _) = called(&session, &find("f"), "1").await;
+    let f = called(&session, &find("f"), "1").await;
     assert!(
-        sql.contains("\"f\"(:a::integer, :m::call_s.\"Mood\");") && sql.contains("DEFAULT 2"),
-        "{sql}"
+        f.script
+            .contains("\"f\"(:a::integer, :m::call_s.\"Mood\");")
+            && f.script.contains("DEFAULT 2"),
+        "{}",
+        f.script
     );
+    assert_eq!(f.last, ["3"]);
     called(&session, &find("unnamed"), "1").await;
     called(&session, &find("rec"), "").await;
     called(&session, &find("vari"), "{1,2}").await;
-    let (sql, _) = called(&session, &find("p"), "1").await;
-    assert!(sql.contains("CALL"), "{sql}");
+    // `character` in a cast is one character: the value must arrive whole.
+    let fixed = called(&session, &find("fixed"), "101").await;
+    assert_eq!(fixed.last, ["101101"], "{}", fixed.script);
+    let p = called(&session, &find("p"), "1").await;
+    assert_eq!(p.last, ["2"], "{}", p.script);
+    // A name is not SQL, even with a line break in it: the comment on top
+    // of the script must hold it.
+    called(&session, &find("x\nDROP TABLE call_s.kept; --"), "1").await;
+    run_ok(&session, "SELECT * FROM call_s.kept").await;
     for (name, why) in [("trg", "from its trigger"), ("tot", "inside a query")] {
         let e = session.program_call(&find(name), true).await.unwrap_err();
         assert!(e.message.contains(why), "{e:?}");
@@ -2041,9 +2140,16 @@ fn program_fn(schema: &str, name: &str, arguments: &str) -> ProgramRef {
     }
 }
 
+struct Called {
+    script: String,
+    notices: Vec<String>,
+    /// First row of the last result set.
+    last: Vec<String>,
+}
+
 /// The script "Run…" writes for `p`, with every value it asks for set to
-/// `value`, run. Returns the script and the notices.
-async fn called(session: &Session, p: &ProgramRef, value: &str) -> (String, Vec<String>) {
+/// `value`, run.
+async fn called(session: &Session, p: &ProgramRef, value: &str) -> Called {
     use alamo_core::params::{bind_params, find_params, ParamValue};
     let script = session.program_call(p, true).await.expect("call");
     let escapes = session.capabilities().backslash_escapes;
@@ -2063,17 +2169,44 @@ async fn called(session: &Session, p: &ProgramRef, value: &str) -> (String, Vec<
     wait_done(&c).await;
     let events = c.events.lock().unwrap();
     let mut notices = Vec::new();
+    let mut last = Vec::new();
     for e in events.iter() {
         match e {
             ExecEvent::StatementFinished {
                 outcome: OutcomeOut::Failed { error },
                 ..
             } => panic!("{script}: {}", error.message),
+            ExecEvent::Schema {
+                result_id, columns, ..
+            } => {
+                let live = session.result(*result_id).expect("open result");
+                let row = live.window(0..1, 0..columns.len());
+                last = row.columns.iter().map(|c| c.values[0].clone()).collect();
+            }
             ExecEvent::Notice { notice, .. } => notices.push(notice.message.clone()),
             _ => {}
         }
     }
-    (script, notices)
+    Called {
+        script,
+        notices,
+        last,
+    }
+}
+
+/// `apply_ddl` on `req` over a read-only profile: refused before anything.
+async fn refused_read_only(url: &str, req: &DdlRequest) {
+    let ro = Session::connect_opts(
+        builtin_for_url(url),
+        url,
+        false,
+        true,
+        alamo_core::tls::TlsOptions::plain(),
+    )
+    .await
+    .expect("read-only connection");
+    let e = ro.apply_ddl(req).await.unwrap_err();
+    assert!(e.message.contains("read-only"), "{e:?}");
 }
 
 fn replace(p: &ProgramRef, before: &ProgramSource, code: &str) -> DdlRequest {
@@ -3315,10 +3448,11 @@ async fn replace_program_mysql() {
     for sql in clean.into_iter().chain([
         "CREATE TABLE rep_t (id int, n int)",
         "CREATE TABLE rep_log (n int)",
+        "INSERT INTO rep_log VALUES (0)",
         // Only valid under its own sql_mode: \"p\" is a name there.
-        "SET sql_mode = 'ANSI_QUOTES'",
+        "SET sql_mode = 'ANSI_QUOTES', collation_connection = 'utf8mb4_general_ci'",
         "DELIMITER $$\nCREATE PROCEDURE \"rep_p\"() BEGIN SELECT 1 AS \"a\"; SELECT 2; END$$",
-        "SET sql_mode = DEFAULT",
+        "SET sql_mode = DEFAULT, collation_connection = DEFAULT",
         "SET time_zone = '+05:00'",
         "CREATE EVENT rep_e ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 10:00:00' DISABLE DO DO 1",
         "SET time_zone = DEFAULT",
@@ -3340,6 +3474,11 @@ async fn replace_program_mysql() {
     let e = session.apply_ddl(&req).await.unwrap_err();
     assert!(e.message.contains("changed after"), "{e:?}");
 
+    let drop = DdlRequest::DropProgram {
+        program: p.clone(),
+        cascade: false,
+    };
+    refused_read_only(&url, &drop).await;
     // A typing error, a second statement: the old one never went.
     for bad in [
         now.code.replace("SELECT 3", "SELEC 3"),
@@ -3352,6 +3491,25 @@ async fn replace_program_mysql() {
         assert!(out.error.is_some() && out.rolled_back, "{out:?}");
         assert_eq!(session.program_source(&p).await.expect("source"), now);
     }
+    // The connection the table tabs use is back to its own sql_mode.
+    let (c, emit) = collector();
+    let query = TableQuery {
+        where_sql: "@@SESSION.sql_mode NOT LIKE '%ANSI_QUOTES%'".into(),
+        ..Default::default()
+    };
+    session
+        .fetch_table(
+            "alamo_bench",
+            "rep_log",
+            &query,
+            FetchOptions::default(),
+            emit,
+        )
+        .await
+        .expect("fetch_table");
+    wait_done(&c).await;
+    assert_eq!(table_result(&c).1, 1);
+    run_ok(&session, "DELETE FROM rep_log").await;
     // A user that may DROP it but not CREATE it as its DEFINER.
     let server = url.rsplit('@').next().unwrap();
     let low = Session::connect(&format!("mysql://rep_low:Rep-low-1@{server}"))
@@ -3369,14 +3527,20 @@ async fn replace_program_mysql() {
     assert!(out.error.is_some() && out.rolled_back, "{out:?}");
     assert_eq!(session.program_source(&p).await.expect("source"), now);
 
-    // The last CREATE fails, which a test cannot cause: its undo, by hand.
+    // The last CREATE fails, or the answer to the DROP is lost, which a test
+    // cannot cause: the undo, by hand, with the program missing.
     let req = replace(&p, &now, &now.code.replace("SELECT 3", "SELECT 5"));
     let stmts = session.ddl_sql(&req).expect("sql");
     if let Some(drop) = stmts.iter().position(|s| s.starts_with("DROP")) {
         run_ok(&session, &format!("DELIMITER $$\n{}$$", stmts[drop - 1])).await;
         run_ok(&session, &stmts[drop]).await;
-        let undo = session.dialect().ddl_undo(&req, drop + 1);
-        for sql in undo.restore.iter().chain(&undo.session) {
+        let undo = session.dialect().ddl_undo(&req, drop, true);
+        for sql in undo
+            .restore
+            .iter()
+            .chain(&undo.cleanup)
+            .chain(&undo.session)
+        {
             run_ok(&session, &format!("DELIMITER $$\n{sql}$$")).await;
         }
         assert_eq!(session.program_source(&p).await.expect("source"), now);
@@ -3396,6 +3560,13 @@ async fn replace_program_mysql() {
     let now = session.program_source(&e).await.expect("source");
     assert_eq!((now.code, now.settings), (code, before.settings));
 
+    // `DISABLE` taken out of the code turns it on.
+    let before = session.program_source(&e).await.expect("source");
+    let on = before.code.replace(" DISABLE", "");
+    applied(&session, &replace(&e, &before, &on)).await;
+    let now = session.program_source(&e).await.expect("source").code;
+    assert!(now.contains(" ENABLE"), "{now}");
+
     // Trigger: an unknown column leaves the old one, and the table free.
     let mut t = program("alamo_bench", "rep_trg", ProgramKind::Trigger);
     t.table = Some("rep_t".into());
@@ -3409,6 +3580,11 @@ async fn replace_program_mysql() {
         .await
         .expect("outcome");
     assert!(out.error.is_some() && out.rolled_back, "{out:?}");
+    let row = run_ok(&session, "INSERT INTO rep_t VALUES (0, 0)");
+    tokio::time::timeout(Duration::from_secs(5), row)
+        .await
+        .expect("the table is still locked");
+    run_ok(&session, "DELETE FROM rep_t").await;
     let code = before.code.replace(
         "SET NEW.n = 7",
         "BEGIN SET NEW.n = 8; INSERT INTO rep_log VALUES (NEW.n); END",
@@ -3465,21 +3641,26 @@ async fn call_program_mysql() {
         run_ok(&session, sql).await;
     }
     let p = program("alamo_bench", "call_p", ProgramKind::Procedure);
-    let (sql, notices) = called(&session, &p, "5").await;
+    let Called {
+        script,
+        notices,
+        last,
+    } = called(&session, &p, "5").await;
+    assert_eq!(last, ["5", "done"]);
     assert!(
-        sql.contains("CALL `alamo_bench`.`call_p`(@a, @p2, @t);"),
-        "{sql}"
+        script.contains("CALL `alamo_bench`.`call_p`(@a, @p2, @t);"),
+        "{script}"
     );
     assert!(
         notices.iter().any(|n| n.contains("3 result sets")),
         "{notices:?}"
     );
     let p = program("alamo_bench", "call_none", ProgramKind::Procedure);
-    let (_, notices) = called(&session, &p, "").await;
+    let notices = called(&session, &p, "").await.notices;
     assert!(notices.is_empty(), "{notices:?}");
     let p = program("alamo_bench", "call_f", ProgramKind::Function);
-    let (sql, _) = called(&session, &p, "5").await;
-    assert!(sql.contains("SELECT `alamo_bench`.`call_f`(:p1);"), "{sql}");
+    let f = called(&session, &p, "5").await;
+    assert_eq!(f.last, ["5"], "{}", f.script);
     for sql in clean {
         run_ok(&session, sql).await;
     }

@@ -68,6 +68,7 @@ impl Dialect for PgDialect {
             schemas_in_database: true,
             drop_cascade: true,
             events: false,
+            replace_keeps_all: true,
         }
     }
 

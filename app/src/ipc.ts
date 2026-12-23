@@ -483,7 +483,7 @@ export type BatchUpdateOut = {
   error: ErrorOut | null;
   /// Prod §9.7: the batch is in the sticky's transaction, the user closes it.
   in_transaction: boolean;
-  /// Error on the shared connection: everything undone with ROLLBACK.
+  /// Error on the shared connection, and the database is as it was before.
   rolled_back: boolean;
   /// Inserted rows re-read and appended to the result set of `AppendTo`: the
   /// grid shows them without reloading. Fewer than the INSERTs = reload.
@@ -557,6 +557,8 @@ export type EngineOut = {
   drop_cascade: boolean;
   /// Scheduled events exist.
   events: boolean;
+  /// Saving a program by DROP + CREATE gives back its permissions and place.
+  replace_keeps_all: boolean;
   /// Common column types offered while typing one.
   column_types: string[];
 };

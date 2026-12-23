@@ -740,6 +740,11 @@ body,
   user-select: text;
 }
 
+/* Focused only to take the keys from what is behind. */
+.ddl-dialog:focus {
+  outline: none;
+}
+
 .program-code {
   flex: 1;
   min-height: 0;

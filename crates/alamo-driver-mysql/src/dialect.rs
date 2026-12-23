@@ -95,6 +95,7 @@ impl Dialect for MyDialect {
             schemas_in_database: false,
             drop_cascade: false,
             events: true,
+            replace_keeps_all: false,
         }
     }
 
@@ -102,13 +103,13 @@ impl Dialect for MyDialect {
         crate::ddl::ddl(self, req)
     }
 
-    fn ddl_undo(&self, req: &DdlRequest, failed: usize) -> DdlUndo {
+    fn ddl_undo(&self, req: &DdlRequest, failed: usize, lost: bool) -> DdlUndo {
         match req {
             DdlRequest::ReplaceProgram {
                 program,
                 before,
                 code,
-            } => crate::program::undo_replace(self, program, before, code, failed),
+            } => crate::program::undo_replace(self, program, before, code, failed, lost),
             _ => DdlUndo::default(),
         }
     }

@@ -5,9 +5,9 @@ import type { QueryClient } from "@tanstack/react-query";
 import { openDdl } from "./DdlDialog";
 import { locale, t } from "./i18n";
 import { asErrorOut } from "./errors";
-import { ipc, ProgramRef } from "./ipc";
-import { canSwitchDb, transactionalDdl } from "./engines";
-import { programKey, programSourceKey } from "./programs";
+import { ipc, ProgramRef, ProgramSource } from "./ipc";
+import { engineOf } from "./engines";
+import { programDrafts, programKey, programSourceKey, shownCode } from "./programs";
 import { setting } from "./settings";
 import { useFileNote } from "./sqlFiles";
 import { guardUnsaved } from "./pending";
@@ -225,8 +225,7 @@ export async function newProgram(connId: number, kind: ProgramRef["kind"], schem
 /// An SQL tab with `sql`, on that connection and database.
 function scriptTab(connId: number, schema: string, sql: string, title?: string): void {
   useStore.setState({ activeConnId: connId });
-  const switchDb = canSwitchDb(connById(useStore.getState(), connId)?.profile.dialect);
-  newSqlTab(sql, false, title, switchDb ? schema : undefined);
+  newSqlTab(sql, false, title, schema);
 }
 
 /// "Run…" on a procedure or function: its call in an SQL tab. With values to
@@ -254,62 +253,82 @@ export function saveProgram(qc: QueryClient, tabId: string, code: string): void 
   const before = tab?.programEdit?.before;
   if (!tab || !program || !before || tab.connId === null) return;
   const connId = tab.connId;
-  const trigger = program.kind === "trigger";
+  const keepsAll = !!engineOf(dialectOf(connId))?.replace_keeps_all;
+  let known: string[] = [];
   openDdl({
     connId,
     title: t("Save {name}", { name: program.name }),
     runLabel: t("Save"),
     warning: (sql) => {
-      if (trigger)
-        return transactionalDdl(dialectOf(connId))
-          ? undefined
-          : t("If the table has other triggers for the same moment, this one will run after them.");
+      if (keepsAll) return undefined;
+      if (program.kind === "trigger")
+        return t("If the table has other triggers for the same moment, this one will run after them.");
       return sql.some((s) => s.startsWith("DROP "))
         ? t("It is dropped and created again: the permissions given on it alone are lost.")
         : undefined;
     },
     recovery: t("The code in use is not touched if the new one has an error."),
+    beforeRun: async () => {
+      known = await overloads(connId, program);
+      return null;
+    },
     build: () => ({ kind: "replace_program", program, before, code }),
     onDone: (r) => {
       if (r.error) return;
-      void (async () => {
-        const now = await savedAs(qc, connId, program);
-        // The new code first, then the end of the draft: the editor would
-        // go back to the old one for a moment.
-        await qc.fetchQuery({
-          queryKey: programSourceKey(connId, now),
-          queryFn: () => ipc.programSource(connId, now),
-          staleTime: 0,
-        });
-        const s = useStore.getState();
-        s.setProgram(tabId, now);
-        s.setProgramEdit(tabId, null);
-        persistWorkspace();
-      })()
-        .catch(console.error)
-        .finally(() => invalidatePrograms(qc, connId));
+      void endDraft(qc, tabId, connId, program, code, known).finally(() => invalidatePrograms(qc, connId));
     },
   });
 }
 
-/// The program after a save. PG: other arguments make it another function,
-/// the one that was not in the list before.
-async function savedAs(qc: QueryClient, connId: number, p: ProgramRef): Promise<ProgramRef> {
-  if (p.arguments === null) return p;
-  const same = (await ipc.schemaPrograms(connId, p.schema)).filter((x) => x.kind === p.kind && x.name === p.name);
-  if (same.some((x) => x.arguments === p.arguments)) return p;
-  const known = qc.getQueryData<{ name: string; arguments: string | null }[]>(["programs", connId, p.schema]) ?? [];
-  const found = same.find((x) => !known.some((k) => k.name === x.name && k.arguments === x.arguments)) ?? same[0];
-  return found ? { ...p, arguments: found.arguments } : p;
+/// The server has `code`: the draft of the tab ends, unless something was
+/// typed since.
+async function endDraft(
+  qc: QueryClient,
+  tabId: string,
+  connId: number,
+  program: ProgramRef,
+  code: string,
+  known: string[]
+): Promise<void> {
+  let now = program;
+  let source: ProgramSource | null = null;
+  try {
+    // PG: other arguments make it another function, the one that was not
+    // there before.
+    const added = (await overloads(connId, program)).filter((a) => !known.includes(a));
+    if (added.length === 1) now = { ...program, arguments: added[0] };
+    // The new code first, then the end of the draft: the editor would go
+    // back to the old one for a moment.
+    source = await qc.fetchQuery({
+      queryKey: programSourceKey(connId, now),
+      queryFn: () => ipc.programSource(connId, now),
+      staleTime: 0,
+    });
+  } catch {
+    // Saved but not readable (another DEFINER, a lost connection): the tab
+    // reads it again and says why.
+  }
+  const s = useStore.getState();
+  const draft = programDrafts.get(tabId)?.doc.toString();
+  const typed = draft !== undefined && draft !== shownCode(code);
+  s.setProgram(tabId, now);
+  if (!typed) s.setProgramEdit(tabId, null);
+  else if (source) s.setProgramEdit(tabId, { before: source });
+  persistWorkspace();
+}
+
+/// The arguments of the programs with this name (PG overloads).
+async function overloads(connId: number, p: ProgramRef): Promise<string[]> {
+  if (p.arguments === null) return [];
+  const all = await ipc.schemaPrograms(connId, p.schema);
+  return all.filter((x) => x.kind === p.kind && x.name === p.name).map((x) => x.arguments ?? "");
 }
 
 export function dropProgram(qc: QueryClient, connId: number, program: ProgramRef): void {
   openDdl({
     connId,
     title: t("Drop {name}?", { name: program.name }),
-    detail: transactionalDdl(dialectOf(connId))
-      ? undefined
-      : t("Its code goes with it: copy it first if you may need it again. It cannot be undone."),
+    detail: t("Its code goes with it: copy it first if you may need it again. It cannot be undone."),
     runLabel: t("Drop"),
     confirmName: program.name,
     cascade: true,

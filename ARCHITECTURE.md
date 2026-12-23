@@ -1228,10 +1228,13 @@ adds a second way of saving to learn.
   writes; where DDL is transactional (PG) inside `BEGIN`…`COMMIT`, all or nothing;
   on MySQL/MariaDB, and for `CREATE/DROP DATABASE` on PG (refused inside a
   transaction), one statement after the other, and the outcome says how many went
-  through (`rolled_back` false). Refused on read-only profiles and while the main
+  through (`rolled_back` false, unless a stored program was put back, §10). Refused on read-only profiles and while the main
   connection holds a transaction: the change would wait behind its locks, with
   nothing on screen saying why. Each generated statement is checked to stay one
-  statement: a `;` typed into a type or a default does not run a second one.
+  statement: a `;` typed into a type or a default does not run a second one. The
+  code of a stored program has `;` of its own, so there the server is what refuses a
+  second statement: PostgreSQL's extended protocol takes one, and the MySQL driver
+  prepares any text with a `;` first (`ensure_single_statement`).
 - What the editor may show per engine comes from `Capabilities` (`column_order`,
   `table_options`, `column_collation`, `schemas_in_database`, `drop_cascade`) and
   the type suggestions from `Dialect::column_types`, both sent with the engine list.
@@ -1939,7 +1942,7 @@ dialect's rules both would look like reads.
   are identified by name **and** arguments. The tree reads them once a schema is open and
   its tables have arrived (same lane), and shows a folded group only for the kinds that
   exist, **above** the tables: under thousands of them nobody would reach it. The filter
-  reads the whole server in one go, like the tables; on PostgreSQL without the system
+  reads the whole server in one go, like the tables (PostgreSQL: each open database); there without the system
   schemas, whose thousands of functions would bury the user's. Triggers belong to a table
   and are read with its Structure, outside `TableDef`: they are not part of its draft.
   MySQL and MariaDB hide without a word what the user has no privilege on, so an empty
@@ -1951,18 +1954,29 @@ dialect's rules both would look like reads.
 - **Saving a stored program** (decided 2026-12-23): the edited code goes through the same
   preview and confirmation as every structure change (`DdlRequest::ReplaceProgram`), after
   reading the server's code again: if it is no longer the one the user opened, nothing is
-  written. PostgreSQL runs `CREATE OR REPLACE` when arguments and result are the same, else
-  `DROP` + `CREATE` in one transaction, since `OR REPLACE` would leave a second function
-  next to the first. MariaDB has `CREATE OR REPLACE`, and an event has `ALTER EVENT`: one
-  statement each. MySQL has neither for the rest and its DDL commits at once, so the new
-  code is created **under a temporary name first**: a syntax error, a missing privilege or
-  the binary log's rules stop it with the old program still there. A trigger does it with
-  its table under `LOCK TABLES`, or a write in between would run both or none. If the last
-  `CREATE` still fails, `Dialect::ddl_undo` puts the old code back, and what the outcome
-  says ("nothing was changed") is read from the server, not assumed. The program is written
-  under the `sql_mode` (and an event's `time_zone`) it was created with. The name cannot
-  change there: it would leave, or drop, a program without the user having asked. A new
-  program starts from a script in an SQL tab (`Dialect::new_program`).
+  written. The name cannot change there: it would leave, or drop, a program without the
+  user having asked; it is always sent with its schema, or it would go wherever the
+  connection is. A new program starts from a script in an SQL tab (`Dialect::new_program`).
+  - **PostgreSQL**: `CREATE OR REPLACE` when arguments and result are the same and no
+    default is lost, else `DROP` + a plain `CREATE` in one transaction: with `OR REPLACE`
+    it would take the place of another function with those arguments. What the `CREATE`
+    does not say comes back after it (`ProgramSource::after`): owner, permissions and
+    comment of a function, comment and disabled state of a trigger, one by one on its
+    partitions. The `search_path` of that transaction starts from the program's schema.
+  - **MariaDB** has `CREATE OR REPLACE`, and an event has `ALTER EVENT` on both engines:
+    one statement each. `ALTER EVENT` keeps the clauses it does not find, so one the user
+    took out is written with its default.
+  - **MySQL** has neither for the rest and its DDL commits at once: the new code is created
+    **under a temporary name first**, so a syntax error, a missing privilege or the binary
+    log's rules stop it with the old program still there. A trigger does it with its table
+    under `LOCK TABLES`, or a write in between would run both or none. If a later statement
+    fails, `Dialect::ddl_undo` says how to put things back, but the session looks at the
+    server first: when the connection falls, whether the `DROP` ran is not known, and the
+    temporary one may be the last copy. "Not touched" is read there too, never assumed.
+  - The program is written under the `sql_mode`, `collation_connection` and (event)
+    `time_zone` it was created with. Not given back on MySQL: the permissions on that
+    program alone and a trigger's place (the dialog says so before), and the database's
+    default collation of the time, if it changed since.
 - **Running a stored program** (decided 2026-12-23): "Run…" writes the call in an SQL tab,
   its values as query parameters (§9.5.4), and starts it: the dialog that asks for them is
   the one every query has, with the same gates after it. A program without parameters is

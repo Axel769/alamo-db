@@ -68,7 +68,7 @@ fn create_database(d: &MyDialect, db: &DatabaseDef) -> Result<String, DdlError> 
     Ok(sql)
 }
 
-fn qualified(d: &MyDialect, schema: &str, name: &str) -> String {
+pub(crate) fn qualified(d: &MyDialect, schema: &str, name: &str) -> String {
     format!(
         "{}.{}",
         d.quote_identifier(schema),

@@ -2703,6 +2703,8 @@ struct EngineOut {
     drop_cascade: bool,
     /// Scheduled events exist (MySQL/MariaDB).
     events: bool,
+    /// Saving a program by DROP + CREATE gives back its permissions and place.
+    replace_keeps_all: bool,
     column_types: &'static [&'static str],
 }
 
@@ -2730,6 +2732,7 @@ fn engines(state: State<'_, AppState>) -> Vec<EngineOut> {
             schemas_in_database: e.capabilities.schemas_in_database,
             drop_cascade: e.capabilities.drop_cascade,
             events: e.capabilities.events,
+            replace_keeps_all: e.capabilities.replace_keeps_all,
             column_types: e.column_types,
         })
         .collect()

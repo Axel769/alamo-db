@@ -2,6 +2,7 @@
 // changed right here and saved through the confirmation with its SQL
 // (schemaActions.ts).
 import { useEffect, useRef } from "react";
+import { openSearchPanel } from "@codemirror/search";
 import { EditorView } from "@codemirror/view";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import CatalogError from "./CatalogError";
@@ -11,7 +12,7 @@ import { t } from "./i18n";
 import { IconCopy, IconPlay, IconRefresh, IconTrash } from "./icons";
 import { ipc, ProgramRef, ProgramSource } from "./ipc";
 import { useAction, withKey } from "./keymap";
-import { programDrafts, programSourceKey, programTitle } from "./programs";
+import { programDrafts, programSourceKey, programTitle, shownCode, writtenCode } from "./programs";
 import { dropProgram, runProgram, saveProgram } from "./schemaActions";
 import { useSettings } from "./settings";
 import { connById, TabUi, useStore } from "./store";
@@ -44,9 +45,19 @@ export default function ProgramTab({ tab }: { tab: TabUi }) {
   const text = () => (edited ? programDrafts.get(tab.id)?.doc.toString() : undefined) ?? base?.code ?? "";
   const save = () => {
     if (!edited || !editable || document.querySelector(".dialog-overlay, .cmdk-overlay")) return true;
-    saveProgram(qc, tab.id, text());
+    saveProgram(qc, tab.id, writtenCode(text(), base!.code));
     return true;
   };
+  const discard = () => {
+    // The program is gone from the server: what the change started from may
+    // be the last copy of its code, and it stays on screen.
+    if (source.isError || !source.data) qc.setQueryData(programSourceKey(connId, program), tab.programEdit!.before);
+    useStore.getState().setProgramEdit(tab.id, null);
+  };
+  useAction("run.refresh", () => {
+    if (connId !== null && !edited && !source.isFetching) void source.refetch();
+    return true;
+  });
   useAction("table.save", save);
   useAction("file.save", save);
   return (
@@ -63,7 +74,7 @@ export default function ProgramTab({ tab }: { tab: TabUi }) {
             <button
               className="btn small"
               title={t("Goes back to the code on the server")}
-              onClick={() => useStore.getState().setProgramEdit(tab.id, null)}
+              onClick={discard}
             >
               {t("Discard")}
             </button>
@@ -97,7 +108,7 @@ export default function ProgramTab({ tab }: { tab: TabUi }) {
         </button>
         <button
           className="btn small"
-          title={t("Read the code again")}
+          title={withKey(t("Read the code again"), "run.refresh")}
           aria-label={t("Read the code again")}
           disabled={connId === null || edited || source.isFetching}
           onClick={() => void source.refetch()}
@@ -132,10 +143,6 @@ export default function ProgramTab({ tab }: { tab: TabUi }) {
   );
 }
 
-/// As the editor holds it: code written on Windows would otherwise differ
-/// from its own text on screen.
-const lines = (code: string) => code.replace(/\r\n?/g, "\n");
-
 function CodeEditor({
   tabId,
   base,
@@ -154,16 +161,21 @@ function CodeEditor({
   const latest = useRef({ base, edited });
   latest.current = { base, edited };
   const settings = useSettings((s) => s.settings);
+  useAction("editor.search", () => {
+    if (!view.current || document.querySelector(".dialog-overlay, .cmdk-overlay")) return false;
+    openSearchPanel(view.current);
+    return true;
+  });
   // Font, keys and language are in the state: made again when they change.
   useEffect(() => {
     const now = latest.current;
     const state = codeEditorState(
-      (now.edited && programDrafts.get(tabId)) || lines(now.base.code),
+      (now.edited && programDrafts.get(tabId)) || shownCode(now.base.code),
       dialect,
       editable
         ? (state) => {
             const { base } = latest.current;
-            const same = state.doc.toString() === lines(base.code);
+            const same = state.doc.toString() === shownCode(base.code);
             const s = useStore.getState();
             const tab = s.tabs.find((x) => x.id === tabId);
             if (!tab) return;
@@ -183,7 +195,7 @@ function CodeEditor({
   // Discarded, saved or read again: the text of the server.
   useEffect(() => {
     const v = view.current;
-    const code = lines(base.code);
+    const code = shownCode(base.code);
     if (edited || !v || v.state.doc.toString() === code) return;
     v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: code } });
   }, [edited, base.code]);

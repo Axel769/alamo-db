@@ -21,6 +21,7 @@ import {
   emptyTab,
   familyWrites,
   groupDbs,
+  hasUnsaved,
   isNewTable,
   markersOf,
   openConnFor,
@@ -322,8 +323,8 @@ export function newSqlTabFromContext(): string {
   const ctx =
     s.connPage !== null
       ? { connId: s.connPage, db: s.openedDb[s.connPage] ?? null }
-      : tab?.kind === "table" && tab.table && tab.connId !== null
-        ? { connId: tab.connId, db: tab.table.schema }
+      : tab && tab.connId !== null && (tab.table ?? tab.program)
+        ? { connId: tab.connId, db: (tab.table ?? tab.program)!.schema }
         : null;
   const conn = ctx ? s.connections.find((c) => c.connId === ctx.connId) : undefined;
   if (ctx && ctx.db !== null && canSwitchDb(conn?.profile.dialect)) return newSqlTab("", false, undefined, ctx.db);
@@ -523,8 +524,9 @@ function openPreview(isSame: (t: TabUi) => boolean, make: TabMaker): string {
   }
   const existing = s.tabs.find((t) => t.preview);
   // A preview that is executing is not replaced: it would lose the
-  // execution (and the Cancel button). It is promoted and a new one opens.
-  if (existing?.running) {
+  // execution (and the Cancel button), nor one with unsaved work. It is
+  // promoted and a new one opens.
+  if (existing && (existing.running || hasUnsaved(existing))) {
     makePermanent(existing.id);
     return addNewTab(make, true);
   }

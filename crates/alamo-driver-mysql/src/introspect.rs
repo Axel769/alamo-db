@@ -292,13 +292,18 @@ pub async fn program_source(
     if p.kind == ProgramKind::Event {
         settings.push("time_zone");
     }
-    let Some(code) = text(1 + settings.len()) else {
+    let code_at = 1 + settings.len();
+    let Some(code) = text(code_at) else {
         return Ok(None);
     };
+    // The literals and variables of the body compare under it: another one is
+    // an "illegal mix of collations" when it runs, not when it is saved.
+    let collation = text(code_at + 2).map(|c| ("collation_connection".to_owned(), c));
     let settings = settings
         .into_iter()
         .enumerate()
         .filter_map(|(i, name)| Some((name.to_owned(), text(1 + i)?)))
+        .chain(collation)
         .collect();
     Ok(Some(ProgramSource {
         code,

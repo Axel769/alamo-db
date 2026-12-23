@@ -10,26 +10,22 @@
 //! `OR REPLACE`, one statement each.
 
 use alamo_core::dialect::Dialect;
-use alamo_core::program::{edited_code, placeholder_names, ProgramRef, ProgramSource};
+use alamo_core::lexer::{tokens, Token};
+use alamo_core::program::{
+    comment_line, edited_code, placeholder_names, ProgramHead, ProgramRef, ProgramSource,
+};
 use alamo_core::schema_edit::{DdlError, DdlUndo};
 use alamo_core::schema_info::ProgramKind;
 
+use crate::ddl::qualified;
 use crate::MyDialect;
 
 /// The server's limit for an identifier, in characters.
 const NAME_MAX: usize = 64;
 const TEMP_SUFFIX: &str = "_alamo_new";
 
-fn qualified(d: &MyDialect, p: &ProgramRef, name: &str) -> String {
-    format!(
-        "{}.{}",
-        d.quote_identifier(&p.schema),
-        d.quote_identifier(name)
-    )
-}
-
 pub fn drop(d: &MyDialect, p: &ProgramRef) -> String {
-    format!("DROP {} {}", p.kind.sql(), qualified(d, p, &p.name))
+    format!("DROP {} {}", p.kind.sql(), qualified(d, &p.schema, &p.name))
 }
 
 /// The statements of a replacement, and which of them leave something to
@@ -47,39 +43,42 @@ fn replacement(
     code: &str,
 ) -> Result<Replacement, DdlError> {
     let (code, head) = edited_code(p, code, true)?;
-    // The server's code names the program, and a trigger's table, without
-    // their database.
-    let mut statements = vec![format!("USE {}", d.quote_identifier(&p.schema))];
+    let name = qualified(d, &p.schema, &p.name);
+    let mut statements = Vec::new();
     let lock = p.kind == ProgramKind::Trigger && !d.mariadb;
     if lock {
         let table = p
             .table
             .as_deref()
             .ok_or_else(|| DdlError("The trigger needs its table".into()))?;
-        statements.push(format!("LOCK TABLES {} WRITE", qualified(d, p, table)));
+        statements.push(format!(
+            "LOCK TABLES {} WRITE",
+            qualified(d, &p.schema, table)
+        ));
     }
     if !before.settings.is_empty() {
-        statements.push(enter(d, before));
+        statements.push(assignments(d, before, |n| format!("@@SESSION.{n}")));
     }
     let mut temporary = None;
     if p.kind == ProgramKind::Event {
-        statements.push(head.rewrite(code, "ALTER", p.kind, None));
+        let code = keep_event_defaults(&before.code, code);
+        statements.push(head.rewrite(&code, "ALTER", p.kind, &name));
     } else if d.mariadb {
-        statements.push(head.rewrite(code, "CREATE OR REPLACE", p.kind, None));
+        statements.push(write(d, p, code, &head, "CREATE OR REPLACE", &name));
     } else {
         temporary = Some(statements.len());
         let temp = temporary_name(d, p);
         // On the line of the CREATE: the server's error counts the lines.
         statements.push(format!(
             "/* tried under a temporary name first */ {}",
-            head.rewrite(code, "CREATE", p.kind, Some(&temp))
+            write(d, p, code, &head, "CREATE", &temp)
         ));
         statements.push(drop(d, p));
-        statements.push(head.rewrite(code, "CREATE", p.kind, None));
+        statements.push(write(d, p, code, &head, "CREATE", &name));
         statements.push(format!("DROP {} {temp}", p.kind.sql()));
     }
     if !before.settings.is_empty() {
-        statements.push(leave(before, |name| format!("@alamo_{name}")));
+        statements.push(leave(before, |n| format!("@alamo_{n}")));
     }
     if lock {
         statements.push("UNLOCK TABLES".into());
@@ -90,29 +89,133 @@ fn replacement(
     })
 }
 
+/// `code` under `name`, in the program's own database whatever the one of the
+/// connection: the server writes a trigger's table without it.
+fn write(
+    d: &MyDialect,
+    p: &ProgramRef,
+    code: &str,
+    head: &ProgramHead,
+    verb: &str,
+    name: &str,
+) -> String {
+    let table = (p.kind == ProgramKind::Trigger)
+        .then(|| bare_table_at(code, head.name_span.end))
+        .flatten();
+    match table {
+        Some(at) => {
+            let schema = d.quote_identifier(&p.schema);
+            let code = format!("{}{schema}.{}", &code[..at], &code[at..]);
+            head.rewrite(&code, verb, p.kind, name)
+        }
+        None => head.rewrite(code, verb, p.kind, name),
+    }
+}
+
+/// Where the table of a trigger is written (`ON t`), if without a database.
+fn bare_table_at(code: &str, from: usize) -> Option<usize> {
+    let toks: Vec<Token> = tokens(code, true).filter(|t| t.start >= from).collect();
+    let mut i = toks.iter().position(|t| t.is_word(code, "on"))? + 1;
+    let at = toks.get(i)?.start;
+    // An unquoted name may be several tokens (`2day`), one after the other.
+    while toks
+        .get(i + 1)
+        .is_some_and(|n| n.start == toks[i].end && !n.is_symbol(code, b'.'))
+    {
+        i += 1;
+    }
+    let dot = toks.get(i + 1).is_some_and(|t| t.is_symbol(code, b'.'));
+    (!dot).then_some(at)
+}
+
+/// `ALTER EVENT` leaves alone what it does not name: a clause the user took
+/// out of the code (`DISABLE`, say) must go back to its default by name.
+fn keep_event_defaults(old: &str, new: &str) -> String {
+    let (had, has) = (event_clauses(old), event_clauses(new));
+    let mut out = new.to_owned();
+    // From the last: the places before it do not move.
+    for (i, default) in [
+        (2, "COMMENT '' "),
+        (1, "ENABLE "),
+        (0, "ON COMPLETION NOT PRESERVE "),
+    ] {
+        if had[i].is_some() && has[i].is_none() {
+            if let Some(at) = has[i + 1..].iter().flatten().next() {
+                out.insert_str(*at, default);
+            }
+        }
+    }
+    out
+}
+
+/// Where `ON COMPLETION`, the state, `COMMENT` and `DO` of an event start:
+/// the grammar has them in this order.
+fn event_clauses(code: &str) -> [Option<usize>; 4] {
+    let mut out = [None; 4];
+    let Some(head) = ProgramHead::read(code, ProgramKind::Event, true) else {
+        return out;
+    };
+    let toks: Vec<Token> = tokens(code, true)
+        .filter(|t| t.start >= head.name_span.end)
+        .collect();
+    let mut depth = 0u32;
+    for (i, t) in toks.iter().enumerate() {
+        let word = |w: &str| t.is_word(code, w);
+        if t.is_symbol(code, b'(') {
+            depth += 1;
+        } else if t.is_symbol(code, b')') {
+            depth = depth.saturating_sub(1);
+        }
+        if depth > 0 {
+            continue;
+        }
+        let clause = if word("do") {
+            3
+        } else if word("comment") {
+            2
+        } else if word("enable") || word("disable") {
+            1
+        } else if word("on")
+            && toks
+                .get(i + 1)
+                .is_some_and(|n| n.is_word(code, "completion"))
+        {
+            0
+        } else {
+            continue;
+        };
+        out[clause].get_or_insert(t.start);
+        if clause == 3 {
+            break;
+        }
+    }
+    out
+}
+
 fn temporary_name(d: &MyDialect, p: &ProgramRef) -> String {
     let kept: String = p.name.chars().take(NAME_MAX - TEMP_SUFFIX.len()).collect();
-    qualified(d, p, &format!("{kept}{TEMP_SUFFIX}"))
+    qualified(d, &p.schema, &format!("{kept}{TEMP_SUFFIX}"))
 }
 
-fn assignments(source: &ProgramSource, one: impl Fn(&str, &str) -> String) -> String {
-    let all: Vec<String> = source.settings.iter().map(|(n, v)| one(n, v)).collect();
-    format!("SET {}", all.join(", "))
-}
-
-/// The variables the program was created under, the connection's own kept
-/// aside.
-fn enter(d: &MyDialect, source: &ProgramSource) -> String {
-    assignments(source, |n, v| {
+/// The variables the program was created under, the connection's own (`own`)
+/// kept aside.
+fn assignments(d: &MyDialect, source: &ProgramSource, own: impl Fn(&str) -> String) -> String {
+    set(source, |n, v| {
         format!(
-            "@alamo_{n} = @@SESSION.{n}, SESSION {n} = {}",
+            "@alamo_{n} = {}, SESSION {n} = {}",
+            own(n),
             d.quote_string_literal(v)
         )
     })
 }
 
 fn leave(source: &ProgramSource, value: impl Fn(&str) -> String) -> String {
-    assignments(source, |n, _| format!("SESSION {n} = {}", value(n)))
+    set(source, |n, _| format!("SESSION {n} = {}", value(n)))
+}
+
+fn set(source: &ProgramSource, one: impl Fn(&str, &str) -> String) -> String {
+    let all: Vec<String> = source.settings.iter().map(|(n, v)| one(n, v)).collect();
+    format!("SET {}", all.join(", "))
 }
 
 pub fn replace(
@@ -124,43 +227,48 @@ pub fn replace(
     replacement(d, p, before, code).map(|r| r.statements)
 }
 
-/// After statement `failed` of `replace`. It may run on a new connection, if
-/// the old one is what failed: it relies on nothing set before.
+/// After statement `failed` of `replace`; `lost`: with the connection, so it
+/// may have run. It may start on a new connection: it relies on nothing set
+/// before.
 pub fn undo_replace(
     d: &MyDialect,
     p: &ProgramRef,
     before: &ProgramSource,
     code: &str,
     failed: usize,
+    lost: bool,
 ) -> DdlUndo {
     let mut undo = DdlUndo::default();
     let Ok(r) = replacement(d, p, before, code) else {
         return undo;
     };
-    if let Some(temporary) = r.temporary.filter(|t| failed > *t) {
-        // The DROP is right after the temporary one, the CREATE after it.
-        if failed == temporary + 2 {
-            undo.restore
-                .push(format!("USE {}", d.quote_identifier(&p.schema)));
+    // The variables put aside, or on a new connection its own.
+    let own = |n: &str| format!("COALESCE(@alamo_{n}, @@SESSION.{n})");
+    if let Some(temporary) = r.temporary {
+        if failed > temporary {
             if !before.settings.is_empty() {
-                undo.restore.push(assignments(before, |n, v| {
-                    format!("SESSION {n} = {}", d.quote_string_literal(v))
-                }));
+                undo.restore.push(assignments(d, before, own));
             }
-            undo.restore.push(before.code.clone());
+            undo.restore.push(match edited_code(p, &before.code, true) {
+                Ok((old, head)) => {
+                    let name = qualified(d, &p.schema, &p.name);
+                    write(d, p, old, &head, "CREATE", &name)
+                }
+                Err(_) => before.code.clone(),
+            });
         }
-        // Last: if the old code does not come back, the new one is still
-        // there under this name.
-        undo.restore.push(format!(
-            "DROP {} IF EXISTS {}",
-            p.kind.sql(),
-            temporary_name(d, p)
-        ));
+        // Refused by the server, a program with the temporary name is not
+        // ours.
+        if failed > temporary || (failed == temporary && lost) {
+            undo.cleanup.push(format!(
+                "DROP {} IF EXISTS {}",
+                p.kind.sql(),
+                temporary_name(d, p)
+            ));
+        }
     }
     if !before.settings.is_empty() {
-        undo.session.push(leave(before, |n| {
-            format!("COALESCE(@alamo_{n}, @@GLOBAL.{n})")
-        }));
+        undo.session.push(leave(before, own));
     }
     if r.statements.last().is_some_and(|s| s == "UNLOCK TABLES") {
         undo.session.push("UNLOCK TABLES".into());
@@ -200,12 +308,11 @@ pub fn call(d: &MyDialect, p: &ProgramRef, params: &[Param], ask: bool) -> Strin
             format!("{mode}{} {}", x.name, x.type_name)
         })
         .collect();
-    let mut out = format!("-- {}({})\n", p.name, signature.join(", ")).replace(['\r', '\n'], " ");
-    out.truncate(out.trim_end().len());
-    let target = qualified(d, p, &p.name);
+    let mut out = comment_line(&format!("{}({})", p.name, signature.join(", ")));
+    let target = qualified(d, &p.schema, &p.name);
     if function {
         let args: Vec<String> = names.iter().map(|n| value(n)).collect();
-        return format!("{out}\nSELECT {target}({});\n", args.join(", "));
+        return format!("{out}SELECT {target}({});\n", args.join(", "));
     }
     let mut args = Vec::new();
     let mut set = Vec::new();
@@ -228,9 +335,9 @@ pub fn call(d: &MyDialect, p: &ProgramRef, params: &[Param], ask: bool) -> Strin
         read.push(format!("@{name} AS {}", d.quote_identifier(&x.name)));
     }
     if !set.is_empty() {
-        out.push_str(&format!("\nSET {};", set.join(", ")));
+        out.push_str(&format!("SET {};\n", set.join(", ")));
     }
-    out.push_str(&format!("\nCALL {target}({});\n", args.join(", ")));
+    out.push_str(&format!("CALL {target}({});\n", args.join(", ")));
     if !read.is_empty() {
         out.push_str(&format!("SELECT {};\n", read.join(", ")));
     }
@@ -239,13 +346,7 @@ pub fn call(d: &MyDialect, p: &ProgramRef, params: &[Param], ask: bool) -> Strin
 
 /// A script that creates a new program, to complete in an SQL tab.
 pub fn template(d: &MyDialect, kind: ProgramKind, schema: &str, table: Option<&str>) -> String {
-    let named = |name: &str| {
-        format!(
-            "{}.{}",
-            d.quote_identifier(schema),
-            d.quote_identifier(name)
-        )
-    };
+    let named = |name: &str| qualified(d, schema, name);
     let body = match kind {
         ProgramKind::Procedure => format!(
             "CREATE PROCEDURE {}(IN p_id INT)\nBEGIN\n  SELECT p_id;\nEND",
@@ -301,11 +402,10 @@ mod tests {
         assert_eq!(
             sql,
             [
-                "USE `shop`",
                 "SET @alamo_sql_mode = @@SESSION.sql_mode, SESSION sql_mode = 'ANSI_QUOTES'",
                 "/* tried under a temporary name first */ CREATE PROCEDURE `shop`.`p_alamo_new`() SELECT 2",
                 "DROP PROCEDURE `shop`.`p`",
-                "CREATE PROCEDURE `p`() SELECT 2",
+                "CREATE PROCEDURE `shop`.`p`() SELECT 2",
                 "DROP PROCEDURE `shop`.`p_alamo_new`",
                 "SET SESSION sql_mode = @alamo_sql_mode",
             ]
@@ -316,24 +416,29 @@ mod tests {
     fn undo_matches_how_far_it_went() {
         let d = MyDialect::default();
         let p = program(ProgramKind::Procedure);
-        let undo = |failed| undo_replace(&d, &p, &source(OLD), NEW, failed);
+        let undo = |failed, lost| undo_replace(&d, &p, &source(OLD), NEW, failed, lost);
         let temp = "DROP PROCEDURE IF EXISTS `shop`.`p_alamo_new`";
-        // The temporary one failed: a program with that name is not ours.
-        assert!(undo(2).restore.is_empty());
-        assert_eq!(undo(3).restore, [temp]);
+        // The temporary one refused: a program with that name is not ours.
         assert_eq!(
-            undo(4).restore,
-            [
-                "USE `shop`",
-                "SET SESSION sql_mode = 'ANSI_QUOTES'",
-                OLD,
-                temp
-            ]
+            undo(1, false).cleanup.len() + undo(1, false).restore.len(),
+            0
         );
-        for failed in 1..7 {
+        // Its answer lost: it may be there.
+        assert_eq!(undo(1, true).cleanup, [temp]);
+        assert!(undo(1, true).restore.is_empty());
+        for failed in 2..6 {
+            let u = undo(failed, false);
             assert_eq!(
-                undo(failed).session,
-                ["SET SESSION sql_mode = COALESCE(@alamo_sql_mode, @@GLOBAL.sql_mode)"]
+                u.restore,
+                [
+                    "SET @alamo_sql_mode = COALESCE(@alamo_sql_mode, @@SESSION.sql_mode), SESSION sql_mode = 'ANSI_QUOTES'",
+                    "CREATE PROCEDURE `shop`.`p`() SELECT 1",
+                ]
+            );
+            assert_eq!(u.cleanup, [temp]);
+            assert_eq!(
+                u.session,
+                ["SET SESSION sql_mode = COALESCE(@alamo_sql_mode, @@SESSION.sql_mode)"]
             );
         }
     }
@@ -344,10 +449,26 @@ mod tests {
         let p = program(ProgramKind::Trigger);
         let code = "CREATE TRIGGER `p` BEFORE INSERT ON `t` FOR EACH ROW SET @a = 1";
         let sql = replace(&d, &p, &source(code), code).unwrap();
-        assert_eq!(sql[1], "LOCK TABLES `shop`.`t` WRITE");
+        assert_eq!(sql[0], "LOCK TABLES `shop`.`t` WRITE");
+        assert_eq!(
+            sql[4],
+            "CREATE TRIGGER `shop`.`p` BEFORE INSERT ON `shop`.`t` FOR EACH ROW SET @a = 1"
+        );
         assert_eq!(sql.last().unwrap(), "UNLOCK TABLES");
-        let undo = undo_replace(&d, &p, &source(code), code, 4);
+        let undo = undo_replace(&d, &p, &source(code), code, 4, false);
+        assert_eq!(undo.restore[1], sql[4]);
         assert_eq!(undo.session.last().unwrap(), "UNLOCK TABLES");
+    }
+
+    #[test]
+    fn a_table_with_its_database_stays_as_written() {
+        fn at(code: &str) -> Option<&str> {
+            bare_table_at(code, 0).map(|i| &code[i..])
+        }
+        assert_eq!(at("x ON 2day FOR"), Some("2day FOR"));
+        assert_eq!(at("x ON `a b` FOR"), Some("`a b` FOR"));
+        assert_eq!(at("x ON shop.t FOR"), None);
+        assert_eq!(at("x ON `shop` . `t` FOR"), None);
     }
 
     #[test]
@@ -358,14 +479,32 @@ mod tests {
         };
         let p = program(ProgramKind::Procedure);
         let sql = replace(&maria, &p, &source(OLD), NEW).unwrap();
-        assert_eq!(sql[2], "CREATE OR REPLACE PROCEDURE `p`() SELECT 2");
-        assert!(undo_replace(&maria, &p, &source(OLD), NEW, 2)
-            .restore
-            .is_empty());
+        assert_eq!(sql[1], "CREATE OR REPLACE PROCEDURE `shop`.`p`() SELECT 2");
+        let undo = undo_replace(&maria, &p, &source(OLD), NEW, 1, true);
+        assert!(undo.restore.is_empty() && undo.cleanup.is_empty());
+    }
+
+    #[test]
+    fn an_event_clause_taken_out_goes_back_to_its_default() {
         let e = program(ProgramKind::Event);
-        let code = "CREATE EVENT `p` ON SCHEDULE EVERY 1 DAY DO DO 1";
-        let sql = replace(&MyDialect::default(), &e, &source(code), code).unwrap();
-        assert_eq!(sql[2], "ALTER EVENT `p` ON SCHEDULE EVERY 1 DAY DO DO 1");
+        let altered = |old: &str, new: &str| {
+            let sql = replace(&MyDialect::default(), &e, &source(old), new).unwrap();
+            sql[1].clone()
+        };
+        let old = "CREATE EVENT `p` ON SCHEDULE EVERY 1 DAY ON COMPLETION PRESERVE DISABLE COMMENT 'do' DO DO 1";
+        assert_eq!(
+            altered(old, "CREATE EVENT `p` ON SCHEDULE EVERY 1 DAY DO DO 1"),
+            "ALTER EVENT `shop`.`p` ON SCHEDULE EVERY 1 DAY ON COMPLETION NOT PRESERVE ENABLE COMMENT '' DO DO 1"
+        );
+        assert_eq!(
+            altered(old, &old.replace("DISABLE ", "")),
+            "ALTER EVENT `shop`.`p` ON SCHEDULE EVERY 1 DAY ON COMPLETION PRESERVE ENABLE COMMENT 'do' DO DO 1"
+        );
+        let plain = "CREATE EVENT `p` ON SCHEDULE EVERY 1 DAY DO DO 1";
+        assert_eq!(
+            altered(plain, plain),
+            "ALTER EVENT `shop`.`p` ON SCHEDULE EVERY 1 DAY DO DO 1"
+        );
     }
 
     #[test]

@@ -3,7 +3,7 @@
 // Structure sub-tab and the tree with `openDdl`; mounted once in Studio.
 // A name to type (new database, rename) and a CASCADE choice are asked here
 // too, with the SQL following them as they change.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { BatchUpdateOut, DdlRequest, DdlSql, ErrorOut, ipc } from "./ipc";
 import { connById, useStore } from "./store";
@@ -80,6 +80,17 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
   const [phase, setPhase] = useState<"confirm" | "running" | "done">("confirm");
   const [result, setResult] = useState<BatchUpdateOut | null>(null);
   const copy = useCopy();
+
+  // The focus comes here: left in an editor behind, what is typed would
+  // change it without being seen.
+  const box = useRef<HTMLDivElement>(null);
+  const [from] = useState(() => document.activeElement);
+  useEffect(() => {
+    if (!box.current?.contains(document.activeElement)) box.current?.focus();
+    return () => {
+      if (from instanceof HTMLElement) from.focus();
+    };
+  }, [from]);
 
   const key = JSON.stringify([values, cascade]);
   useEffect(() => {
@@ -166,7 +177,7 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
   };
   return (
     <div className="dialog-overlay">
-      <div className={"dialog ddl-dialog" + (danger ? " danger" : "")} role="dialog" aria-label={ask.title}>
+      <div ref={box} tabIndex={-1} className={"dialog ddl-dialog" + (danger ? " danger" : "")} role="dialog" aria-label={ask.title}>
         <div className="ddl-head">
           {danger && (
             <span className="ddl-danger-icon" aria-hidden>
@@ -270,7 +281,9 @@ function DdlDialogBody({ ask }: { ask: DdlAsk }) {
               <div className="banner warn">
                 {t("Statement {n} of {total} failed.", { n: failed, total: n })}{" "}
                 {result.rolled_back || result.applied.length === 0
-                  ? t("Nothing was changed.")
+                  ? ask.recovery
+                    ? t("The code in use is still the one from before.")
+                    : t("Nothing was changed.")
                   : t("The {n} statements before it were applied and stay.", { n: result.applied.length })}
               </div>
             </>

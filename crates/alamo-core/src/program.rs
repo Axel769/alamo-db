@@ -36,7 +36,6 @@ pub struct ProgramSource {
 /// are, in bytes of the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramHead {
-    pub or_replace: bool,
     /// Between the verb and the kind (`DEFINER = …`, `AGGREGATE`,
     /// `CONSTRAINT`), with the blanks around.
     modifiers: Range<usize>,
@@ -55,8 +54,11 @@ impl ProgramHead {
         if !word(0, "create") {
             return None;
         }
-        let or_replace = word(1, "or") && word(2, "replace");
-        let verb = if or_replace { 2 } else { 0 };
+        let verb = if word(1, "or") && word(2, "replace") {
+            2
+        } else {
+            0
+        };
         let at = (verb + 1..toks.len()).find(|&i| {
             [
                 ProgramKind::Procedure,
@@ -84,7 +86,6 @@ impl ProgramHead {
             end = e;
         }
         Some(ProgramHead {
-            or_replace,
             modifiers: toks[verb].end..toks[at].start,
             name_span: start..end,
             schema,
@@ -92,15 +93,15 @@ impl ProgramHead {
         })
     }
 
-    /// `code` with another verb (`ALTER`, `CREATE OR REPLACE`) and, if
-    /// given, another name. `IF NOT EXISTS` goes: here the program exists.
-    pub fn rewrite(&self, code: &str, verb: &str, kind: ProgramKind, name: Option<&str>) -> String {
-        let written = &code[self.name_span.clone()];
+    /// `code` with another verb (`ALTER`, `CREATE OR REPLACE`) and `name`,
+    /// with its schema, for the one written: without a schema the program
+    /// would go wherever the connection happens to be. `IF NOT EXISTS`
+    /// goes: here the program exists.
+    pub fn rewrite(&self, code: &str, verb: &str, kind: ProgramKind, name: &str) -> String {
         format!(
-            "{verb}{}{} {}{}",
+            "{verb}{}{} {name}{}",
             &code[self.modifiers.clone()],
             kind.sql(),
-            name.unwrap_or(written),
             &code[self.name_span.end..]
         )
     }
@@ -157,20 +158,22 @@ pub fn edited_code<'a>(
             p.kind.sql()
         ))
     })?;
-    let same = |a: &str, b: &str| {
-        if mysql {
-            a.eq_ignore_ascii_case(b)
-        } else {
-            a == b
-        }
-    };
-    if !same(&head.name, &p.name) || head.schema.as_ref().is_some_and(|s| !same(s, &p.schema)) {
+    // Names of programs ignore case on MySQL; those of databases do not on
+    // every server, and another database is another program.
+    let same_name = head.name == p.name || (mysql && head.name.eq_ignore_ascii_case(&p.name));
+    if !same_name || head.schema.as_ref().is_some_and(|s| *s != p.schema) {
         return Err(DdlError(
             "The name cannot change here: create a new one with that name, then drop this one"
                 .into(),
         ));
     }
     Ok((code, head))
+}
+
+/// `text` as a comment line of a script. A quoted name may hold a line
+/// break: what follows it would run as SQL.
+pub fn comment_line(text: &str) -> String {
+    format!("-- {}\n", text.replace(['\r', '\n'], " "))
 }
 
 /// Names for the values a call asks for (`:name`, §9.5.4), one per
@@ -208,10 +211,7 @@ mod tests {
             ProgramKind::Procedure,
             true,
         );
-        assert_eq!(
-            (h.name.as_str(), h.schema, h.or_replace),
-            ("a`b", None, false)
-        );
+        assert_eq!((h.name.as_str(), h.schema), ("a`b", None));
         let h = read(
             "CREATE OR REPLACE FUNCTION public.\"Ab\"(a integer)\n RETURNS integer",
             ProgramKind::Function,
@@ -221,7 +221,6 @@ mod tests {
             (h.name.as_str(), h.schema.as_deref()),
             ("Ab", Some("public"))
         );
-        assert!(h.or_replace);
         let h = read(
             "CREATE CONSTRAINT TRIGGER Trg AFTER INSERT ON s.t",
             ProgramKind::Trigger,
@@ -244,13 +243,13 @@ mod tests {
         let code = "CREATE DEFINER=`a`@`%` EVENT IF NOT EXISTS `e` ON SCHEDULE EVERY 1 DAY DO DO 1";
         let h = read(code, ProgramKind::Event, true);
         assert_eq!(
-            h.rewrite(code, "ALTER", ProgramKind::Event, None),
-            "ALTER DEFINER=`a`@`%` EVENT `e` ON SCHEDULE EVERY 1 DAY DO DO 1"
+            h.rewrite(code, "ALTER", ProgramKind::Event, "`d`.`e`"),
+            "ALTER DEFINER=`a`@`%` EVENT `d`.`e` ON SCHEDULE EVERY 1 DAY DO DO 1"
         );
         let code = "CREATE PROCEDURE p()\nSELECT 'p'";
         let h = read(code, ProgramKind::Procedure, true);
         assert_eq!(
-            h.rewrite(code, "CREATE", ProgramKind::Procedure, Some("`d`.`tmp`")),
+            h.rewrite(code, "CREATE", ProgramKind::Procedure, "`d`.`tmp`"),
             "CREATE PROCEDURE `d`.`tmp`()\nSELECT 'p'"
         );
     }
@@ -272,7 +271,7 @@ mod tests {
         };
         let ok = |c: &str| edited_code(&p, c, true).is_ok();
         assert!(ok("CREATE PROCEDURE p() SELECT 1;\n"));
-        assert!(ok("CREATE PROCEDURE Shop.P() SELECT 1"));
+        assert!(ok("CREATE PROCEDURE shop.P() SELECT 1"));
         for bad in [
             "",
             "DROP TABLE t",
@@ -280,6 +279,7 @@ mod tests {
             "CREATE FUNCTION p() RETURNS int RETURN 1",
             "CREATE PROCEDURE q() SELECT 1",
             "CREATE PROCEDURE other.p() SELECT 1",
+            "CREATE PROCEDURE Shop.p() SELECT 1",
             "CREATE PROCEDURE",
             "CREATE PROCEDURE 'p'() SELECT 1",
         ] {

@@ -84,11 +84,11 @@ fn create_database(d: &PgDialect, db: &DatabaseDef) -> Result<String, DdlError> 
     Ok(sql)
 }
 
-fn qualified(d: &PgDialect, t: &TableDef) -> String {
+pub(crate) fn qualified(d: &PgDialect, schema: &str, name: &str) -> String {
     format!(
         "{}.{}",
-        d.quote_identifier(&t.schema),
-        d.quote_identifier(&t.name)
+        d.quote_identifier(schema),
+        d.quote_identifier(name)
     )
 }
 
@@ -164,7 +164,7 @@ fn create_index(d: &PgDialect, t: &TableDef, ix: &IndexDef) -> String {
         "CREATE {}INDEX {} ON {}{method} ({})",
         if ix.unique { "UNIQUE " } else { "" },
         d.quote_identifier(&ix.name),
-        qualified(d, t),
+        qualified(d, &t.schema, &t.name),
         names(d, &ix.columns)
     )
 }
@@ -178,7 +178,7 @@ fn comment_on(d: &PgDialect, what: &str, comment: Option<&str>) -> String {
 
 fn create_table(d: &PgDialect, t: &TableDef) -> Result<Vec<String>, DdlError> {
     validate(t)?;
-    let qt = qualified(d, t);
+    let qt = qualified(d, &t.schema, &t.name);
     let mut parts: Vec<String> = t.columns.iter().map(|c| column_def(d, c)).collect();
     if let Some(pk) = &t.primary_key {
         parts.push(primary_key(d, &pk.name, &pk.columns));
@@ -224,7 +224,7 @@ fn alter_table(d: &PgDialect, diff: &TableDiff<'_>) -> Result<Vec<String>, DdlEr
     }
     let q = |s: &str| d.quote_identifier(s);
     let before = diff.before;
-    let qt = qualified(d, before);
+    let qt = qualified(d, &before.schema, &before.name);
     let mut out = Vec::new();
 
     for ix in diff

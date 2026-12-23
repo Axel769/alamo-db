@@ -126,7 +126,8 @@ function workingSchema(): { connId: number; schema: string } | null {
   }
   const tab = s.tabs.find((x) => x.id === s.activeTabId);
   if (!tab || tab.connId === null) return null;
-  if (tab.kind === "table" && tab.table) return { connId: tab.connId, schema: tab.table.schema };
+  const shown = tab.table ?? tab.program;
+  if (shown) return { connId: tab.connId, schema: shown.schema };
   const conn = connById(s, tab.connId);
   // A SQL tab names a database, which is the schema only where databases
   // are the tree's schemas (MySQL, MariaDB).

@@ -196,8 +196,13 @@ pub enum DdlRequest {
 /// rolled back.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DdlUndo {
-    /// Puts back what was there, up to the first one that fails.
+    /// Creates again what the change dropped, up to the first one that
+    /// fails. Only if it is missing: an answer lost with the connection does
+    /// not say whether the `DROP` ran.
     pub restore: Vec<String>,
+    /// Then takes away what the change left. Only if the program is there:
+    /// until then this may be its last copy.
+    pub cleanup: Vec<String>,
     /// Then the connection as it was, each one whatever happened before.
     pub session: Vec<String>,
 }
