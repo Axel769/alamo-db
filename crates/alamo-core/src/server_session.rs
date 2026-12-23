@@ -100,3 +100,39 @@ pub struct ServerSessions {
     pub sessions: Vec<ServerSession>,
     pub seen: SessionsSeen,
 }
+
+/// One session waits for a lock another one holds, or will get first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockWait {
+    pub waiting: SessionKey,
+    /// `None` = the server does not say who.
+    pub blocking: Option<SessionKey>,
+    /// What is locked: "shop.orders (PRIMARY)".
+    pub object: Option<String>,
+    /// The lock asked for, in the server's words.
+    pub mode: Option<String>,
+}
+
+/// The permission the user lacks to read all the locks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocksUnread {
+    /// `SELECT` on `performance_schema` (MySQL 8).
+    PerformanceSchema,
+    /// `PROCESS` (MariaDB, MySQL 5.7).
+    Process,
+}
+
+impl LocksUnread {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LocksUnread::PerformanceSchema => "performance_schema",
+            LocksUnread::Process => "process",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockWaits {
+    pub waits: Vec<LockWait>,
+    pub unread: Option<LocksUnread>,
+}

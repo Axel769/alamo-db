@@ -311,7 +311,25 @@ export type ServerSessionOut = {
 
 /// `seen`: whether the user may see everybody's sessions, only their own, or
 /// everybody's without what they run.
-export type ServerSessionsOut = { sessions: ServerSessionOut[]; seen: "all" | "own_only" | "others_hidden" };
+export type ServerSessionsOut = {
+  sessions: ServerSessionOut[];
+  seen: "all" | "own_only" | "others_hidden";
+  /// Only if asked for.
+  locks: LocksOut | null;
+};
+
+export type SessionKeyOut = { id: number; started: string | null };
+
+/// `blocking` null: the server does not say who holds the lock.
+export type LockWaitOut = {
+  waiting: SessionKeyOut;
+  blocking: SessionKeyOut | null;
+  object: string | null;
+  mode: string | null;
+};
+
+/// `unread`: the permission missing to read them all.
+export type LocksOut = { waits: LockWaitOut[]; unread: "performance_schema" | "process" | null };
 
 /// What to stop, as the user saw it: `query` is compared with what the
 /// session runs now, unless `anyway`. `whole` = the connection too.
@@ -811,7 +829,7 @@ export const ipc = {
   schemaStats: (connId: number) => invoke<SchemaStatsOut[]>("schema_stats", { connId }),
   stopServerSession: (connId: number, stop: StopSession) =>
     invoke<StopSessionOut>("stop_server_session", { connId, stop }),
-  serverSessions: (connId: number) => invoke<ServerSessionsOut>("server_sessions", { connId }),
+  serverSessions: (connId: number, locks: boolean) => invoke<ServerSessionsOut>("server_sessions", { connId, locks }),
   schemaRelations: (connId: number, schema: string) =>
     invoke<RelationOut[]>("schema_relations", { connId, schema }),
   /// Names of every relation of the server in one round trip (tree

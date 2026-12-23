@@ -7872,7 +7872,7 @@ async fn sessions_when(
     let mut last = None;
     for _ in 0..50 {
         let list = s
-            .server_sessions(&own.own_sessions())
+            .server_sessions(&own.own_sessions(), false)
             .await
             .expect("sessions");
         if found(&list) {
@@ -7909,7 +7909,7 @@ async fn server_sessions_list(url: &str, sleep_sql: &str, open_txn: &[&str], clo
     assert_eq!(list.sessions.iter().filter(|s| s.own).count(), 1);
     // The connection that reads the list is not in it: of `me`, only the
     // main one.
-    let mine = me.server_sessions(&me.own_sessions()).await.unwrap();
+    let mine = me.server_sessions(&me.own_sessions(), false).await.unwrap();
     assert_eq!(mine.sessions.iter().filter(|s| s.own).count(), 1);
 
     let holder = Session::connect(url).await.expect("holder");
@@ -7951,7 +7951,7 @@ async fn server_sessions_pg() {
     let limited = Session::connect(&format!("postgres://alamo_watcher:alamo@{rest}"))
         .await
         .expect("limited connection");
-    let list = limited.server_sessions(&[]).await.expect("sessions");
+    let list = limited.server_sessions(&[], false).await.expect("sessions");
     assert_eq!(list.seen, "others_hidden");
     let hidden: Vec<_> = list
         .sessions
@@ -7995,7 +7995,7 @@ async fn server_sessions_mysql() {
     let limited = Session::connect(&format!("mysql://alamo_watcher:alamo@{server}/"))
         .await
         .expect("limited connection");
-    let list = limited.server_sessions(&[]).await.expect("sessions");
+    let list = limited.server_sessions(&[], false).await.expect("sessions");
     assert_eq!(list.seen, "own_only");
     assert!(
         list.sessions
@@ -8082,7 +8082,7 @@ async fn stop_sessions(url: &str, long_sql: &str) {
     assert_eq!(out.outcome, "done");
     wait_done(&c).await;
     for _ in 0..50 {
-        let list = me.server_sessions(&own).await.unwrap();
+        let list = me.server_sessions(&own, false).await.unwrap();
         if !list.sessions.iter().any(|x| x.id == s.id) {
             break;
         }
@@ -8182,5 +8182,130 @@ async fn stop_sessions_mysql() {
     for (out, took) in outcomes {
         assert_eq!(out.unwrap().outcome, "done");
         assert!(took < Duration::from_secs(10), "not stopped");
+    }
+}
+
+/// A transaction that changed a row, another that wants the same row, an
+/// `ALTER TABLE` behind both and a read behind the `ALTER`: who waits for whom,
+/// as `(waiting, blocking)` places in that queue.
+async fn lock_queue(url: &str, alter_sql: &str, stuck_read: &str) -> Vec<(usize, Option<usize>)> {
+    let me = Session::connect(url).await.expect("connection");
+    let mut queue = Vec::new();
+    for _ in 0..4 {
+        queue.push(Session::connect(url).await.expect("connection"));
+    }
+    run_ok(&queue[0], "BEGIN").await;
+    run_ok(&queue[0], "UPDATE alamo_locks SET v = 2 WHERE id = 1").await;
+    let mut running = Vec::new();
+    for (s, sql) in queue[1..].iter().zip([
+        "UPDATE alamo_locks SET v = 3 WHERE id = 1",
+        alter_sql,
+        stuck_read,
+    ]) {
+        let (c, emit) = collector();
+        s.execute(sql.into(), FetchOptions::default(), emit)
+            .expect("execute");
+        running.push(c);
+        // Each in its place before the next one arrives.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+    let list = me.server_sessions(&[], true).await.expect("sessions");
+    let locks = list.locks.expect("locks asked for");
+    assert_eq!(locks.unread, None);
+    let place = |id: u64| {
+        queue
+            .iter()
+            .position(|s| s.own_sessions().iter().any(|o| o.key.id == id))
+    };
+    let mut pairs: Vec<_> = locks
+        .waits
+        .iter()
+        .filter_map(|w| {
+            Some((
+                place(w.waiting.id)?,
+                w.blocking.as_ref().map(|b| place(b.id).unwrap()),
+            ))
+        })
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    assert!(
+        locks.waits.iter().any(|w| w
+            .object
+            .as_deref()
+            .is_some_and(|o| o.contains("alamo_locks"))),
+        "{locks:?}"
+    );
+    run_ok(&queue[0], "ROLLBACK").await;
+    for c in &running {
+        wait_done(c).await;
+    }
+    // Not at once: InnoDB keeps its list of locks for 100 ms.
+    let mut left = true;
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let after = me.server_sessions(&[], true).await.expect("sessions");
+        let waits = after.locks.unwrap().waits;
+        left = waits.iter().any(|w| place(w.waiting.id).is_some());
+        if !left {
+            break;
+        }
+    }
+    assert!(!left, "still waiting after the rollback");
+    pairs
+}
+
+#[tokio::test]
+async fn lock_waits_pg() {
+    let url = require_url!();
+    let admin = Session::connect(&url).await.expect("admin");
+    run_ok(
+        &admin,
+        "DROP TABLE IF EXISTS alamo_locks;
+         CREATE TABLE alamo_locks (id int PRIMARY KEY, v int);
+         INSERT INTO alamo_locks VALUES (1, 1)",
+    )
+    .await;
+    let pairs = lock_queue(
+        &url,
+        "ALTER TABLE alamo_locks ADD COLUMN x int",
+        "SELECT * FROM alamo_locks",
+    )
+    .await;
+    assert_eq!(
+        pairs,
+        [(1, Some(0)), (2, Some(0)), (2, Some(1)), (3, Some(2))]
+    );
+}
+
+#[tokio::test]
+async fn lock_waits_mysql() {
+    let url = require_mysql!();
+    let admin = Session::connect(&url).await.expect("admin");
+    run_ok(
+        &admin,
+        "DROP TABLE IF EXISTS alamo_locks;
+         CREATE TABLE alamo_locks (id INT PRIMARY KEY, v INT) ENGINE=InnoDB;
+         INSERT INTO alamo_locks VALUES (1, 1)",
+    )
+    .await;
+    let pairs = lock_queue(
+        &url,
+        "ALTER TABLE alamo_locks ENGINE=InnoDB",
+        "SELECT * FROM alamo_locks",
+    )
+    .await;
+    if admin
+        .server_version()
+        .is_some_and(|v| v.contains("MariaDB"))
+    {
+        // Without its performance_schema it says who holds a row, not who
+        // holds a table.
+        assert_eq!(pairs, [(1, Some(0)), (2, None), (3, None)]);
+    } else {
+        assert_eq!(
+            pairs,
+            [(1, Some(0)), (2, Some(0)), (2, Some(1)), (3, Some(2))]
+        );
     }
 }

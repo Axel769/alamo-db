@@ -1,7 +1,8 @@
 //! The sessions of the server (§10.1).
 
 use alamo_core::server_session::{
-    ServerSession, ServerSessions, SessionKey, SessionState, SessionsSeen, QUERY_CAP,
+    LockWait, LockWaits, ServerSession, ServerSessions, SessionKey, SessionState, SessionsSeen,
+    QUERY_CAP,
 };
 use tokio_postgres::{Client, Row};
 
@@ -70,6 +71,52 @@ pub async fn stop_session(client: &Client, key: &SessionKey, whole: bool) -> Res
         .await
         .map_err(PgError::from)?;
     Ok(row.is_some_and(|r| r.get(0)))
+}
+
+/// Who waits for whose lock. A wait for a row is a wait for the transaction
+/// that changed it: the table is then known only from the lock on the row the
+/// first in line holds.
+pub async fn lock_waits(client: &Client) -> Result<LockWaits, PgError> {
+    let sql = format!(
+        "SELECT w.pid, w.started, b.pid, b.started, l.object, l.mode
+         FROM (SELECT DISTINCT pid FROM pg_catalog.pg_locks WHERE NOT granted) p
+         JOIN (SELECT pid, {STARTED_SQL} AS started FROM pg_catalog.pg_stat_activity) w
+              ON w.pid = p.pid
+         CROSS JOIN LATERAL
+              (SELECT DISTINCT unnest(pg_catalog.pg_blocking_pids(p.pid)) AS pid) x
+         LEFT JOIN (SELECT pid, {STARTED_SQL} AS started FROM pg_catalog.pg_stat_activity) b
+              ON b.pid = x.pid
+         LEFT JOIN LATERAL
+              (SELECT max(k.relation::regclass::text)
+                          FILTER (WHERE k.database = d.oid) AS object,
+                      max(k.mode) FILTER (WHERE NOT k.granted) AS mode
+               FROM pg_catalog.pg_locks k, pg_catalog.pg_database d
+               WHERE k.pid = p.pid AND d.datname = current_database()
+                     AND (NOT k.granted OR k.locktype = 'tuple')) l ON true
+         ORDER BY w.pid, b.pid"
+    );
+    let rows = client.query(&sql, &[]).await.map_err(PgError::from)?;
+    let key = |row: &Row, i: usize| {
+        Some(SessionKey {
+            id: u64::try_from(row.get::<_, Option<i32>>(i)?).ok()?,
+            started: row.get(i + 1),
+        })
+    };
+    Ok(LockWaits {
+        waits: rows
+            .iter()
+            .filter_map(|row| {
+                Some(LockWait {
+                    waiting: key(row, 0)?,
+                    // None: a prepared transaction, which has no session.
+                    blocking: key(row, 2),
+                    object: row.get(4),
+                    mode: row.get(5),
+                })
+            })
+            .collect(),
+        unread: None,
+    })
 }
 
 fn session(row: &Row) -> ServerSession {

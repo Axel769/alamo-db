@@ -9,9 +9,22 @@ import { useCopy } from "./copy";
 import { useDragSize } from "./dragSize";
 import { t } from "./i18n";
 import { IconAlert, IconCopy, IconRefresh, IconStop } from "./icons";
-import { ipc, ServerSessionOut, ServerSessionsOut } from "./ipc";
+import { ipc, LocksOut, ServerSessionOut, ServerSessionsOut } from "./ipc";
 import { useAction, withKey } from "./keymap";
-import { clientLabel, duration, isBusy, matches, sessionKey, SessionsShow, sortSessions, stateLabel, useSessionsView } from "./serverSessions";
+import {
+  clientLabel,
+  duration,
+  isBusy,
+  lockLabel,
+  LockRow,
+  lockRows,
+  matches,
+  sessionKey,
+  SessionsShow,
+  sortSessions,
+  stateLabel,
+  useSessionsView,
+} from "./serverSessions";
 import { SessionSql } from "./SessionSql";
 import { askStopSession } from "./StopSessionDialog";
 import { connById, TabUi, useStore } from "./store";
@@ -24,9 +37,11 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
   const connId = tab.connId;
   const profile = useStore((s) => connById(s, connId)?.profile);
   const [view, setView] = useSessionsView(tab.id);
+  // Read only when looked at: on a busy server the locks are many.
+  const locks = view.show === "locks";
   const q = useQuery({
-    queryKey: ["server-sessions", connId],
-    queryFn: () => ipc.serverSessions(connId!),
+    queryKey: ["server-sessions", connId, locks],
+    queryFn: () => ipc.serverSessions(connId!, locks),
     enabled: connId !== null,
     refetchInterval: view.every > 0 ? view.every * 1000 : false,
   });
@@ -40,20 +55,22 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
 
   const all = useMemo(() => sortSessions(q.data?.sessions ?? []), [q.data]);
   const filter = view.filter.trim();
-  const shown = useMemo(
-    () => all.filter((s) => (view.show === "all" || isBusy(s)) && (filter === "" || matches(s, filter))),
-    [all, view.show, filter]
-  );
+  const rows = useMemo<Row[]>(() => {
+    const list: Row[] = locks
+      ? lockRows(all, q.data?.locks?.waits ?? [])
+      : all.filter((s) => view.show === "all" || isBusy(s)).map((s) => ({ s }));
+    return filter === "" ? list : list.filter((x) => matches(x.s, filter));
+  }, [all, locks, q.data, view.show, filter]);
   const selected = all.find((s) => sessionKey(s) === view.selected);
   const list = useRef<HTMLDivElement>(null);
 
   const move = (e: KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
     e.preventDefault();
-    if (shown.length === 0) return;
-    const at = shown.findIndex((s) => sessionKey(s) === view.selected);
-    const to = e.key === "ArrowDown" ? Math.min(shown.length - 1, at + 1) : Math.max(0, at - 1);
-    setView({ selected: sessionKey(shown[to]) });
+    if (rows.length === 0) return;
+    const at = rows.findIndex((x) => sessionKey(x.s) === view.selected);
+    const to = e.key === "ArrowDown" ? Math.min(rows.length - 1, at + 1) : Math.max(0, at - 1);
+    setView({ selected: sessionKey(rows[to].s) });
     // The one after may not be rendered yet: by its place, not its element.
     const box = list.current!;
     const row = box.querySelector<HTMLElement>(".session-row")?.offsetHeight ?? ROW_PX;
@@ -91,12 +108,13 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
         <div className="seg">
           {show("all", t("All"), t("Every session of the server"))}
           {show("busy", t("Busy"), t("Those running something or holding a transaction open"))}
+          {show("locks", t("Locks"), t("Who waits for whom"))}
         </div>
         {q.data && (
           <span className="conn-page-count">
-            {shown.length === all.length
+            {rows.length === all.length
               ? t("{n} sessions", { n: all.length })
-              : t("{n} of {tot}", { n: shown.length, tot: all.length })}
+              : t("{n} of {tot}", { n: rows.length, tot: all.length })}
           </span>
         )}
         <div className="spacer" />
@@ -123,6 +141,7 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
         </button>
       </div>
       {q.data && <SeenNote seen={q.data.seen} />}
+      {q.data?.locks && <LocksNote locks={q.data.locks} />}
       {q.isError && (
         <CatalogError
           className="program-error"
@@ -133,7 +152,7 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
         />
       )}
       {q.data ? (
-        <div className="sessions-list" role="grid" aria-label={t("Sessions")} tabIndex={0} ref={list} onKeyDown={move}>
+        <div className={"sessions-list" + (locks ? " locks" : "")} role="grid" aria-label={t("Sessions")} tabIndex={0} ref={list} onKeyDown={move}>
           <div className="session-head" role="row">
             <span role="columnheader">{t("ID")}</span>
             <span role="columnheader">{t("User")}</span>
@@ -145,20 +164,26 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
             <span role="columnheader">{t("Query")}</span>
           </div>
           <VirtualRows
-            items={shown}
-            keyOf={sessionKey}
+            items={rows}
+            keyOf={(x) => sessionKey(x.s)}
             rowHeight={ROW_PX}
-            render={(s) => (
+            render={(x) => (
               <SessionRow
-                key={sessionKey(s)}
-                s={s}
-                selected={sessionKey(s) === view.selected}
-                onSelect={() => setView({ selected: sessionKey(s) })}
+                key={sessionKey(x.s)}
+                row={x}
+                selected={sessionKey(x.s) === view.selected}
+                onSelect={() => setView({ selected: sessionKey(x.s) })}
               />
             )}
           />
-          {shown.length === 0 && (
-            <div className="hint">{all.length === 0 ? t("No other session on the server.") : t("no results")}</div>
+          {rows.length === 0 && (
+            <div className="hint">
+              {all.length === 0
+                ? t("No other session on the server.")
+                : locks && filter === ""
+                  ? t("Nobody is waiting for a lock.")
+                  : t("no results")}
+            </div>
           )}
         </div>
       ) : (
@@ -182,9 +207,31 @@ function SeenNote({ seen }: { seen: ServerSessionsOut["seen"] }) {
   );
 }
 
+/// What is missing from the picture of the locks.
+function LocksNote({ locks }: { locks: LocksOut }) {
+  const notes = [
+    locks.unread === "performance_schema" &&
+      t("Some locks are missing: to read them all your user needs the SELECT permission on performance_schema."),
+    locks.unread === "process" && t("The locks on the rows are missing: to read them your user needs the PROCESS privilege."),
+    locks.waits.some((w) => w.blocking === null) &&
+      t("Of some sessions the server does not say whom they wait for: look among the open transactions, in “Busy”."),
+  ].filter(Boolean);
+  return notes.map((n) => (
+    <div key={String(n)} className="banner neutral">
+      <IconAlert />
+      {n}
+    </div>
+  ));
+}
+
 const oneLine = (sql: string) => sql.slice(0, 300).replace(/\s+/g, " ").trim();
 
-function SessionRow({ s, selected, onSelect }: { s: ServerSessionOut; selected: boolean; onSelect: () => void }) {
+/// A row of the list; with the locks, its place in the queue too.
+type Row = { s: ServerSessionOut } | LockRow;
+
+function SessionRow({ row, selected, onSelect }: { row: Row; selected: boolean; onSelect: () => void }) {
+  const s = row.s;
+  const lock = "depth" in row ? row : null;
   const live = s.state === "active";
   return (
     <div
@@ -193,7 +240,8 @@ function SessionRow({ s, selected, onSelect }: { s: ServerSessionOut; selected: 
       aria-selected={selected}
       onClick={onSelect}
     >
-      <span role="gridcell" className="num">
+      <span role="gridcell" className="num" style={lock ? { paddingLeft: 8 + Math.min(lock.depth, 6) * 14 } : undefined}>
+        {lock && lock.depth > 0 && <span className="lock-branch">└ </span>}
         {s.id}
       </span>
       <span role="gridcell" className="session-user">
@@ -205,8 +253,9 @@ function SessionRow({ s, selected, onSelect }: { s: ServerSessionOut; selected: 
         {s.database ?? ""}
       </span>
       <span role="gridcell">
-        <span className="session-state">{stateLabel(s)}</span>
-        {s.detail && <span className="session-detail"> · {s.detail}</span>}
+        <span className="session-state">{lock ? lockLabel(lock) : stateLabel(s)}</span>
+        {!lock && s.detail && <span className="session-detail"> · {s.detail}</span>}
+        {lock?.waits.length === 0 && <span className="session-detail"> · {stateLabel(s)}</span>}
       </span>
       <span role="gridcell" className="num">
         {duration(s.seconds)}

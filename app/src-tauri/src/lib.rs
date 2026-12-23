@@ -1882,15 +1882,16 @@ async fn schema_stats(
 }
 
 /// The sessions open on the server (§10.1), with those of this app marked,
-/// of whatever profile.
+/// of whatever profile; with `locks`, also who waits for whom.
 #[tauri::command]
 async fn server_sessions(
     state: State<'_, AppState>,
     conn_id: u64,
+    locks: bool,
 ) -> Result<alamo_session::sessions::ServerSessionsOut, ErrorOut> {
     let session = state.session(conn_id).map_err(internal)?;
     session
-        .server_sessions(&own_sessions(&state))
+        .server_sessions(&own_sessions(&state), locks)
         .await
         .map_err(|e| ErrorOut::from(&*e))
 }

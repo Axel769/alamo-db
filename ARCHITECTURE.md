@@ -2050,6 +2050,22 @@ privilege would do the same with a `KILL` in the editor, seeing less.
   no server has to be recognised, and where they are missing the answer is the first refusal.
   MySQL 8 refuses the procedures too for the sessions of a system account (`SYSTEM_USER`).
 
+**Who waits for whom** ("Locks" in the tab): the sessions that wait for a lock, each under the
+one it waits for, with whoever starts the queue on top. Read only when that view is open.
+
+- **MySQL 8**: the row locks from `performance_schema.data_lock_waits`, the table ones from
+  `metadata_locks`. The second lists locks, not waits: pairing every pending lock with every one
+  held on the same table, as is often done, accuses sessions that hold nothing up. The driver
+  applies the server's compatibility rules (`locks.rs`), also between two that both wait: new
+  reads queue behind an `ALTER TABLE` that has not started yet, and it is the one to stop.
+- **MariaDB and MySQL 5.7**: the row locks from `information_schema.INNODB_LOCK_WAITS`. Who holds
+  a table is known only with `performance_schema` on, by default off in MariaDB: those sessions
+  are listed as waiting for somebody the server does not name, and the tab says so.
+- **PostgreSQL**: `pg_blocking_pids`, which knows its own rules. A wait for a row is a wait for a
+  transaction: the table is named only where the server lets it be known.
+- On one row every session waits for all those before it: a session with several blockers is
+  shown once, under the last of them to go, and at most 20,000 pairs are read.
+
 ---
 
 ## 11. Dialect divergences — summary

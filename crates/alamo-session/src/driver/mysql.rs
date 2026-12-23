@@ -12,7 +12,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
     SourceColumn, TriggerInfo,
 };
-use alamo_core::server_session::{OwnSession, ServerSessions, SessionKey};
+use alamo_core::server_session::{LockWaits, OwnSession, ServerSessions, SessionKey};
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{CertSummary, TlsInfo, TlsMode, TlsOptions};
 use alamo_core::NetOptions;
@@ -410,6 +410,15 @@ impl Connection for MyConn {
     fn server_sessions(&self) -> BoxFuture<'_, DbResult<ServerSessions>> {
         async move {
             alamo_driver_mysql::sessions::sessions(&mut self.lock().await?.conn)
+                .await
+                .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn lock_waits(&self) -> BoxFuture<'_, DbResult<LockWaits>> {
+        async move {
+            alamo_driver_mysql::locks::lock_waits(&mut self.lock().await?.conn)
                 .await
                 .map_err(boxed)
         }

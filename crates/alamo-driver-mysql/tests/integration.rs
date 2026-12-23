@@ -1032,6 +1032,8 @@ async fn transaction_time_across_time_zones() {
             holder.conn.query_drop(sql).await.expect(sql);
         }
         let mut reader = MySession::connect_plain(&url).await.expect("reader");
+        // InnoDB keeps its list of transactions for 100 ms.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         for zone in ["-07:00", "+09:00"] {
             reader
                 .conn

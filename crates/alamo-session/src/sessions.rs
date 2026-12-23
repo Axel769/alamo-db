@@ -2,7 +2,7 @@
 
 use alamo_core::error::DbError;
 use alamo_core::server_session::{
-    OwnSession, ServerSession, ServerSessions, SessionKey, SessionState,
+    LockWaits, OwnSession, ServerSession, ServerSessions, SessionKey, SessionState,
 };
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,56 @@ pub struct ServerSessionsOut {
     pub sessions: Vec<ServerSessionOut>,
     /// `all | own_only | others_hidden`.
     pub seen: &'static str,
+    /// Only if asked for.
+    pub locks: Option<LocksOut>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocksOut {
+    pub waits: Vec<LockWaitOut>,
+    /// The missing permission: `performance_schema | process`.
+    pub unread: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LockWaitOut {
+    pub waiting: SessionKeyOut,
+    pub blocking: Option<SessionKeyOut>,
+    pub object: Option<String>,
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionKeyOut {
+    pub id: u64,
+    pub started: Option<String>,
+}
+
+impl From<SessionKey> for SessionKeyOut {
+    fn from(key: SessionKey) -> Self {
+        SessionKeyOut {
+            id: key.id,
+            started: key.started,
+        }
+    }
+}
+
+impl From<LockWaits> for LocksOut {
+    fn from(locks: LockWaits) -> Self {
+        LocksOut {
+            unread: locks.unread.map(|u| u.as_str()),
+            waits: locks
+                .waits
+                .into_iter()
+                .map(|w| LockWaitOut {
+                    waiting: w.waiting.into(),
+                    blocking: w.blocking.map(Into::into),
+                    object: w.object,
+                    mode: w.mode,
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -38,11 +88,13 @@ pub struct ServerSessionOut {
 /// the list is of.
 fn sessions_out(
     list: ServerSessions,
+    locks: Option<LockWaits>,
     own: &[OwnSession],
     server: Option<&str>,
 ) -> ServerSessionsOut {
     ServerSessionsOut {
         seen: list.seen.as_str(),
+        locks: locks.map(Into::into),
         sessions: list
             .sessions
             .into_iter()
@@ -115,15 +167,23 @@ impl Session {
     }
 
     /// The sessions open on the server (§10.1). `own`: Alamo's connections,
-    /// of every profile: those on this server are marked.
+    /// of every profile: those on this server are marked. `locks`: also who
+    /// waits for whom.
     pub async fn server_sessions(
         &self,
         own: &[OwnSession],
+        locks: bool,
     ) -> Result<ServerSessionsOut, Box<DbError>> {
         let lane = self.monitor_session().await?;
+        // The locks first: whoever waits is then in the list too, unless it
+        // has just got what it wanted.
+        let locks = match locks {
+            true => Some(lane.lock_waits().await?),
+            false => None,
+        };
         let list = lane.server_sessions().await?;
         let server = lane.own_session().and_then(|o| o.server);
-        Ok(sessions_out(list, own, server.as_deref()))
+        Ok(sessions_out(list, locks, own, server.as_deref()))
     }
 
     /// Stops a query or closes a connection of the server, anybody's: the
@@ -144,7 +204,7 @@ impl Session {
             now: None,
         };
         let now = self
-            .server_sessions(own)
+            .server_sessions(own, false)
             .await?
             .sessions
             .into_iter()

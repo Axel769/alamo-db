@@ -6924,6 +6924,18 @@ button.profile-pill:hover {
   min-width: 82em;
 }
 
+/* The first column holds the place in the queue, the fifth who is waited for. */
+.sessions-list.locks :is(.session-head, .session-row) {
+  grid-template-columns:
+    9em minmax(8em, 1fr) minmax(8em, 1fr) minmax(8em, 1fr)
+    minmax(18em, 3fr) 7.5em 7.5em minmax(16em, 4fr);
+  min-width: 86em;
+}
+
+.lock-branch {
+  color: var(--cell-muted-fg);
+}
+
 .session-head {
   position: sticky;
   top: 0;

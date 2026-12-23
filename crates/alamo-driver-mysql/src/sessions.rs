@@ -103,7 +103,7 @@ pub enum StopError {
     Other(MyError),
 }
 
-fn server_errno(e: &mysql_async::Error) -> Option<u16> {
+pub(crate) fn server_errno(e: &mysql_async::Error) -> Option<u16> {
     match e {
         mysql_async::Error::Server(e) => Some(e.code),
         _ => None,
@@ -115,7 +115,7 @@ fn server_errno(e: &mysql_async::Error) -> Option<u16> {
 /// others' sessions, but without a word when it is missing.
 ///
 /// `trx_started` is in the server machine's time zone, `NOW()` in the
-/// session's.
+/// session's. InnoDB answers from a copy up to 100 ms old.
 async fn transactions(conn: &mut Conn) -> Result<Option<HashMap<u64, u64>>, MyError> {
     let rows = conn
         .query::<Row, _>(

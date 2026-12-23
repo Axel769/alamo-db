@@ -26,7 +26,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
     SourceColumn, TriggerInfo,
 };
-use alamo_core::server_session::{OwnSession, ServerSessions, SessionKey};
+use alamo_core::server_session::{LockWaits, OwnSession, ServerSessions, SessionKey};
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{TlsInfo, TlsMode, TlsOptions};
 use alamo_core::NetOptions;
@@ -266,6 +266,9 @@ pub trait Connection: Send + Sync + 'static {
 
     /// The sessions open on the server, this one excluded (§10.1).
     fn server_sessions(&self) -> BoxFuture<'_, DbResult<ServerSessions>>;
+
+    /// Who waits for whose lock among them.
+    fn lock_waits(&self) -> BoxFuture<'_, DbResult<LockWaits>>;
 
     /// Stops what session `key` of the server runs, or with `whole` closes its
     /// connection (§10.1). `false` = it no longer exists.
