@@ -27,6 +27,7 @@ Before launching "Release (alpha)": bump `version` in
 - Queries: the status bar says when the query on screen ran, to the second, next to how long it took, for SQL tabs and table tabs; the date is added if it was not today. The Script results table has a "Run at" column with the time each statement started, also in what its Copy button copies. The time is that of your computer.
 - SQL tab: F5 (or ⌘R, Ctrl+R on Windows and Linux) refreshes the result on screen. It runs again only the query that result came from, even if the cursor is elsewhere, and leaves the other results of the script alone; the old rows stay until the new ones arrive. Only queries that read data are repeated: for the others use Run. The shortcut can be changed in Settings, Shortcuts.
 - Windows: F5 and Ctrl+R no longer reload the whole window, closing the connections, when the connection page or a dialog is in front.
+- Grid: changing tab from the keyboard with the pointer over the grid no longer stops the interface with an error when the new result has fewer columns.
 
 ## [0.1.0-alpha.24] - 2026-12-17
 

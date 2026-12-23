@@ -734,6 +734,9 @@ export default function GridView({
       const memo = cellMemo.get(key);
       if (memo !== undefined) return memo;
       const meta = columns[col];
+      // Glide reads the cell under the pointer while it renders: with the
+      // pointer still and a result with fewer columns, one that is gone.
+      if (!meta) return LOADING;
       const alignRight = meta.semantic_class === "numeric" || meta.numeric_text;
       if (isExtra(row)) {
         // New row: only pending values, on a "new" (green) background.
