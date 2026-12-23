@@ -105,6 +105,56 @@ pub struct RelationInfo {
     pub comment: Option<String>,
 }
 
+/// What a stored program is in the tree. Triggers are not here: they belong
+/// to a table (`TriggerInfo`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramKind {
+    Procedure,
+    Function,
+    /// Scheduled event (MySQL/MariaDB).
+    Event,
+}
+
+impl ProgramKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProgramKind::Procedure => "procedure",
+            ProgramKind::Function => "function",
+            ProgramKind::Event => "event",
+        }
+    }
+}
+
+/// A stored program (procedure, function, event) inside a schema.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProgramInfo {
+    pub schema: String,
+    pub name: String,
+    pub kind: ProgramKind,
+    /// The arguments that tell apart programs with the same name (PG
+    /// overloads), as the server writes them. `None` where the name is enough.
+    pub arguments: Option<String>,
+    /// Return type of a function.
+    pub returns: Option<String>,
+    pub comment: Option<String>,
+}
+
+/// A trigger of a table, without its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TriggerInfo {
+    pub name: String,
+    /// `BEFORE`, `AFTER` or `INSTEAD OF`.
+    pub timing: String,
+    /// `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE`.
+    pub events: Vec<String>,
+    /// Once per row; otherwise once per statement (PG).
+    pub per_row: bool,
+    pub enabled: bool,
+    /// The function it calls, with its schema (PG). `None` where the body is
+    /// in the trigger itself.
+    pub function: Option<String>,
+}
+
 /// A result column resolved to the catalog (§4.3.1): the relation and the
 /// attribute it was read from, by name, as the SQL the app generates needs
 /// them. Only columns read straight from a table have one.

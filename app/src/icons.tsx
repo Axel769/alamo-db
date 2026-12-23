@@ -3,6 +3,7 @@
 // directly: changing set or stroke weight stays a single change.
 import {
   ArrowUpDown,
+  CalendarClock,
   ListTree,
   Check,
   ChevronDown,
@@ -38,6 +39,8 @@ import {
   Settings,
   ShieldCheck,
   Square,
+  SquareFunction,
+  SquarePlay,
   Star,
   RotateCcw,
   Save,
@@ -105,6 +108,13 @@ export const IconPlug = (p: LucideProps) => <CircleDot {...big} {...p} />;
 export const IconHistory = (p: LucideProps) => <RotateCcw {...big} {...p} />;
 export const IconUndo = (p: LucideProps) => <RotateCcw {...base} {...p} />;
 export const IconSettings = (p: LucideProps) => <Settings {...big} {...p} />;
+
+/// Icon of a stored program from its `kind` (introspection).
+export function ProgramIcon({ kind }: { kind: string }) {
+  if (kind === "procedure") return <SquarePlay {...base} />;
+  if (kind === "event") return <CalendarClock {...base} />;
+  return <SquareFunction {...base} />;
+}
 
 /// Icon of a relation from its `kind` (introspection).
 export function RelIcon({ kind }: { kind: string }) {

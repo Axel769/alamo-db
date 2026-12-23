@@ -34,7 +34,8 @@ use std::collections::HashMap;
 use alamo_core::meta::ColumnSource;
 use alamo_core::schema_edit::{DdlRequest, TableDef};
 use alamo_core::schema_info::{
-    ColumnInfo, ForeignKey, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
+    ColumnInfo, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
+    TriggerInfo,
 };
 use alamo_core::stream::FetchOptions;
 use alamo_core::tls::{TlsInfo, TlsOptions};
@@ -1184,6 +1185,23 @@ impl Session {
     /// (tree filter): no row estimates, no comments.
     pub async fn relations_all(&self) -> Result<Vec<RelationInfo>, Box<DbError>> {
         self.introspect_session().await?.relations_all().await
+    }
+
+    /// Procedures, functions and events of a schema; `None` = every schema
+    /// (tree filter).
+    pub async fn programs(&self, schema: Option<&str>) -> Result<Vec<ProgramInfo>, Box<DbError>> {
+        self.introspect_session().await?.programs(schema).await
+    }
+
+    pub async fn triggers(
+        &self,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<TriggerInfo>, Box<DbError>> {
+        self.introspect_session()
+            .await?
+            .triggers(schema, table)
+            .await
     }
 
     pub async fn columns(

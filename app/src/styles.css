@@ -707,6 +707,20 @@ body,
   padding-left: 32px;
 }
 
+.tree-node.program-group {
+  padding-left: 32px;
+}
+
+/* No star on these rows: its room, so the counts line up with the tables'. */
+.tree-node.program-group .tree-count {
+  margin-right: 23px;
+}
+
+.tree-node.program {
+  padding-left: 49px;
+  cursor: default;
+}
+
 .tree-node.col {
   padding-left: 56px;
   cursor: default;
@@ -6379,8 +6393,13 @@ button.profile-pill:hover {
   padding-left: 32px;
 }
 
-.tree-db .tree-node.rel {
+.tree-db .tree-node.rel,
+.tree-db .tree-node.program-group {
   padding-left: 44px;
+}
+
+.tree-db .tree-node.program {
+  padding-left: 61px;
 }
 
 .tree-db .tree-node.col {

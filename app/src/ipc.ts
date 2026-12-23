@@ -252,6 +252,30 @@ export type RelationOut = {
   comment: string | null;
 };
 
+export type ProgramKind = "procedure" | "function" | "event";
+
+/// A stored program. `arguments` tells apart those with the same name (PG
+/// overloads); null where the name is enough.
+export type ProgramOut = {
+  schema: string;
+  name: string;
+  kind: ProgramKind;
+  arguments: string | null;
+  returns: string | null;
+  comment: string | null;
+};
+
+/// A trigger of a table; `function` is what it calls (PG), null where the
+/// body is in the trigger.
+export type TriggerOut = {
+  name: string;
+  timing: string;
+  events: string[];
+  per_row: boolean;
+  enabled: boolean;
+  function: string | null;
+};
+
 /// Why a result set stays read-only (§4.3.1), with what the user needs to
 /// fix the query.
 export type NotEditable =
@@ -738,6 +762,12 @@ export const ipc = {
   /// filter): `estimated_rows` and `comment` are always null here.
   schemaRelationsAll: (connId: number) =>
     invoke<RelationOut[]>("schema_relations_all", { connId }),
+  /// Procedures, functions and events; `schema` null = the whole server
+  /// (tree filter).
+  schemaPrograms: (connId: number, schema: string | null) =>
+    invoke<ProgramOut[]>("schema_programs", { connId, schema }),
+  tableTriggers: (connId: number, schema: string, table: string) =>
+    invoke<TriggerOut[]>("table_triggers", { connId, schema, table }),
   schemaColumns: (connId: number, schema: string, table: string) =>
     invoke<ColumnInfoOut[]>("schema_columns", { connId, schema, table }),
   /// Foreign keys touching the table, outgoing and incoming.

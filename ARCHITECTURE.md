@@ -893,7 +893,7 @@ SQLite (not localStorage). It is an implicit expectation for this category of to
 **Decision: single bar**. Heterogeneous tabs (SQL, table, object
 editor) in the same strip, differentiated by icon.
 
-**Table tab** — contains sub-tabs: **Data / Structure / DDL / Indexes / Constraints / Triggers**.
+**Table tab** — contains sub-tabs: **Data / Structure / DDL**; indexes, foreign keys and triggers are sections of Structure.
 
 **Consequences of the single bar** (tabs pile up much faster):
 
@@ -1934,6 +1934,16 @@ dialect's rules both would look like reads.
   read on its own (`autocomplete_catalog` with the schema, same cache as the current
   database) when the text points into it, `db.` or `FROM db.t`. Never the whole server
   again: one query per database the user actually names.
+- **Stored programs** (decided 2026-12-23): procedures, functions and events are a list of
+  their own (`programs`), not relations: they have no rows, no columns and, on PostgreSQL,
+  are identified by name **and** arguments. The tree reads them once a schema is open and
+  its tables have arrived (same lane), and shows a folded group only for the kinds that
+  exist, **above** the tables: under thousands of them nobody would reach it. The filter
+  reads the whole server in one go, like the tables; on PostgreSQL without the system
+  schemas, whose thousands of functions would bury the user's. Triggers belong to a table
+  and are read with its Structure, outside `TableDef`: they are not part of its draft.
+  MySQL and MariaDB hide without a word what the user has no privilege on, so an empty
+  trigger list says "that this user can see".
 
 ---
 

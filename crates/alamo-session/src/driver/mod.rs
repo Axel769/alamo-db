@@ -22,7 +22,8 @@ use alamo_core::error::DbError;
 use alamo_core::meta::ColumnSource;
 use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
-    ColumnInfo, ConnectionBudget, ForeignKey, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
+    ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
+    SourceColumn, TriggerInfo,
 };
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{TlsInfo, TlsMode, TlsOptions};
@@ -314,6 +315,17 @@ pub trait Connection: Send + Sync + 'static {
     fn relations<'a>(&'a self, schema: &'a str) -> BoxFuture<'a, DbResult<Vec<RelationInfo>>>;
 
     fn relations_all(&self) -> BoxFuture<'_, DbResult<Vec<RelationInfo>>>;
+
+    /// Procedures, functions and events of a schema; `None` = every schema
+    /// (tree filter).
+    fn programs<'a>(&'a self, schema: Option<&'a str>)
+        -> BoxFuture<'a, DbResult<Vec<ProgramInfo>>>;
+
+    fn triggers<'a>(
+        &'a self,
+        schema: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, DbResult<Vec<TriggerInfo>>>;
 
     fn columns<'a>(
         &'a self,

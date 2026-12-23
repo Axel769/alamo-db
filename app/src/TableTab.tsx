@@ -37,7 +37,7 @@ import WhereInput, { WhereInputHandle } from "./WhereInput";
 import FilterAdd, { FilterAddHandle } from "./FilterAdd";
 import SqlPreview from "./SqlPreview";
 import SortChips from "./SortChips";
-import StructurePane, { draftChanges, StructureBar, structureKey } from "./StructurePane";
+import StructurePane, { draftChanges, StructureBar, structureKey, triggersKey } from "./StructurePane";
 import SortPanel from "./SortPanel";
 import SortMenu, { defaultSortKey } from "./SortMenu";
 import { sortAdd, sortOnly, sortRemove } from "./tableSort";
@@ -506,11 +506,13 @@ export default function TableTab({
     ["columns", connId, table.schema, table.name],
     ["ddl", connId, table.schema, table.name],
     structureKey(connId, table),
+    triggersKey(connId, table),
   ];
   const metaFetching =
     useIsFetching({ queryKey: metaKeys[0], exact: true }) +
       useIsFetching({ queryKey: metaKeys[1], exact: true }) +
-      useIsFetching({ queryKey: metaKeys[2], exact: true }) >
+      useIsFetching({ queryKey: metaKeys[2], exact: true }) +
+      useIsFetching({ queryKey: metaKeys[3], exact: true }) >
     0;
   const reloadMeta = () => {
     for (const queryKey of metaKeys) void qc.invalidateQueries({ queryKey, exact: true });

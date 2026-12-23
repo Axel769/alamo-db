@@ -8,7 +8,9 @@
 use alamo_core::schema_edit::{
     ColumnDef, DatabaseDef, DdlRequest, FkAction, Generated, IndexDef, KeyDef, TableDef,
 };
-use alamo_core::schema_info::{ColumnInfo, ForeignKey, RelationInfo, SchemaInfo, SchemaStats};
+use alamo_core::schema_info::{
+    ColumnInfo, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats, TriggerInfo,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize)]
@@ -347,6 +349,53 @@ impl From<RelationInfo> for RelationOut {
             kind: r.kind.as_str(),
             estimated_rows: r.estimated_rows,
             comment: r.comment,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProgramOut {
+    pub schema: String,
+    pub name: String,
+    /// `procedure | function | event`.
+    pub kind: &'static str,
+    pub arguments: Option<String>,
+    pub returns: Option<String>,
+    pub comment: Option<String>,
+}
+
+impl From<ProgramInfo> for ProgramOut {
+    fn from(p: ProgramInfo) -> Self {
+        ProgramOut {
+            schema: p.schema,
+            name: p.name,
+            kind: p.kind.as_str(),
+            arguments: p.arguments,
+            returns: p.returns,
+            comment: p.comment,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TriggerOut {
+    pub name: String,
+    pub timing: String,
+    pub events: Vec<String>,
+    pub per_row: bool,
+    pub enabled: bool,
+    pub function: Option<String>,
+}
+
+impl From<TriggerInfo> for TriggerOut {
+    fn from(t: TriggerInfo) -> Self {
+        TriggerOut {
+            name: t.name,
+            timing: t.timing,
+            events: t.events,
+            per_row: t.per_row,
+            enabled: t.enabled,
+            function: t.function,
         }
     }
 }

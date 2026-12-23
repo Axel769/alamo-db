@@ -8,7 +8,8 @@
 use alamo_core::dialect::Dialect;
 use alamo_core::schema_edit::{ColumnDef, FkAction, Generated, IndexDef, KeyDef, TableDef};
 use alamo_core::schema_info::{
-    ColumnInfo, ForeignKey, RelKind, RelationInfo, SchemaInfo, SchemaStats, AUTOCOMPLETE_CAP,
+    ColumnInfo, ForeignKey, ProgramInfo, ProgramKind, RelKind, RelationInfo, SchemaInfo,
+    SchemaStats, TriggerInfo, AUTOCOMPLETE_CAP,
 };
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row};
@@ -141,6 +142,97 @@ pub async fn relations_all(conn: &mut Conn) -> Result<Vec<RelationInfo>, MyError
             },
             estimated_rows: None,
             comment: None,
+        })
+        .collect())
+}
+
+/// Row of `routines`: schema, name, type, return type, comment.
+type RoutineRow = (String, String, String, Option<String>, Option<String>);
+
+/// Procedures, functions and events of a schema, or of the whole server
+/// (tree filter). The server lists only what the user may see. Two queries,
+/// not a `UNION`: the two views can have different collations.
+pub async fn programs(conn: &mut Conn, schema: Option<&str>) -> Result<Vec<ProgramInfo>, MyError> {
+    // MariaDB also lists `PACKAGE` and `PACKAGE BODY` here.
+    let routines: Vec<RoutineRow> = conn
+        .exec::<Row, _, _>(
+            "SELECT routine_schema, routine_name, routine_type,
+                    NULLIF(dtd_identifier, ''), NULLIF(routine_comment, '')
+             FROM information_schema.routines
+             WHERE routine_type IN ('PROCEDURE', 'FUNCTION')
+               AND (? IS NULL OR routine_schema = ?)
+             ORDER BY routine_schema, routine_name",
+            (schema, schema),
+        )
+        .await
+        .map_err(MyError::from)
+        .and_then(rows_as)?;
+    let events: Vec<(String, String, Option<String>)> = conn
+        .exec::<Row, _, _>(
+            "SELECT event_schema, event_name, NULLIF(event_comment, '')
+             FROM information_schema.events
+             WHERE ? IS NULL OR event_schema = ?
+             ORDER BY event_schema, event_name",
+            (schema, schema),
+        )
+        .await
+        .map_err(MyError::from)
+        .and_then(rows_as)?;
+    let routines = routines
+        .into_iter()
+        .map(|(schema, name, rtype, returns, comment)| ProgramInfo {
+            schema,
+            name,
+            kind: if rtype == "FUNCTION" {
+                ProgramKind::Function
+            } else {
+                ProgramKind::Procedure
+            },
+            arguments: None,
+            returns,
+            comment,
+        });
+    let events = events
+        .into_iter()
+        .map(|(schema, name, comment)| ProgramInfo {
+            schema,
+            name,
+            kind: ProgramKind::Event,
+            arguments: None,
+            returns: None,
+            comment,
+        });
+    Ok(routines.chain(events).collect())
+}
+
+/// Triggers of a table, in the order the server runs them. Empty also when
+/// the user lacks the `TRIGGER` privilege: the server does not say.
+pub async fn triggers(
+    conn: &mut Conn,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<TriggerInfo>, MyError> {
+    let rows: Vec<(String, String, String)> = conn
+        .exec::<Row, _, _>(
+            "SELECT trigger_name, action_timing, event_manipulation
+             FROM information_schema.triggers
+             WHERE event_object_schema = ? AND event_object_table = ?
+             ORDER BY action_timing = 'AFTER', event_manipulation, action_order",
+            (schema, table),
+        )
+        .await
+        .map_err(MyError::from)
+        .and_then(rows_as)?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, timing, events)| TriggerInfo {
+            name,
+            timing,
+            // Several events in one trigger: MariaDB 12.
+            events: events.split(',').map(|e| e.trim().to_owned()).collect(),
+            per_row: true,
+            enabled: true,
+            function: None,
         })
         .collect())
 }

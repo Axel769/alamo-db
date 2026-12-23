@@ -11,6 +11,11 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
+## Unreleased
+
+- Schema tree: procedures, functions and (MySQL, MariaDB) events of a database are listed above its tables, in folded groups with their number; a database without any shows no group. On PostgreSQL functions with the same name are told apart by their arguments. The tree filter finds them too, in every database.
+- Table tab: the Structure view lists the triggers of the table: when they run, on which changes, if they are disabled and, on PostgreSQL, the function they call.
+
 ## [0.1.0-alpha.25] - 2026-12-23
 
 - Tab bar: the right-click menu of a tab has a new order and new entries. "Close others", "Close to the left", "Close to the right" and "Close all" now act on the whole bar, on the tabs of every connection; pinned tabs and those running a query stay open. To close the tabs of one connection or one database only, right-click its name in the bar. A table tab can copy the table's name and add it to the favorites; a query tab can open a new query on the same database and, with a file, copy the file's path.

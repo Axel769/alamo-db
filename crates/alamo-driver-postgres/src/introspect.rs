@@ -5,7 +5,8 @@
 
 use alamo_core::schema_edit::{ColumnDef, FkAction, Generated, IndexDef, KeyDef, TableDef};
 use alamo_core::schema_info::{
-    ColumnInfo, ForeignKey, RelKind, RelationInfo, SchemaInfo, SchemaStats, AUTOCOMPLETE_CAP,
+    ColumnInfo, ForeignKey, ProgramInfo, ProgramKind, RelKind, RelationInfo, SchemaInfo,
+    SchemaStats, TriggerInfo, AUTOCOMPLETE_CAP,
 };
 use tokio_postgres::Client;
 
@@ -232,6 +233,100 @@ pub async fn relations_all(client: &Client) -> Result<Vec<RelationInfo>, PgError
                 estimated_rows: None,
                 comment: None,
             })
+        })
+        .collect())
+}
+
+/// Procedures and functions of a schema, or of every user schema (tree
+/// filter: the thousands of `pg_catalog` would bury the user's own).
+/// Aggregates and window functions count as functions.
+pub async fn programs(client: &Client, schema: Option<&str>) -> Result<Vec<ProgramInfo>, PgError> {
+    let rows = client
+        .query(
+            "SELECT n.nspname, p.proname, p.prokind = 'p',
+                    pg_catalog.pg_get_function_identity_arguments(p.oid),
+                    pg_catalog.pg_get_function_result(p.oid),
+                    pg_catalog.obj_description(p.oid, 'pg_proc')
+             FROM pg_catalog.pg_proc p
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE CASE WHEN $1::text IS NULL
+                        THEN n.nspname NOT IN ('pg_catalog', 'information_schema')
+                        ELSE n.nspname = $1 END
+             ORDER BY n.nspname, p.proname, 4",
+            &[&schema],
+        )
+        .await
+        .map_err(PgError::from)?;
+    Ok(rows
+        .iter()
+        .map(|r| ProgramInfo {
+            schema: r.get(0),
+            name: r.get(1),
+            kind: if r.get(2) {
+                ProgramKind::Procedure
+            } else {
+                ProgramKind::Function
+            },
+            arguments: r.get(3),
+            returns: r.get(4),
+            comment: r.get(5),
+        })
+        .collect())
+}
+
+/// Triggers of a table, in the order the server runs them (by name), without
+/// those a foreign key creates for itself.
+pub async fn triggers(
+    client: &Client,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<TriggerInfo>, PgError> {
+    let rows = client
+        .query(
+            "SELECT t.tgname, t.tgtype, t.tgenabled <> 'D',
+                    fn.nspname::text || '.' || p.proname::text
+             FROM pg_catalog.pg_trigger t
+             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+             JOIN pg_catalog.pg_namespace fn ON fn.oid = p.pronamespace
+             WHERE n.nspname = $1 AND c.relname = $2 AND NOT t.tgisinternal
+             ORDER BY t.tgname",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(PgError::from)?;
+    Ok(rows
+        .iter()
+        .map(|r| {
+            // Bits of `tgtype`, from the server's catalog/pg_trigger.h.
+            let bits: i16 = r.get(1);
+            let has = |bit: i16| bits & bit != 0;
+            let timing = if has(64) {
+                "INSTEAD OF"
+            } else if has(2) {
+                "BEFORE"
+            } else {
+                "AFTER"
+            };
+            let events = [
+                (4, "INSERT"),
+                (16, "UPDATE"),
+                (8, "DELETE"),
+                (32, "TRUNCATE"),
+            ];
+            TriggerInfo {
+                name: r.get(0),
+                timing: timing.to_owned(),
+                events: events
+                    .iter()
+                    .filter(|(bit, _)| has(*bit))
+                    .map(|(_, e)| (*e).to_owned())
+                    .collect(),
+                per_row: has(1),
+                enabled: r.get(2),
+                function: r.get(3),
+            }
         })
         .collect())
 }

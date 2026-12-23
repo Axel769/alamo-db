@@ -16,6 +16,7 @@ import { persistWorkspace, releaseTabResults } from "./tabs";
 import { DdlChip, openDdl } from "./DdlDialog";
 import { invalidateTable } from "./schemaCache";
 import { useCopy } from "./copy";
+import CatalogError from "./CatalogError";
 import { IconGrip, IconKey, IconPlus, IconTrash, IconUndo, IconX } from "./icons";
 import {
   addColumn,
@@ -43,6 +44,8 @@ import {
 /// Query key of the structure: the ⟳ of the tab and a saved change
 /// invalidate it.
 export const structureKey = (connId: number | null, table: TableRef) => ["structure", connId, table.schema, table.name];
+
+export const triggersKey = (connId: number | null, table: TableRef) => ["triggers", connId, table.schema, table.name];
 
 type Update = (fn: (d: TableDef) => TableDef) => void;
 
@@ -113,6 +116,7 @@ export default function StructurePane({ connId, tab }: { connId: number; tab: Ta
             connId={connId}
             tables={(rels.data ?? []).filter((r) => r.kind === "table").map((r) => r.name)}
           />
+          {!creating && <TriggersSection connId={connId} table={table} />}
         </div>
       </div>
       {tab.structEdit && <LiveSql connId={connId} tab={tab} />}
@@ -829,6 +833,62 @@ function ForeignKeysSection({
           <option key={n} value={n} />
         ))}
       </datalist>
+    </section>
+  );
+}
+
+/// The table's triggers, read-only and apart from the draft: they are not
+/// part of `TableDef`.
+function TriggersSection({ connId, table }: { connId: number; table: TableRef }) {
+  const q = useQuery({
+    queryKey: triggersKey(connId, table),
+    queryFn: () => ipc.tableTriggers(connId, table.schema, table.name),
+    staleTime: Infinity,
+  });
+  if (q.isError)
+    return (
+      <section className="struct-section">
+        <CatalogError
+          label={t("triggers unavailable")}
+          error={q.error}
+          retrying={q.isFetching}
+          onRetry={() => void q.refetch()}
+        />
+      </section>
+    );
+  if (!q.data) return null;
+  const calls = q.data.some((g) => g.function !== null);
+  return (
+    <section className="struct-section">
+      <SectionHead title={t("Triggers")} count={q.data.length} />
+      {q.data.length === 0 ? (
+        <div className="struct-empty">{t("No triggers that this user can see")}</div>
+      ) : (
+        <table className="struct-table">
+          <thead>
+            <tr>
+              <th scope="col">{t("Name")}</th>
+              <th scope="col">{t("When")}</th>
+              {calls && <th scope="col">{t("Function")}</th>}
+            </tr>
+          </thead>
+          <tbody>
+            {q.data.map((g) => (
+              <tr key={g.name}>
+                <td className="mono">
+                  {g.name}
+                  {!g.enabled && <span className="struct-note"> · {t("disabled")}</span>}
+                </td>
+                <td className="mono">
+                  {g.timing} {g.events.join(" OR ")}
+                  <span className="struct-note"> · {g.per_row ? "FOR EACH ROW" : "FOR EACH STATEMENT"}</span>
+                </td>
+                {calls && <td className="mono">{g.function}</td>}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </section>
   );
 }

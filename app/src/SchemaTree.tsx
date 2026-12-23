@@ -17,7 +17,7 @@ import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
 import { create } from "zustand";
 import CatalogError from "./CatalogError";
 import { t, useLang } from "./i18n";
-import { ColumnInfoOut, ipc, RelationKind, RelationOut } from "./ipc";
+import { ColumnInfoOut, ipc, ProgramKind, ProgramOut, RelationKind, RelationOut } from "./ipc";
 import { connById, ConnUi, hasDbFilter, openConnFor, profileConns, profileDatabase, rootConnId, useStore } from "./store";
 import { connForDatabase } from "./databases";
 import { makePermanent, newSqlTab, newSqlTabOn, newTableDraft, openTablePreview } from "./tabs";
@@ -45,6 +45,7 @@ import {
   IconTable,
   IconTrash,
   IconX,
+  ProgramIcon,
   RelIcon,
 } from "./icons";
 import { connColor } from "./connColor";
@@ -55,6 +56,12 @@ import { VirtualRows } from "./virtualRows";
 /// 1 px of padding each side).
 const ROW_HEIGHT = 17;
 const relKey = (r: RelationOut) => r.name;
+const programKey = (p: ProgramOut) => `${p.name}(${p.arguments ?? ""})`;
+const PROGRAM_GROUPS: { kind: ProgramKind; label: string }[] = [
+  { kind: "procedure", label: "Procedures" },
+  { kind: "function", label: "Functions" },
+  { kind: "event", label: "Events" },
+];
 
 /// "Favorites only": local preference, remembered across launches.
 const FAV_ONLY_KEY = "alamo.treeFavOnly";
@@ -89,6 +96,7 @@ type MenuTarget =
   | { kind: "database"; root: ConnUi; name: string; mine: boolean; connId: number | undefined }
   | { kind: "schema"; connId: number; name: string; system: boolean }
   | { kind: "rel"; connId: number; rel: RelationOut }
+  | { kind: "program"; connId: number; program: ProgramOut }
   /// The "+ New" button of the tree's head: what to create where one is working.
   | { kind: "new" };
 
@@ -231,7 +239,10 @@ function TreeMenu() {
         },
       },
       "sep",
-      refreshItem(() => refresh(id, ["relations", id, name])),
+      refreshItem(() => {
+        refresh(id, ["relations", id, name]);
+        refresh(id, ["programs", id, name]);
+      }),
       copyItem(name),
       "sep",
       {
@@ -242,6 +253,9 @@ function TreeMenu() {
         run: () => (inDb ? dropSchema(qc, id, name) : dropDatabase(qc, id, name)),
       }
     );
+  } else if (menu.kind === "program") {
+    head = menu.program.name;
+    items.push(copyItem(menu.program.name));
   } else {
     const { connId: id, rel } = menu;
     head = rel.name;
@@ -548,6 +562,17 @@ function DatabaseNode({
   );
 }
 
+/// The rows of a whole-server read, by schema.
+function bySchema<T extends { schema: string }>(rows: T[]): Map<string, T[]> {
+  const out = new Map<string, T[]>();
+  for (const r of rows) {
+    const list = out.get(r.schema);
+    if (list) list.push(r);
+    else out.set(r.schema, [r]);
+  }
+  return out;
+}
+
 /// Schemas of a connection (MySQL: the databases), with the system ones
 /// folded at the bottom.
 function SchemaList({
@@ -587,17 +612,15 @@ function SchemaList({
     enabled: filtering,
     staleTime: Infinity,
   });
-  const search = useMemo(() => {
-    if (!all.data) return undefined;
-    const bySchema = new Map<string, RelationOut[]>();
-    for (const r of all.data) {
-      const list = bySchema.get(r.schema);
-      if (list) list.push(r);
-      else bySchema.set(r.schema, [r]);
-    }
-    return bySchema;
-  }, [all.data]);
+  const search = useMemo(() => (all.data ? bySchema(all.data) : undefined), [all.data]);
   const searching = filtering && all.isLoading;
+  const allPrograms = useQuery({
+    queryKey: ["programs-all", connId],
+    queryFn: () => ipc.schemaPrograms(connId, null),
+    enabled: filtering,
+    staleTime: Infinity,
+  });
+  const programsOf = useMemo(() => bySchema(allPrograms.data ?? []), [allPrograms.data]);
   const EMPTY: RelationOut[] = useMemo(() => [], []);
   /// What the node searches in: the whole-server names once loaded (an
   /// empty list for a schema without tables); nothing while loading or
@@ -625,6 +648,15 @@ function SchemaList({
         <div className="tree-note nested">{t("no favorites")}</div>
       )}
       {searching && <div className="tree-note nested">{t("searching the tables…")}</div>}
+      {filtering && allPrograms.isError && (
+        <CatalogError
+          className="nested"
+          label={t("procedures and functions not searched")}
+          error={allPrograms.error}
+          retrying={allPrograms.isFetching}
+          onRetry={() => void allPrograms.refetch()}
+        />
+      )}
       {favOnly &&
         favSchemas.map((s) => (
           <SchemaNode
@@ -635,6 +667,7 @@ function SchemaList({
             filter={filter}
             searching={searching}
             searchRels={searchOf(s.name)}
+            searchPrograms={programsOf.get(s.name)}
             favs={favs}
             favOnly
           />
@@ -650,6 +683,7 @@ function SchemaList({
             filter={filter}
             searching={searching}
             searchRels={searchOf(s.name)}
+            searchPrograms={programsOf.get(s.name)}
             favs={favs}
           />
         ))}
@@ -674,6 +708,7 @@ function SchemaList({
             filter={filter}
             searching={searching}
             searchRels={searchOf(s.name)}
+            searchPrograms={programsOf.get(s.name)}
             favs={favs}
           />
         ))}
@@ -687,6 +722,7 @@ const SchemaNode = memo(function SchemaNode({
   filter,
   searching = false,
   searchRels,
+  searchPrograms,
   favs,
   favOnly = false,
   defaultOpen = false,
@@ -701,6 +737,8 @@ const SchemaNode = memo(function SchemaNode({
   /// Names of this schema's relations from the whole-server query (no
   /// estimates): searched when the full relations are not loaded.
   searchRels?: RelationOut[];
+  /// This schema's programs from the whole-server query, like `searchRels`.
+  searchPrograms?: ProgramOut[];
   favs: Favs | null;
   favOnly?: boolean;
   defaultOpen?: boolean;
@@ -723,6 +761,14 @@ const SchemaNode = memo(function SchemaNode({
     staleTime: Infinity,
   });
   const loading = rels.isLoading || (searching && rels.data === undefined);
+  // After the tables, which are what one opens a schema for: the two reads
+  // share one connection.
+  const programs = useQuery({
+    queryKey: ["programs", connId, name],
+    queryFn: () => ipc.schemaPrograms(connId, name),
+    enabled: open && !favLimited && rels.data !== undefined,
+    staleTime: Infinity,
+  });
 
   // Full rows when loaded (opened schema), else the searched names.
   const data = rels.data ?? (filtering ? searchRels : undefined);
@@ -732,8 +778,11 @@ const SchemaNode = memo(function SchemaNode({
   // matching tables. No match and nothing loading → node hidden.
   const shown =
     filtering && !selfMatch ? base?.filter((r) => r.name.toLowerCase().includes(filter)) : base;
-  if (((filtering && !selfMatch) || favLimited) && !loading && (shown?.length ?? 0) === 0)
-    return null;
+  const allPrograms = favLimited ? undefined : (programs.data ?? (filtering ? searchPrograms : undefined));
+  const byName = filtering && !selfMatch;
+  const shownPrograms = byName ? allPrograms?.filter((p) => p.name.toLowerCase().includes(filter)) : allPrograms;
+  const noPrograms = (shownPrograms?.length ?? 0) === 0;
+  if ((byName || favLimited) && !loading && (shown?.length ?? 0) === 0 && noPrograms) return null;
 
   const effOpen = open || filtering || favLimited;
   return (
@@ -752,9 +801,31 @@ const SchemaNode = memo(function SchemaNode({
         <FavStar favs={favs} schema={name} />
       </button>
       {effOpen && loading && <div className="tree-note nested">…</div>}
-      {effOpen && shown?.length === 0 && !loading && (
+      {effOpen && shown?.length === 0 && !loading && !programs.isLoading && noPrograms && (
         <div className="tree-note nested">{t("empty")}</div>
       )}
+      {effOpen && programs.isError && (
+        <CatalogError
+          className="nested"
+          label={t("procedures and functions unavailable")}
+          error={programs.error}
+          retrying={programs.isFetching}
+          onRetry={() => void programs.refetch()}
+        />
+      )}
+      {/* Above the tables: under thousands of them nobody would find these. */}
+      {effOpen &&
+        shownPrograms &&
+        PROGRAM_GROUPS.map((g) => (
+          <ProgramGroup
+            key={g.kind}
+            connId={connId}
+            kind={g.kind}
+            label={t(g.label)}
+            programs={shownPrograms}
+            forceOpen={byName}
+          />
+        ))}
       {effOpen && shown && (
         <VirtualRows
           items={shown}
@@ -766,6 +837,60 @@ const SchemaNode = memo(function SchemaNode({
     </>
   );
 });
+
+/// The procedures, functions or events of a schema, folded; nothing if it
+/// has none.
+function ProgramGroup({
+  connId,
+  kind,
+  label,
+  programs,
+  forceOpen,
+}: {
+  connId: number;
+  kind: ProgramKind;
+  label: string;
+  programs: ProgramOut[];
+  /// The filter matched names in here: they are shown.
+  forceOpen: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const items = useMemo(() => programs.filter((p) => p.kind === kind), [programs, kind]);
+  if (items.length === 0) return null;
+  const effOpen = open || forceOpen;
+  return (
+    <>
+      <button className="tree-node program-group" aria-expanded={effOpen} onClick={() => setOpen(!open)}>
+        <span className="tree-caret">{effOpen ? <IconChevronDown /> : <IconChevronRight />}</span>
+        <span className="tree-label muted">{label}</span>
+        <span className="tree-count">{items.length}</span>
+      </button>
+      {effOpen && (
+        <VirtualRows
+          items={items}
+          keyOf={programKey}
+          rowHeight={ROW_HEIGHT}
+          render={(p) => <ProgramNode key={programKey(p)} connId={connId} program={p} />}
+        />
+      )}
+    </>
+  );
+}
+
+function ProgramNode({ connId, program: p }: { connId: number; program: ProgramOut }) {
+  const signature = p.arguments === null ? p.name : `${p.name}(${p.arguments})`;
+  const title = signature + (p.returns ? ` → ${p.returns}` : "") + (p.comment ? `\n${p.comment}` : "");
+  return (
+    <div className="tree-node program" title={title} onContextMenu={(e) => openMenu(e, { kind: "program", connId, program: p })}>
+      <span className="rel-icon">
+        <ProgramIcon kind={p.kind} />
+      </span>
+      <span className="tree-label" dir="auto">
+        {signature}
+      </span>
+    </div>
+  );
+}
 
 /// Memoized: with a filter that matches thousands of tables the rows whose
 /// props did not change are not rendered again at every keystroke.

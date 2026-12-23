@@ -8,7 +8,8 @@ use alamo_core::error::DbError;
 use alamo_core::meta::ColumnSource;
 use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
-    ColumnInfo, ConnectionBudget, ForeignKey, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
+    ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
+    SourceColumn, TriggerInfo,
 };
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{TlsInfo, TlsMode, TlsOptions};
@@ -387,6 +388,31 @@ impl Connection for PgConn {
     fn relations_all(&self) -> BoxFuture<'_, DbResult<Vec<RelationInfo>>> {
         async move {
             introspect::relations_all(&self.0.client)
+                .await
+                .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn programs<'a>(
+        &'a self,
+        schema: Option<&'a str>,
+    ) -> BoxFuture<'a, DbResult<Vec<ProgramInfo>>> {
+        async move {
+            introspect::programs(&self.0.client, schema)
+                .await
+                .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn triggers<'a>(
+        &'a self,
+        schema: &'a str,
+        table: &'a str,
+    ) -> BoxFuture<'a, DbResult<Vec<TriggerInfo>>> {
+        async move {
+            introspect::triggers(&self.0.client, schema, table)
                 .await
                 .map_err(boxed)
         }

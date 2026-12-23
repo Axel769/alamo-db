@@ -1911,6 +1911,37 @@ async fn schema_relations_all(
     Ok(v.into_iter().map(Into::into).collect())
 }
 
+/// Procedures, functions and events of a schema; without `schema`, of the
+/// whole server (tree filter).
+#[tauri::command]
+async fn schema_programs(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    schema: Option<String>,
+) -> Result<Vec<alamo_session::introspect::ProgramOut>, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    let v = session
+        .programs(schema.as_deref())
+        .await
+        .map_err(|e| ErrorOut::from(&*e))?;
+    Ok(v.into_iter().map(Into::into).collect())
+}
+
+#[tauri::command]
+async fn table_triggers(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    schema: String,
+    table: String,
+) -> Result<Vec<alamo_session::introspect::TriggerOut>, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    let v = session
+        .triggers(&schema, &table)
+        .await
+        .map_err(|e| ErrorOut::from(&*e))?;
+    Ok(v.into_iter().map(Into::into).collect())
+}
+
 #[tauri::command]
 async fn schema_columns(
     state: State<'_, AppState>,
@@ -4007,6 +4038,8 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             schema_stats,
             schema_relations,
             schema_relations_all,
+            schema_programs,
+            table_triggers,
             schema_columns,
             schema_foreign_keys,
             autocomplete_catalog,

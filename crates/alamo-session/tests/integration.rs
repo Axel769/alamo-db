@@ -721,6 +721,69 @@ async fn run_setup(session: &Session, sql: &str) {
 }
 
 #[tokio::test]
+async fn programs_and_triggers_postgres() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let _list = SCHEMA_LIST.lock().await;
+    run_ok(
+        &session,
+        "DROP SCHEMA IF EXISTS prog_s CASCADE;
+         CREATE SCHEMA prog_s;
+         CREATE TABLE prog_s.t (id int PRIMARY KEY, parent int REFERENCES prog_s.t(id));
+         CREATE PROCEDURE prog_s.prog_p(a int) LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION prog_s.prog_f(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION prog_s.prog_f(a text) RETURNS text LANGUAGE sql AS 'SELECT a';
+         COMMENT ON FUNCTION prog_s.prog_f(text) IS 'the text one';
+         CREATE FUNCTION prog_s.prog_trg() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RETURN NEW; END $$;
+         CREATE TRIGGER a_row BEFORE INSERT OR UPDATE ON prog_s.t
+             FOR EACH ROW EXECUTE FUNCTION prog_s.prog_trg();
+         CREATE TRIGGER b_stmt AFTER TRUNCATE ON prog_s.t
+             FOR EACH STATEMENT EXECUTE FUNCTION prog_s.prog_trg();
+         ALTER TABLE prog_s.t DISABLE TRIGGER b_stmt",
+    )
+    .await;
+    // Overloads are told apart by their arguments.
+    let one = session.programs(Some("prog_s")).await.expect("programs");
+    let seen: Vec<_> = one
+        .iter()
+        .map(|p| {
+            (
+                p.name.as_str(),
+                p.kind.as_str(),
+                p.arguments.as_deref().unwrap_or("-"),
+            )
+        })
+        .collect();
+    assert_eq!(seen.len(), 4, "{seen:?}");
+    assert_eq!(seen[0], ("prog_f", "function", "a integer"));
+    assert_eq!(seen[1], ("prog_f", "function", "a text"));
+    assert_eq!((seen[2].0, seen[2].1), ("prog_p", "procedure"));
+    assert_eq!(seen[3], ("prog_trg", "function", ""));
+    assert_eq!(one[1].comment.as_deref(), Some("the text one"));
+    assert_eq!(one[1].returns.as_deref(), Some("text"));
+    // The whole server: the user's schemas, without the system ones.
+    let all = session.programs(None).await.expect("programs of all");
+    assert_eq!(all.iter().filter(|p| p.schema == "prog_s").count(), 4);
+    assert!(all.iter().all(|p| p.schema != "pg_catalog"));
+
+    // The internal triggers of the foreign key are not listed.
+    let trg = session.triggers("prog_s", "t").await.expect("triggers");
+    assert_eq!(trg.len(), 2, "{trg:?}");
+    assert_eq!(
+        (trg[0].name.as_str(), trg[0].timing.as_str()),
+        ("a_row", "BEFORE")
+    );
+    assert_eq!(trg[0].events, ["INSERT", "UPDATE"]);
+    assert!(trg[0].per_row && trg[0].enabled);
+    assert_eq!(trg[0].function.as_deref(), Some("prog_s.prog_trg"));
+    assert_eq!(trg[1].timing, "AFTER");
+    assert_eq!(trg[1].events, ["TRUNCATE"]);
+    assert!(!trg[1].per_row && !trg[1].enabled);
+    run_ok(&session, "DROP SCHEMA prog_s CASCADE").await;
+}
+
+#[tokio::test]
 async fn foreign_keys_postgres() {
     let url = require_url!();
     let session = Session::connect(&url).await.expect("connection");
@@ -2869,6 +2932,77 @@ async fn schema_stats_mysql() {
     // Empty database: zero tables, unknown size — not an error.
     let bench = stats.iter().find(|s| s.name == "alamo_bench").unwrap();
     assert!(!bench.is_system);
+}
+
+/// Name and kind of the programs whose name starts with `prefix`.
+fn programs_named(
+    programs: &[alamo_core::schema_info::ProgramInfo],
+    prefix: &str,
+) -> Vec<(String, &'static str)> {
+    programs
+        .iter()
+        .filter(|p| p.name.starts_with(prefix))
+        .map(|p| (p.name.clone(), p.kind.as_str()))
+        .collect()
+}
+
+#[tokio::test]
+async fn programs_and_triggers_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    let clean = [
+        "DROP TABLE IF EXISTS prog_t",
+        "DROP PROCEDURE IF EXISTS prog_p",
+        "DROP FUNCTION IF EXISTS prog_f",
+        "DROP EVENT IF EXISTS prog_e",
+    ];
+    for sql in clean.into_iter().chain([
+        "CREATE TABLE prog_t (id int PRIMARY KEY, n int)",
+        "CREATE PROCEDURE prog_p(IN a int) COMMENT 'does a thing' SELECT a",
+        "CREATE FUNCTION prog_f(a int) RETURNS int DETERMINISTIC RETURN a + 1",
+        "CREATE EVENT prog_e ON SCHEDULE EVERY 1 DAY DISABLE DO DO 1",
+        "CREATE TRIGGER prog_after AFTER INSERT ON prog_t FOR EACH ROW SET @x = 1",
+        "CREATE TRIGGER prog_before BEFORE UPDATE ON prog_t FOR EACH ROW SET NEW.n = 1",
+    ]) {
+        run_ok(&session, sql).await;
+    }
+    let want = [
+        ("prog_f".to_owned(), "function"),
+        ("prog_p".to_owned(), "procedure"),
+        ("prog_e".to_owned(), "event"),
+    ];
+    let one = session
+        .programs(Some("alamo_bench"))
+        .await
+        .expect("programs");
+    assert_eq!(programs_named(&one, "prog_"), want);
+    let p = one.iter().find(|p| p.name == "prog_p").unwrap();
+    assert_eq!(p.comment.as_deref(), Some("does a thing"));
+    let f = one.iter().find(|p| p.name == "prog_f").unwrap();
+    assert!(f.returns.as_deref().unwrap().starts_with("int"), "{f:?}");
+    let all = session.programs(None).await.expect("programs of all");
+    assert_eq!(programs_named(&all, "prog_"), want);
+    let none = session.programs(Some("mysql")).await.expect("programs");
+    assert!(programs_named(&none, "prog_").is_empty());
+
+    let trg = session
+        .triggers("alamo_bench", "prog_t")
+        .await
+        .expect("triggers");
+    let seen: Vec<_> = trg
+        .iter()
+        .map(|t| (t.name.as_str(), t.timing.as_str(), t.events.join(",")))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("prog_before", "BEFORE", "UPDATE".to_owned()),
+            ("prog_after", "AFTER", "INSERT".to_owned()),
+        ]
+    );
+    for sql in clean {
+        run_ok(&session, sql).await;
+    }
 }
 
 #[tokio::test]
