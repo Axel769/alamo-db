@@ -14,6 +14,7 @@ import { withMarkers } from "./dbSlots";
 import { connForDatabase, openDatabaseList, openDatabasePageOn } from "./databases";
 import {
   activeTab,
+  connById,
   ConnUi,
   connFamily,
   emptyTab,
@@ -21,6 +22,7 @@ import {
   groupDbs,
   isNewTable,
   markersOf,
+  openConnFor,
   placeTab,
   profileConns,
   profileDatabase,
@@ -272,8 +274,13 @@ export function newSqlTab(initialSql = "", preview = false, title?: string, db?:
 /// Database marker of the tab bar: the connection page on that database, as
 /// if entered from the list.
 export function openDatabasePage(connId: number, db: string): void {
-  // PG (§3.3): the database has a connection of its own. If it cannot be
-  // opened, the list of the server's databases says why on a double click.
+  // PG (§3.3): the database has a connection of its own, and the marker
+  // stands for its schemas, not for the one its page was left in. If it
+  // cannot be opened, the list of the server's databases says why on a
+  // double click.
+  const s = useStore.getState();
+  const own = connById(s, connId)?.oneDbPerConn ? openConnFor(s.connections, connId, db) : undefined;
+  if (own !== undefined) s.setOpenedDb(own, null);
   void openDatabasePageOn(connId, db).catch(() => openDatabaseList(connId));
 }
 
