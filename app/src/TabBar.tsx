@@ -364,6 +364,7 @@ export default function TabBar() {
                 name={db}
                 short={g.short.get(db)}
                 style={style}
+                prod={profile?.is_production === true}
                 tabs={onDb}
                 active={front && pageDb === db}
                 onOpen={() => (conn ? openDatabasePage(conn.connId, db) : activateTab(onDb[0].id))}
@@ -416,6 +417,7 @@ export default function TabBar() {
                     tab={tab}
                     style={style}
                     context={subs[i]}
+                    prod={profile?.is_production === true}
                     active={pageRoot === null && tab.id === active}
                     place={firstSlot + i}
                     width={frozen?.[firstSlot + i]}
@@ -582,6 +584,7 @@ function DbMarker({
   name,
   short,
   style,
+  prod,
   tabs,
   active,
   onOpen,
@@ -592,6 +595,8 @@ function DbMarker({
   /// The part of the name that tells it apart in its group.
   short: string | undefined;
   style: CSSProperties;
+  /// On a production connection: red when in front (§9.7).
+  prod: boolean;
   /// The database's tabs; none = it is there because it was opened.
   tabs: TabUi[];
   /// Its page is in front.
@@ -603,7 +608,7 @@ function DbMarker({
   const canClose = closableMarker(tabs);
   return (
     <div
-      className={"tab-db" + (active ? " active" : "")}
+      className={"tab-db" + (prod ? " prod" : "") + (active ? " active" : "")}
       style={style}
       onContextMenu={onMenu}
     >
@@ -797,6 +802,7 @@ function Tab({
   tab,
   active,
   context,
+  prod,
   style,
   place,
   width,
@@ -812,6 +818,8 @@ function Tab({
   /// Database/schema of the tab, for the tooltip (the marker before the run
   /// shows it, maybe shortened).
   context: string;
+  /// On a production connection: red when in front (§9.7).
+  prod: boolean;
   style: CSSProperties;
   /// Place in the bar from the left: the first ones have a shortcut, in the
   /// tooltip.
@@ -838,6 +846,7 @@ function Tab({
       data-tab-id={tab.id}
       className={
         "tab" +
+        (prod ? " prod" : "") +
         (active ? " active" : "") +
         (short ? " short" : "") +
         (tab.preview ? " preview" : "") +

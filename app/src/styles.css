@@ -5871,7 +5871,9 @@ button.profile-pill:hover {
 
 /* Red on the connection's colour would not read: on production the fill is
    red and the text is not. */
-.tab-group.prod.active {
+.tab.prod.active,
+.tab-group.prod.active,
+.tab-db.prod.active {
   background: color-mix(in oklab, var(--cell-prod) 48%, var(--cell-panel-bg));
 }
 
