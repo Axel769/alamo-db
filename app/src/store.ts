@@ -11,7 +11,7 @@ import { create } from "zustand";
 import {
   BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableDef, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
-import { inBarOrder, slotOf } from "./dbSlots";
+import { barOrder, distinctDbs, emptyDbs, slotOf, withMarkers } from "./dbSlots";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
 import { dropCache } from "./rowCache";
@@ -448,9 +448,12 @@ type Store = {
   /// entered, on that database's connection. Absent = the server's list.
   enteredDb: Record<number, string>;
   /// By profile's connection: databases opened on its page and not closed
-  /// since. Each has its marker in the tab bar, with or without tabs
-  /// (`dbSlots.ts` for its place).
+  /// since. Each has its marker in the tab bar, with or without tabs.
   openDbs: Record<number, string[]>;
+  /// By profile's connection: its databases, with tabs or opened, in the
+  /// order the bar has them. It gives a marker without tabs its place
+  /// (`dbSlots.ts`); kept up to date by the subscription below the store.
+  dbOrder: Record<number, string[]>;
   /// MRU order, most recent first (§9.5): tab ids, and the connection
   /// pages (`pageMru`) that were in front, so closing a tab goes back to
   /// the page it was opened from. Ctrl+Tab skips the pages.
@@ -644,17 +647,23 @@ export function groupDbs(root: ConnUi, tabs: TabUi[]): string[] {
 }
 
 /// Index in `tabs` for the first tab of database `db`.
-function newBlockAt(s: Pick<Store, "connections" | "openDbs">, tabs: TabUi[], tab: TabUi, db: string): number {
+function newBlockAt(s: Pick<Store, "connections" | "dbOrder">, tabs: TabUi[], tab: TabUi, db: string): number {
   const rootId = rootConnId(s.connections, tab.connId);
   const root = s.connections.find((c) => c.connId === rootId);
   if (!root) return tabs.length;
-  const next = tabs.filter((t) => tabGroup(t) === tabGroup(tab))[slotOf(db, groupDbs(root, tabs), s.openDbs[root.connId] ?? [])];
+  const next = tabs.filter((t) => tabGroup(t) === tabGroup(tab))[slotOf(db, groupDbs(root, tabs), s.dbOrder[root.connId] ?? [])];
   return next ? tabs.indexOf(next) : tabs.length;
 }
 
-/// `openDbs` with that of `root` in bar order, and `add` in it.
-function withOpenDbs(s: Pick<Store, "openDbs">, root: ConnUi, tabs: TabUi[], add?: string): Record<number, string[]> {
-  return { ...s.openDbs, [root.connId]: inBarOrder(groupDbs(root, tabs), s.openDbs[root.connId] ?? [], add) };
+/// The databases of a profile's connection open without tabs, by slot.
+export function markersOf(s: Pick<Store, "tabs" | "openDbs" | "dbOrder">, root: ConnUi): Map<number, string[]> {
+  return emptyDbs(groupDbs(root, s.tabs), s.openDbs[root.connId] ?? [], s.dbOrder[root.connId] ?? []);
+}
+
+/// `openDbs` with `db` opened on the page of connection `rootId`.
+function withOpenDb(s: Pick<Store, "openDbs">, rootId: number, db: string): Record<number, string[]> {
+  const opened = s.openDbs[rootId] ?? [];
+  return opened.includes(db) ? s.openDbs : { ...s.openDbs, [rootId]: [...opened, db] };
 }
 
 /// Bar with `tab` added (§9.5): inside its connection's group, in the block
@@ -663,7 +672,7 @@ function withOpenDbs(s: Pick<Store, "openDbs">, root: ConnUi, tabs: TabUi[], add
 /// starts a block where its marker is, or at the end of the group. No other
 /// open tab moves.
 export function placeTab(
-  s: Pick<Store, "connections" | "groupOrder" | "openDbs">,
+  s: Pick<Store, "connections" | "groupOrder" | "dbOrder">,
   tabs: TabUi[],
   tab: TabUi
 ): { tabs: TabUi[]; groupOrder: number[] } {
@@ -773,6 +782,7 @@ export const useStore = create<Store>((set, get) => ({
   openedDb: {},
   enteredDb: {},
   openDbs: {},
+  dbOrder: {},
   mru: [],
   nextTabId: 1,
 
@@ -941,7 +951,7 @@ export const useStore = create<Store>((set, get) => ({
       return {
         openedDb: withEntry(s.openedDb, connId, name),
         // On PG this is a schema: the bar has the databases.
-        ...(name !== null && !conn.oneDbPerConn ? { openDbs: withOpenDbs(s, conn, s.tabs, name) } : {}),
+        ...(name !== null && !conn.oneDbPerConn ? { openDbs: withOpenDb(s, connId, name) } : {}),
       };
     }),
 
@@ -958,7 +968,7 @@ export const useStore = create<Store>((set, get) => ({
     const page = pageConn({ connections: s.connections, enteredDb }, rootId);
     set({
       enteredDb,
-      ...(db !== null ? { openDbs: withOpenDbs(s, root, s.tabs, db) } : {}),
+      ...(db !== null ? { openDbs: withOpenDb(s, rootId, db) } : {}),
       ...(front ? { connPage: page, activeConnId: page } : {}),
     });
   },
@@ -1156,7 +1166,14 @@ export const useStore = create<Store>((set, get) => ({
       tabs.splice(at, 0, from);
       const moved = regroup(tabs, s.groupOrder);
       const root = profileConns(s.connections).find((c) => c.profile.id === tabGroup(from));
-      return { tabs: moved, ...(root ? { openDbs: withOpenDbs(s, root, moved) } : {}) };
+      if (!root) return { tabs: moved };
+      // Only the dragged tab moves: the markers without tabs stay where they
+      // are, not after the database that preceded them.
+      const dbs = groupDbs(root, s.tabs);
+      const own = s.tabs.filter((t) => tabGroup(t) === root.profile.id).map((t, i) => ({ id: t.id, db: dbs[i] }));
+      const bar = withMarkers(own, markersOf(s, root), (db) => ({ id: "", db })).filter((x) => x.id !== id);
+      bar.splice(bar.findIndex((x) => x.id === target) + (side === "after" ? 1 : 0), 0, own.find((x) => x.id === id)!);
+      return { tabs: moved, dbOrder: { ...s.dbOrder, [root.connId]: distinctDbs(bar.map((x) => x.db)) } };
     }),
   setPinned: (id, pinned) =>
     set((s) => ({
@@ -1489,6 +1506,19 @@ export const useStore = create<Store>((set, get) => ({
     }
   },
 }));
+
+// `dbOrder` follows every change of the tabs and of the open databases: a
+// database that loses its last tab still knows what it stood next to.
+useStore.subscribe((s, prev) => {
+  if (s.tabs === prev.tabs && s.openDbs === prev.openDbs && s.connections === prev.connections) return;
+  const dbOrder = Object.fromEntries(
+    profileConns(s.connections).map((c) => [
+      c.connId,
+      barOrder(groupDbs(c, s.tabs), s.openDbs[c.connId] ?? [], s.dbOrder[c.connId] ?? []),
+    ])
+  );
+  if (JSON.stringify(dbOrder) !== JSON.stringify(s.dbOrder)) useStore.setState({ dbOrder });
+});
 
 /// Last database used per profile (MySQL): on reconnection one restarts
 /// from there instead of from "no database". Local preference, like the theme.

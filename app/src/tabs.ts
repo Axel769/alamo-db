@@ -10,7 +10,7 @@ import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
 import { ipc, normalizeTableQuery, ParamValue, TableDef, TableQuery } from "./ipc";
 import { dropCache } from "./rowCache";
-import { emptyDbs } from "./dbSlots";
+import { withMarkers } from "./dbSlots";
 import { connForDatabase, openDatabaseList, openDatabasePageOn } from "./databases";
 import {
   activeTab,
@@ -20,6 +20,7 @@ import {
   familyWrites,
   groupDbs,
   isNewTable,
+  markersOf,
   placeTab,
   profileConns,
   profileDatabase,
@@ -601,9 +602,7 @@ function barItems(): { id: string; gid: number; free: boolean }[] {
     const items = own.map((t) => ({ id: t.id, gid, free: !t.pinned && !t.running }));
     const root = profileConns(s.connections).find((c) => c.profile.id === gid);
     if (!root) return items;
-    const empty = emptyDbs(groupDbs(root, own), s.openDbs[root.connId] ?? []);
-    const at = (i: number) => (empty.get(i) ?? []).map((db) => ({ id: databaseId(root.connId, db), gid, free: true }));
-    return [...items.flatMap((item, i) => [...at(i), item]), ...at(items.length)];
+    return withMarkers(items, markersOf(s, root), (db) => ({ id: databaseId(root.connId, db), gid, free: true }));
   });
 }
 

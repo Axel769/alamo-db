@@ -157,6 +157,7 @@ export default function TabBar() {
   const openedDb = useStore((s) => s.openedDb);
   const enteredDb = useStore((s) => s.enteredDb);
   const openDbs = useStore((s) => s.openDbs);
+  const dbOrder = useStore((s) => s.dbOrder);
   // Same query key as the connections panel: the profile name (and colour)
   // is needed for the disconnected groups too.
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: ipc.profilesList });
@@ -178,7 +179,8 @@ export default function TabBar() {
       const pageDb = g.conn ? pageDatabase({ openedDb, enteredDb }, g.conn) : null;
       const opened = (g.conn && openDbs[g.conn.connId]) ?? [];
       const front = g.conn !== undefined && g.conn.connId === pageRoot;
-      return { ...g, profile, subs, pageDb, front, empty: emptyDbs(subs, opened), short: shortNames([...subs, ...opened]) };
+      const empty = emptyDbs(subs, opened, (g.conn && dbOrder[g.conn.connId]) ?? []);
+      return { ...g, profile, subs, pageDb, front, empty, short: shortNames([...subs, ...opened]) };
     });
   const frontDb = groups.find((g) => g.front)?.pageDb ?? null;
   // Database of every tab, for the ▾ list: two "gt_events" on different

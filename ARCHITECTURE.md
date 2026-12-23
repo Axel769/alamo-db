@@ -940,7 +940,9 @@ editor) in the same strip, differentiated by icon.
   with no tab, and keeps it until it is closed (×, or a menu entry that closes several things):
   one provisional marker per connection, replaced by the next as for the preview tab, was tried
   and dropped the same day, because the database being compared with another vanished. A marker
-  without tabs stays where it was opened (`dbSlots.ts`), and its first tab opens there. What
+  without tabs stays where it was (`dbSlots.ts`), and its first tab opens there: for this the
+  store remembers the order of all the databases in the bar (`dbOrder`), apart from which ones
+  are open. Derived from the open ones alone, a marker jumped when another was clicked. What
   a connection's page has open lives in the store (`openedDb`, `enteredDb`): bar and page read
   the same state.
 
