@@ -11,6 +11,7 @@ import { create } from "zustand";
 import {
   BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableDef, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
+import { inBarOrder, slotOf } from "./dbSlots";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
 import { dropCache } from "./rowCache";
@@ -192,6 +193,16 @@ export function hasDbFilter(conn: ConnUi): boolean {
 /// The profile's connection a connection belongs to (itself for a profile's).
 export function rootConnId(conns: ConnUi[], connId: number | null): number | null {
   return conns.find((c) => c.connId === connId)?.parent ?? connId;
+}
+
+/// Connection already open on `db` for the profile's connection `rootId`,
+/// if any.
+export function openConnFor(conns: ConnUi[], rootId: number, db: string): number | undefined {
+  return conns.find(
+    (c) =>
+      (c.connId === rootId && profileDatabase(c) === db) ||
+      (c.parent === rootId && c.profile.database === db)
+  )?.connId;
 }
 
 /// Next pages of the table tab (the grid asks for them on reaching the
@@ -421,9 +432,18 @@ type Store = {
   /// tab: it is not a tab — it has no editor, results nor persistence — but
   /// in the bar it lives on the group label. `null` = the tab is shown.
   connPage: number | null;
-  /// Bumped when something outside the page (the tab bar's database
-  /// marker) sets the database it shows: the mounted page re-reads it.
-  connPageNav: number;
+  /// What each connection's page has open: a database on MySQL, a schema on
+  /// PG. Absent = the list of them. It outlives the page, which unmounts when
+  /// a tab is activated: coming back one finds the tables one started from,
+  /// and a new SQL tab opened from the page is born on that database.
+  openedDb: Record<number, string>;
+  /// PG (§3.3), by profile's connection: the server's database the page has
+  /// entered, on that database's connection. Absent = the server's list.
+  enteredDb: Record<number, string>;
+  /// By profile's connection: databases opened on its page and not closed
+  /// since. Each has its marker in the tab bar, with or without tabs
+  /// (`dbSlots.ts` for its place).
+  openDbs: Record<number, string[]>;
   /// MRU order, most recent first (§9.5): tab ids, and the connection
   /// pages (`pageMru`) that were in front, so closing a tab goes back to
   /// the page it was opened from. Ctrl+Tab skips the pages.
@@ -447,10 +467,19 @@ type Store = {
   /// Updates the transaction state from the backend (§9.7).
   setTxnState: (connId: number, st: TxnState) => void;
   setConnectError: (err: ErrorOut | null) => void;
-  /// Shows the page of an open connection (which becomes the current one).
-  /// `nav`: the caller has just set the database it shows (bumps
-  /// `connPageNav`, the mounted page re-reads it).
-  openConnPage: (connId: number, nav?: boolean) => void;
+  /// Shows the page of an open connection (which becomes the current one),
+  /// at the level it was left at.
+  openConnPage: (connId: number) => void;
+  /// Database (PG: schema) the page of this connection has open; `null` =
+  /// back to the list. Remembered per profile.
+  setOpenedDb: (connId: number, name: string | null) => void;
+  /// The same one level up, for the profile's connection `rootId`: the
+  /// database its marker in the tab bar stands for (`pageDatabase`). PG: its
+  /// connection must be open already.
+  setPageDb: (rootId: number, db: string | null) => void;
+  /// Closes a database opened on the page: its marker goes, unless it has
+  /// tabs, and a page that was on it goes back to the list.
+  forgetDb: (rootId: number, db: string) => void;
   hydrate: (tabs: TabUi[], activeTabId: string, nextTabId: number) => void;
   addTab: (tab: TabUi) => void;
   activateTab: (id: string) => void;
@@ -517,18 +546,20 @@ type Store = {
 
 let nextPinId = 1;
 
-/// Database (or schema) opened in each connection's page: the page unmounts
-/// when a tab is activated, but coming back one must find the table list
-/// one started from; and a new SQL tab opened from the page is born on that
-/// database. In memory only, outside the reactive store.
-export const openedDbByConn = new Map<number, string>();
+/// Database the page of a profile's connection is on, `null` when it shows
+/// the list of databases: which of the two is selected in the tab bar.
+export function pageDatabase(s: Pick<Store, "openedDb" | "enteredDb">, root: ConnUi): string | null {
+  return (root.oneDbPerConn ? s.enteredDb : s.openedDb)[root.connId] ?? null;
+}
 
-/// PG (§3.3): profile's connections whose page shows the schemas of their
-/// own database instead of the server's databases (the user entered it).
-/// The page of another database's connection always shows its schemas.
-export const pgDbEntered = new Set<number>();
+/// Connection the page of a profile's connection is on: on PG that of the
+/// database entered.
+function pageConn(s: Pick<Store, "connections" | "enteredDb">, rootId: number): number {
+  const db = s.enteredDb[rootId];
+  return (db !== undefined ? openConnFor(s.connections, rootId, db) : undefined) ?? rootId;
+}
 
-/// The same, remembered per profile across startups: on reconnecting, the
+/// `openedDb`, remembered per profile across startups: on reconnecting, the
 /// page restarts from the database that was being looked at. Local
 /// preference, like `alamo.lastDb`.
 const OPENED_DB_KEY = "alamo.openedDb";
@@ -547,7 +578,7 @@ export function savedOpenedDb(profileId: number): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
-export function rememberOpenedDb(profileId: number, name: string | null): void {
+function rememberOpenedDb(profileId: number, name: string | null): void {
   try {
     const m = openedDbMap();
     if (name === null) delete m[String(profileId)];
@@ -559,7 +590,7 @@ export function rememberOpenedDb(profileId: number, name: string | null): void {
 }
 
 /// Filter of the connection page, per level (database list or tables of a
-/// database): survives the tab switch like `openedDbByConn`. Key:
+/// database): survives the tab switch like `openedDb`. Key:
 /// `pageFilterKey`.
 export const pageFilterByConn = new Map<string, string>();
 
@@ -599,12 +630,33 @@ function regroup(tabs: TabUi[], groupOrder: number[]): TabUi[] {
   return order.flatMap((k) => by.get(k) ?? []);
 }
 
+/// Databases of the tabs of a profile's connection, in bar order.
+export function groupDbs(root: ConnUi, tabs: TabUi[]): string[] {
+  const switchDb = canSwitchDb(root.profile.dialect);
+  return tabs.filter((t) => tabGroup(t) === root.profile.id).map((t) => tabDatabase(t, switchDb, root.currentDb));
+}
+
+/// Index in `tabs` for the first tab of database `db`.
+function newBlockAt(s: Pick<Store, "connections" | "openDbs">, tabs: TabUi[], tab: TabUi, db: string): number {
+  const rootId = rootConnId(s.connections, tab.connId);
+  const root = s.connections.find((c) => c.connId === rootId);
+  if (!root) return tabs.length;
+  const next = tabs.filter((t) => tabGroup(t) === tabGroup(tab))[slotOf(db, groupDbs(root, tabs), s.openDbs[root.connId] ?? [])];
+  return next ? tabs.indexOf(next) : tabs.length;
+}
+
+/// `openDbs` with that of `root` in bar order, and `add` in it.
+function withOpenDbs(s: Pick<Store, "openDbs">, root: ConnUi, tabs: TabUi[], add?: string): Record<number, string[]> {
+  return { ...s.openDbs, [root.connId]: inBarOrder(groupDbs(root, tabs), s.openDbs[root.connId] ?? [], add) };
+}
+
 /// Bar with `tab` added (§9.5): inside its connection's group, in the block
 /// of its database — an SQL tab after the block's last SQL tab or at its
 /// start, a table after the block's last tab. A database without tabs
-/// starts a block at the end of the group. No other open tab moves.
+/// starts a block where its marker is, or at the end of the group. No other
+/// open tab moves.
 export function placeTab(
-  s: Pick<Store, "connections" | "groupOrder">,
+  s: Pick<Store, "connections" | "groupOrder" | "openDbs">,
   tabs: TabUi[],
   tab: TabUi
 ): { tabs: TabUi[]; groupOrder: number[] } {
@@ -620,7 +672,7 @@ export function placeTab(
   const sql = block.filter((i) => tabs[i].kind === "sql");
   const at =
     block.length === 0
-      ? tabs.length
+      ? newBlockAt(s, tabs, tab, db)
       : tab.kind === "sql"
         ? sql.length > 0
           ? sql[sql.length - 1] + 1
@@ -671,8 +723,18 @@ function touchMru(mru: string[], id: string): string[] {
   return [id, ...mru.filter((x) => x !== id)];
 }
 
-/// MRU entry of a connection page: tab ids are numbers, no clash.
-const pageMru = (connId: number) => `page:${connId}`;
+/// MRU entry of the page of a profile's connection, whatever it shows: tab
+/// ids are numbers, no clash.
+const pageMru = (rootId: number) => `page:${rootId}`;
+
+/// Copies of a per-connection record: without some keys, or with one set
+/// (`null` removes it).
+function without<T>(record: Record<number, T>, gone: (key: number) => boolean): Record<number, T> {
+  return Object.fromEntries(Object.entries(record).filter(([k]) => !gone(Number(k))));
+}
+function withEntry(record: Record<number, string>, key: number, value: string | null): Record<number, string> {
+  return value === null ? without(record, (k) => k === key) : { ...record, [key]: value };
+}
 
 // invoke/channel race: events travel on a channel separate from the
 // `invoke` response, so for instantaneous queries (e.g. immediate error)
@@ -701,7 +763,9 @@ export const useStore = create<Store>((set, get) => ({
   groupOrder: [],
   activeTabId: "",
   connPage: null,
-  connPageNav: 0,
+  openedDb: {},
+  enteredDb: {},
+  openDbs: {},
   mru: [],
   nextTabId: 1,
 
@@ -751,8 +815,17 @@ export const useStore = create<Store>((set, get) => ({
       dropEffective(gone);
       const connections = s.connections.filter((c) => !gone.has(c.connId));
       const roots = profileConns(connections);
+      const closed = s.connections.find((c) => c.connId === connId);
       return {
         connections,
+        openedDb: without(s.openedDb, (id) => gone.has(id)),
+        openDbs: without(s.openDbs, (id) => gone.has(id)),
+        // Another database of a PG server closed on its own (dropped): the
+        // page is not on it any more.
+        enteredDb: without(
+          s.enteredDb,
+          (id) => gone.has(id) || (id === closed?.parent && s.enteredDb[id] === closed.profile.database)
+        ),
         // A profile without tabs leaves the bar with its connection.
         groupOrder: liveGroups(s.groupOrder, connections, s.tabs),
         connPage: s.connPage !== null && gone.has(s.connPage) ? null : s.connPage,
@@ -842,17 +915,53 @@ export const useStore = create<Store>((set, get) => ({
 
   setConnectError: (err) => set({ connectError: err }),
 
-  openConnPage: (connId, nav = false) =>
-    set((s) =>
-      s.connections.some((c) => c.connId === connId)
-        ? {
-            connPage: connId,
-            activeConnId: connId,
-            mru: touchMru(s.mru, pageMru(connId)),
-            ...(nav ? { connPageNav: s.connPageNav + 1 } : {}),
-          }
-        : {}
-    ),
+  openConnPage: (connId) =>
+    set((s) => {
+      if (!s.connections.some((c) => c.connId === connId)) return {};
+      const rootId = rootConnId(s.connections, connId) ?? connId;
+      const page = pageConn(s, rootId);
+      return { connPage: page, activeConnId: page, mru: touchMru(s.mru, pageMru(rootId)) };
+    }),
+
+  setOpenedDb: (connId, name) =>
+    set((s) => {
+      const conn = s.connections.find((c) => c.connId === connId);
+      if (!conn) return {};
+      // Remembered only for the profile's own database: the schemas of the
+      // server's others do not exist there (§3.3).
+      if (conn.profile.id !== null && conn.parent === null) rememberOpenedDb(conn.profile.id, name);
+      return {
+        openedDb: withEntry(s.openedDb, connId, name),
+        // On PG this is a schema: the bar has the databases.
+        ...(name !== null && !conn.oneDbPerConn ? { openDbs: withOpenDbs(s, conn, s.tabs, name) } : {}),
+      };
+    }),
+
+  setPageDb: (rootId, db) => {
+    const s = get();
+    const root = s.connections.find((c) => c.connId === rootId);
+    if (!root?.oneDbPerConn) {
+      s.setOpenedDb(rootId, db);
+      return;
+    }
+    const enteredDb = withEntry(s.enteredDb, rootId, db);
+    // The page in front follows: each database has its own connection.
+    const front = s.connPage !== null && rootConnId(s.connections, s.connPage) === rootId;
+    const page = pageConn({ connections: s.connections, enteredDb }, rootId);
+    set({
+      enteredDb,
+      ...(db !== null ? { openDbs: withOpenDbs(s, root, s.tabs, db) } : {}),
+      ...(front ? { connPage: page, activeConnId: page } : {}),
+    });
+  },
+
+  forgetDb: (rootId, db) => {
+    const s = get();
+    const root = s.connections.find((c) => c.connId === rootId);
+    if (!root) return;
+    set({ openDbs: { ...s.openDbs, [rootId]: (s.openDbs[rootId] ?? []).filter((d) => d !== db) } });
+    if (pageDatabase(s, root) === db) s.setPageDb(rootId, null);
+  },
 
   hydrate: (tabs, activeTabId, nextTabId) =>
     set({
@@ -906,9 +1015,9 @@ export const useStore = create<Store>((set, get) => ({
       const activeTabId = mru.find((x) => tabs.some((t) => t.id === x)) ?? tabs[0]?.id ?? "";
       const back = mru.find((x) => x === activeTabId || s.connections.some((c) => x === pageMru(c.connId)));
       const page = s.connPage === null ? s.connections.find((c) => back === pageMru(c.connId)) : undefined;
-      return page
-        ? { tabs, mru, groupOrder, activeTabId, connPage: page.connId, activeConnId: page.connId }
-        : { tabs, mru, groupOrder, activeTabId };
+      if (!page) return { tabs, mru, groupOrder, activeTabId };
+      const connPage = pageConn(s, page.connId);
+      return { tabs, mru, groupOrder, activeTabId, connPage, activeConnId: connPage };
     }),
 
   makePermanent: (id) =>
@@ -1037,7 +1146,9 @@ export const useStore = create<Store>((set, get) => ({
       const tabs = s.tabs.filter((t) => t.id !== id);
       const at = tabs.findIndex((t) => t.id === target) + (side === "after" ? 1 : 0);
       tabs.splice(at, 0, from);
-      return { tabs: regroup(tabs, s.groupOrder) };
+      const moved = regroup(tabs, s.groupOrder);
+      const root = profileConns(s.connections).find((c) => c.profile.id === tabGroup(from));
+      return { tabs: moved, ...(root ? { openDbs: withOpenDbs(s, root, moved) } : {}) };
     }),
   setPinned: (id, pinned) =>
     set((s) => ({

@@ -1,19 +1,10 @@
-// The other databases of a PostgreSQL server (§3.3): each one on a
+// The databases of a connection: its page on one of them or on their list,
+// and the other databases of a PostgreSQL server (§3.3), each one on a
 // connection of its own, opened the first time it is used and kept as a
 // child of the profile's connection.
 import { ipc } from "./ipc";
 import { setEffective } from "./settings";
-import { ConnUi, pgDbEntered, profileDatabase, useStore } from "./store";
-
-/// Connection already open on `db` for the profile's connection `rootId`,
-/// if any.
-export function openConnFor(conns: ConnUi[], rootId: number, db: string): number | undefined {
-  return conns.find(
-    (c) =>
-      (c.connId === rootId && profileDatabase(c) === db) ||
-      (c.parent === rootId && c.profile.database === db)
-  )?.connId;
-}
+import { openConnFor, rootConnId, useStore } from "./store";
 
 /// Connection on `db` for the profile's connection `rootId`: the open one,
 /// or a new one added to the store.
@@ -39,10 +30,22 @@ export async function connForDatabase(rootId: number, db: string): Promise<numbe
   return out.conn_id;
 }
 
-/// Connection page on database `db` of the profile's connection `rootId`:
-/// its schemas, on its connection.
+/// Connection page on database `db` of the profile's connection `rootId`,
+/// what its marker in the tab bar selects: its tables; on PG its schemas, on
+/// its connection.
 export async function openDatabasePageOn(rootId: number, db: string): Promise<void> {
-  const id = await connForDatabase(rootId, db);
-  if (id === rootId) pgDbEntered.add(rootId);
-  useStore.getState().openConnPage(id, true);
+  const conn = useStore.getState().connections.find((c) => c.connId === rootId);
+  if (conn?.oneDbPerConn) await connForDatabase(rootId, db);
+  const s = useStore.getState();
+  s.setPageDb(rootId, db);
+  s.openConnPage(rootId);
+}
+
+/// Connection page on the list of its databases, what the connection's label
+/// in the tab bar selects. `connId`: any connection of the profile.
+export function openDatabaseList(connId: number): void {
+  const s = useStore.getState();
+  const rootId = rootConnId(s.connections, connId) ?? connId;
+  s.setPageDb(rootId, null);
+  s.openConnPage(rootId);
 }

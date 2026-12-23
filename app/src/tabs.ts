@@ -10,18 +10,19 @@ import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
 import { ipc, normalizeTableQuery, ParamValue, TableDef, TableQuery } from "./ipc";
 import { dropCache } from "./rowCache";
-import { connForDatabase, openDatabasePageOn } from "./databases";
+import { emptyDbs } from "./dbSlots";
+import { connForDatabase, openDatabaseList, openDatabasePageOn } from "./databases";
 import {
   activeTab,
   ConnUi,
   connFamily,
   emptyTab,
   familyWrites,
+  groupDbs,
   isNewTable,
-  openedDbByConn,
   placeTab,
+  profileConns,
   profileDatabase,
-  rememberOpenedDb,
   tabGroup,
   TableRef,
   TabFile,
@@ -267,20 +268,12 @@ export function newSqlTab(initialSql = "", preview = false, title?: string, db?:
   return id;
 }
 
-/// Database marker of the tab bar: the connection page opened on that
-/// database's (schema's) tables, as if entered from its list.
+/// Database marker of the tab bar: the connection page on that database, as
+/// if entered from the list.
 export function openDatabasePage(connId: number, db: string): void {
-  const conn = useStore.getState().connections.find((c) => c.connId === connId);
-  if (!conn) return;
   // PG (§3.3): the database has a connection of its own. If it cannot be
-  // opened, the page of the server's databases says why on a double click.
-  if (conn.oneDbPerConn) {
-    void openDatabasePageOn(connId, db).catch(() => useStore.getState().openConnPage(connId));
-    return;
-  }
-  openedDbByConn.set(connId, db);
-  if (conn.profile.id !== null) rememberOpenedDb(conn.profile.id, db);
-  useStore.getState().openConnPage(connId, true);
+  // opened, the list of the server's databases says why on a double click.
+  void openDatabasePageOn(connId, db).catch(() => openDatabaseList(connId));
 }
 
 /// "New query" from the menu of a tab or of a database marker: a SQL tab on
@@ -311,7 +304,7 @@ export function newSqlTabFromContext(): string {
   // there (if any), not the table tab underneath.
   const ctx =
     s.connPage !== null
-      ? { connId: s.connPage, db: openedDbByConn.get(s.connPage) ?? null }
+      ? { connId: s.connPage, db: s.openedDb[s.connPage] ?? null }
       : tab?.kind === "table" && tab.table && tab.connId !== null
         ? { connId: tab.connId, db: tab.table.schema }
         : null;
@@ -551,10 +544,12 @@ export function moveTab(id: string, target: string, side: "before" | "after"): v
 }
 
 /// Closes the tabs after the Save / Discard / Cancel question, if any has
-/// unsaved grid edits or an unsaved file. Cancel = none of them closes.
-export async function closeTabsGuarded(ids: string[]): Promise<void> {
-  if (ids.length === 0 || !(await guardUnsaved(ids, true))) return;
+/// unsaved grid edits or an unsaved file. Cancel = none of them closes, and
+/// `false`.
+export async function closeTabsGuarded(ids: string[]): Promise<boolean> {
+  if (ids.length > 0 && !(await guardUnsaved(ids, true))) return false;
   for (const id of ids) closeTab(id);
+  return true;
 }
 
 /// Of these tabs, the ones a closing command for several tabs may close:
@@ -564,53 +559,99 @@ export function closable(tabs: TabUi[]): string[] {
   return tabs.filter((t) => !t.pinned && !t.running).map((t) => t.id);
 }
 
+/// A database of the bar, as a thing to close beside the tabs: tab ids are
+/// numbers, no clash.
+const DB_ID = /^db:(\d+):(.*)$/s;
+export function databaseId(rootId: number, db: string): string {
+  return `db:${rootId}:${db}`;
+}
+
+/// Closing of several things at once, from a menu or from the × of a
+/// database: tabs and databases (`databaseId`). The databases it leaves
+/// without tabs close too; closing the last tab by its own × does not.
+export async function closeSeveral(ids: string[]): Promise<void> {
+  const s = useStore.getState();
+  const dbs = new Map<string, [number, string]>();
+  const tabIds: string[] = [];
+  for (const id of ids) {
+    const m = DB_ID.exec(id);
+    if (m) dbs.set(id, [Number(m[1]), m[2]]);
+    else tabIds.push(id);
+  }
+  for (const root of profileConns(s.connections)) {
+    const own = s.tabs.filter((t) => tabGroup(t) === root.profile.id);
+    groupDbs(root, own).forEach((db, i) => {
+      if (tabIds.includes(own[i].id)) dbs.set(databaseId(root.connId, db), [root.connId, db]);
+    });
+  }
+  if (!(await closeTabsGuarded(tabIds))) return;
+  for (const [rootId, db] of dbs.values()) {
+    const now = useStore.getState();
+    const root = now.connections.find((c) => c.connId === rootId);
+    if (root && !groupDbs(root, now.tabs).includes(db)) now.forgetDb(rootId, db);
+  }
+}
+
+/// What the bar holds, from left to right: the tabs and, at their place, the
+/// databases open without any. `free` = a command for several may close it.
+function barItems(): { id: string; gid: number; free: boolean }[] {
+  const s = useStore.getState();
+  return s.groupOrder.flatMap((gid) => {
+    const own = s.tabs.filter((t) => tabGroup(t) === gid);
+    const items = own.map((t) => ({ id: t.id, gid, free: !t.pinned && !t.running }));
+    const root = profileConns(s.connections).find((c) => c.profile.id === gid);
+    if (!root) return items;
+    const empty = emptyDbs(groupDbs(root, own), s.openDbs[root.connId] ?? []);
+    const at = (i: number) => (empty.get(i) ?? []).map((db) => ({ id: databaseId(root.connId, db), gid, free: true }));
+    return [...items.flatMap((item, i) => [...at(i), item]), ...at(items.length)];
+  });
+}
+
+const freeIds = (items: { id: string; free: boolean }[]) => items.filter((x) => x.free).map((x) => x.id);
+
 /// What the closing entries of a tab's menu close (§9.5): the whole bar,
 /// across connections. Closing inside one connection or one database is the
 /// job of their label and marker (`closableInGroups`, `closableNear`).
-/// `tabs` in the store is in bar order.
 export function closableInBar(id: string, which: "others" | "left" | "right" | "all"): string[] {
-  const tabs = useStore.getState().tabs;
-  const at = tabs.findIndex((t) => t.id === id);
+  const items = barItems();
+  const at = items.findIndex((x) => x.id === id);
   if (at < 0) return [];
-  const picked =
+  return freeIds(
     which === "all"
-      ? tabs
+      ? items
       : which === "others"
-        ? tabs.filter((t) => t.id !== id)
+        ? items.filter((x) => x.id !== id)
         : which === "right"
-          ? tabs.slice(at + 1)
-          : tabs.slice(0, at);
-  return closable(picked);
+          ? items.slice(at + 1)
+          : items.slice(0, at)
+  );
 }
 
 /// What "close the others / to the right / to the left" close from the menu
-/// of a database marker (§9.5): `ids` is the run of the database's tabs,
-/// all in one connection group. Only tabs of that group.
+/// of a database marker (§9.5): `ids` are the database's tabs, or its own
+/// `databaseId` when it has none. Only inside its connection.
 export function closableNear(ids: string[], which: "others" | "left" | "right"): string[] {
-  const tabs = useStore.getState().tabs;
-  const mine = tabs.filter((t) => ids.includes(t.id));
-  if (mine.length === 0) return [];
-  const peers = tabs.filter((t) => tabGroup(t) === tabGroup(mine[0]));
-  const first = peers.indexOf(mine[0]);
-  const last = peers.indexOf(mine[mine.length - 1]);
-  const picked =
+  const items = barItems();
+  const gid = items.find((x) => ids.includes(x.id))?.gid;
+  const peers = items.filter((x) => x.gid === gid);
+  const mine = peers.map((x) => ids.includes(x.id));
+  return freeIds(
     which === "others"
-      ? peers.filter((t) => !ids.includes(t.id))
+      ? peers.filter((_, i) => !mine[i])
       : which === "right"
-        ? peers.slice(last + 1)
-        : peers.slice(0, first);
-  return closable(picked);
+        ? peers.slice(mine.lastIndexOf(true) + 1)
+        : peers.slice(0, mine.indexOf(true))
+  );
 }
 
-/// Tabs a connection's label closes: its own ("mine"), those of every
+/// What a connection's label closes: what is its own ("mine"), of every
 /// other connection ("others"), of the connections after or before it in
-/// the bar ("right", "left": `groupOrder`, as the bar draws them, its own
-/// excluded). The connections stay open.
+/// the bar ("right", "left", its own excluded). The connections stay open.
 export function closableInGroups(gid: number, which: "mine" | "others" | "right" | "left"): string[] {
-  const s = useStore.getState();
-  const at = s.groupOrder.indexOf(gid);
+  const order = useStore.getState().groupOrder;
+  const at = order.indexOf(gid);
   const pick = (g: number) => {
-    const j = s.groupOrder.indexOf(g);
+    const j = order.indexOf(g);
     switch (which) {
       case "mine":
         return g === gid;
@@ -619,10 +660,10 @@ export function closableInGroups(gid: number, which: "mine" | "others" | "right"
       case "right":
         return j > at;
       case "left":
-        return j >= 0 && j < at;
+        return j < at;
     }
   };
-  return closable(s.tabs.filter((t) => pick(tabGroup(t))));
+  return freeIds(barItems().filter((x) => pick(x.gid)));
 }
 
 /// Ctrl+Tab: MRU, not positional (§9.5). `Ctrl+PgUp/PgDn` do the

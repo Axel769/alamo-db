@@ -1025,21 +1025,6 @@ body,
   position: relative;
 }
 
-.tab.active {
-  background: var(--cell-panel-bg);
-  color: var(--cell-fg);
-}
-
-/* Connection (profile) color on the top edge: with several connections
-   open you can see at a glance which one the tab belongs to. */
-.tab {
-  border-top: 2px solid color-mix(in oklch, var(--conn, var(--cell-border)) 55%, transparent);
-}
-
-.tab.active {
-  border-top-color: var(--conn, var(--cell-border));
-}
-
 .tab.off {
   font-style: italic;
   opacity: 0.6;
@@ -1097,12 +1082,6 @@ body,
   background: var(--state-alt);
 }
 
-/* Active label = the connection page is being viewed. */
-.tab-group.active {
-  background: color-mix(in oklch, var(--conn) 34%, var(--cell-panel-bg));
-  box-shadow: inset 0 2px 0 var(--conn);
-}
-
 .tab-group-off {
   font-weight: 400;
   font-style: italic;
@@ -1129,7 +1108,6 @@ body,
   height: auto;
   border-radius: 1px;
   background: var(--conn, var(--cell-fg));
-  opacity: 1;
 }
 
 .tab.drop-before::before {
@@ -5274,14 +5252,14 @@ select:focus-visible {
 }
 
 .tabbar {
-  height: 32px;
-  padding: 0 6px 0 0;
-  gap: 3px;
+  height: 28px;
+  padding: 0 4px 0 0;
+  gap: 1px;
   align-items: stretch;
 }
 
-/* Tabs are pills raised from the strip; the connection labels and the
-   database markers (further down) are full-height blocks. */
+/* Tabs, connection labels and database markers are full-height blocks: the
+   one in front is filled (`.active`, further down), the others are quiet. */
 .tab,
 .tab-group {
   position: relative;
@@ -5290,30 +5268,30 @@ select:focus-visible {
   flex: none;
   margin: 0;
   border: none;
-  border-radius: 8px 8px 0 0;
+  border-radius: 0;
   background: transparent;
 }
 
 .tab {
-  gap: 7px;
-  max-width: 240px;
-  padding: 0 8px 0 12px;
+  gap: 4px;
+  max-width: 200px;
+  padding: 0 3px 0 7px;
   font-size: var(--text-md);
 }
 
 /* Full bar (§9.5): the tabs shrink, the title cut with "…", down to a
    floor where icon, the last word of a name of about eight letters
-   ("…services": 4.7em) and × still fit; past it the strip scrolls. The active tab shrinks too: if it stayed whole, every click
-   would push its neighbors around. The ▾ list has the full names. */
+   ("…services": 4.7em) and × still fit; past it the strip scrolls. The active tab
+   shrinks too: if it stayed whole, every click would push its neighbors
+   around. The ▾ list has the full names. */
 .tab {
   flex: 0 1 auto;
-  min-width: calc(46px + 4.7em);
+  min-width: calc(34px + 4.7em);
 }
 
 /* A title under the floor ("SQL 3", `.short` from the TabBar) gets a tab
-   as wide as its text, × right after it, never cut; a longer one shrinks
-   to the floor and is cut with "…". Any slack left goes to the title, so
-   the × sits at the right edge, not in the middle of the tab. */
+   as wide as its text, never cut; a longer one shrinks to the floor and is
+   cut with "…". */
 .tab.short {
   min-width: min-content;
 }
@@ -5322,66 +5300,42 @@ select:focus-visible {
   flex: 1 1 auto;
 }
 
+/* Repeated on every tab: small. */
+.tabbar .tab-icon svg.lucide,
+.tab-db svg.lucide,
+.tabbar .tab-close svg.lucide {
+  width: 12px;
+  height: 12px;
+}
+
+/* The × shows on the tab or database in front, on the others while the
+   pointer is on them; its room is always there, or the tabs would move.
+   Transparent and not hidden: after a close the next tab's × is hit at once,
+   before the pointer moves. */
+.tabbar .tab-close {
+  padding: 4px 1px;
+  opacity: 0;
+}
+
+.tab:hover > .tab-close,
+.tab.active > .tab-close,
+.tab-db:hover > .tab-close,
+.tab-db.active > .tab-close {
+  opacity: 1;
+}
+
+.tab-db:hover > .tab-close:disabled,
+.tab-db.active > .tab-close:disabled {
+  opacity: 0.35;
+}
+
+
 .tab-icon,
 .tab-close,
 .tab-pin,
 .tab-running,
 .tab-new {
   flex: none;
-}
-
-/* The short bar at the top is the connection color. */
-.tab::before,
-.tab-group::before {
-  content: "";
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: 3px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--conn, var(--cell-border));
-  opacity: 0.5;
-}
-
-.tab.active {
-  background: var(--cell-panel-bg);
-}
-
-.tab.active::before,
-.tab-group::before {
-  opacity: 1;
-}
-
-/* With many tabs open the active one must stand out: on the others the
-   strip is a thin hint and the text is dimmed; the active one has the full
-   strip and marked sides. No bold: it widens the title and would make the
-   neighboring tabs jump on every change. */
-.tab:not(.active)::before {
-  height: 2px;
-  opacity: 0.35;
-}
-
-/* Drop indicator while dragging: a full-height line at the edge, not the
-   connection bar (same pseudo-element, these win over the bar rules). */
-.tab.drop-before::before,
-.tab.drop-after::before {
-  top: -2px;
-  bottom: 0;
-  height: auto;
-  width: 2px;
-  opacity: 1;
-  border-radius: 1px;
-}
-
-.tab.drop-before::before {
-  left: -3px;
-  right: auto;
-}
-
-.tab.drop-after::before {
-  left: auto;
-  right: -3px;
 }
 
 .tab:not(.active) .tab-title,
@@ -5393,27 +5347,8 @@ select:focus-visible {
   color: var(--cell-fg);
 }
 
-.tab.active {
-  box-shadow: 0 0 0 1px var(--cell-border);
-}
-
-/* The active tab merges with the content: it covers the border under the bar. */
-.tab.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1px;
-  background: var(--cell-panel-bg);
-}
-
 .tab:hover:not(.active) {
   background: var(--ui-hover);
-}
-
-.tab.off::before {
-  background: var(--cell-divider);
 }
 
 /* Connection label: the "tab" that opens the group. */
@@ -5424,9 +5359,9 @@ select:focus-visible {
   position: sticky;
   left: 0;
   z-index: 2;
-  gap: 8px;
-  max-width: 260px;
-  padding: 0 12px;
+  gap: 7px;
+  max-width: 220px;
+  padding: 0 9px;
   font-size: var(--text-md);
   font-weight: 400;
   text-align: left;
@@ -5445,19 +5380,13 @@ select:focus-visible {
   flex: none;
 }
 
-/* Production label: red bar and dot whatever the profile colour, red name. */
-.tab-group.prod::before,
+/* Production label: red dot whatever the profile colour, red name. */
 .tab-group.prod .tab-group-dot {
   background: var(--cell-prod);
 }
 
 .tab-group.prod .tab-title {
   color: var(--cell-prod);
-}
-
-.tab-group.active {
-  background: color-mix(in oklab, var(--conn) 26%, var(--cell-panel-bg));
-  box-shadow: none;
 }
 
 .tab-group:hover:not(.off) {
@@ -5468,10 +5397,6 @@ select:focus-visible {
   background: var(--state-alt);
 }
 
-.tab-group.off::before {
-  background: var(--cell-divider);
-}
-
 .tab-group-dot {
   width: 9px;
   height: 9px;
@@ -5479,14 +5404,14 @@ select:focus-visible {
 }
 
 /* Database (schema on PG) marker: opens every run of adjacent tabs on the
-   same database; a click shows the database's tables, the × closes its
-   tabs. Not a tab: no stripe, a faint tint of the connection. */
+   same database; a click selects it and shows its tables, the × closes its
+   tabs. A faint tint of the connection tells it from a tab. */
 .tab-db {
   display: flex;
   align-items: center;
   flex: none;
-  max-width: 200px;
-  padding-right: 6px;
+  max-width: 180px;
+  padding-right: 3px;
   font-family: ui-monospace, SFMono-Regular, monospace;
   font-size: var(--text-xs);
   color: var(--cell-fg);
@@ -5504,9 +5429,8 @@ select:focus-visible {
 
 .tab-db.pinned {
   box-shadow:
-    3px 0 0 var(--cell-header-bg),
-    4px 0 0 var(--cell-border),
-    7px 0 6px -4px rgb(0 0 0 / 0.25);
+    1px 0 0 var(--cell-border),
+    4px 0 6px -4px rgb(0 0 0 / 0.25);
 }
 
 /* The name, all of the marker but the ×. */
@@ -5514,9 +5438,9 @@ select:focus-visible {
   display: flex;
   align-items: center;
   align-self: stretch;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
-  padding: 0 4px 0 8px;
+  padding: 0 4px 0 7px;
   border: none;
   background: none;
   font: inherit;
@@ -5540,7 +5464,7 @@ select:focus-visible {
 }
 
 .tab-new {
-  padding: 0 12px;
+  padding: 0 9px;
   border-radius: 8px 8px 0 0;
 }
 
@@ -5925,34 +5849,44 @@ button.profile-pill:hover {
   box-shadow: inset 3px 0 0 var(--cell-selection-border);
 }
 
-/* Tab bar: the connection label in the foreground is full and has its own
-   line underneath; the others stay faint. */
+/* Tab bar: one thing at a time is in front (a tab, a database or a
+   connection) and it alone is filled, with the connection's colour and the
+   full text colour; the others are dimmed. No bold: it widens the title and
+   would make the neighbouring tabs jump on every change. */
 .tab-group:not(.active) {
   background: color-mix(in oklab, var(--conn) 9%, var(--cell-header-bg));
 }
 
-.tab-group.active {
-  background: color-mix(in oklab, var(--conn) 30%, var(--cell-panel-bg));
+.tab-group:not(.active):not(.prod) .tab-title,
+.tab-db:not(.active):not(:hover) .tab-db-name {
+  color: var(--cell-muted-fg);
 }
 
-/* Labels and markers stay full height and square: the tabs scrolling
-   under the pinned ones never show through (rounded corners would leave
-   gaps), and the 3px gap after a block is painted too, by the shadow. */
-.tab-group,
+.tab.active,
 .tab-group.active,
-.tab-db {
-  border-radius: 0;
-  box-shadow: 3px 0 0 var(--cell-header-bg);
+.tab-db.active {
+  color: var(--cell-fg);
+  background: color-mix(in oklab, var(--conn) 48%, var(--cell-panel-bg));
 }
 
-.tab-group.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--conn);
+/* Red on the connection's colour would not read: on production the fill is
+   red and the text is not. */
+.tab-group.prod.active {
+  background: color-mix(in oklab, var(--cell-prod) 48%, var(--cell-panel-bg));
+}
+
+.tab-group.prod.active .tab-title,
+.tab-group.prod.active .prod-tag,
+.active > .tab-close,
+.tab-db.active svg.lucide {
+  color: var(--cell-fg);
+}
+
+/* The tabs scrolling under the pinned labels and markers never show
+   through: the 1px gap after a block is painted too, by the shadow. */
+.tab-group,
+.tab-db {
+  box-shadow: 1px 0 0 var(--cell-header-bg);
 }
 
 /* Dot of the connection being worked on: filled, not just the halo; the

@@ -2,10 +2,12 @@
 // strip, grouped by connection (profile label and colour); inside the group
 // a block per database, its SQL on the left and its tables on the right with
 // a separator. The label
-// stays at the left edge while the strip scrolls; a marker with the
-// database/schema opens every run of adjacent tabs that work on it, and stays
-// beside the label while its run passes under it; a click on it opens the
-// connection page on that database, its × closes the database's tabs. Preview in
+// selects the connection's list of databases and stays at the left edge while
+// the strip scrolls; a marker with the database opens every run of adjacent
+// tabs that work on it, and stays beside the label while its run passes under
+// it; a click on it selects the database and shows its tables, its × closes
+// the database with its tabs. A database opened from the list has its marker
+// even with no tab of its own, until it is closed. Preview in
 // italics, double click = permanent, middle click = close. Overflow: the
 // strip scrolls and the ▾ button lists all the tabs; pin and "close
 // others" from the context menu. Drag to reorder, inside the connection
@@ -16,14 +18,16 @@ import { t } from "./i18n";
 import { keyHint, TAB_PLACES, withKey } from "./keymap";
 import { canSwitchDb, engineShortName } from "./engines";
 import { ipc } from "./ipc";
-import { ConnUi, isNewTable, profileDatabase, tabDatabase, tabGroup, TabUi, useStore } from "./store";
+import { ConnUi, isNewTable, pageDatabase, profileDatabase, rootConnId, tabDatabase, tabGroup, TabUi, useStore } from "./store";
 import {
   activateTab,
   closable,
   closableInBar,
   closableInGroups,
   closableNear,
+  closeSeveral,
   closeTabsGuarded,
+  databaseId,
   makePermanent,
   moveTab,
   newSqlTabFromContext,
@@ -31,6 +35,8 @@ import {
   openDatabasePage,
   togglePin,
 } from "./tabs";
+import { openDatabaseList } from "./databases";
+import { emptyDbs } from "./dbSlots";
 import { revealFile, saveTabFile } from "./sqlFiles";
 import { IconChevronDown, IconDb, IconPin, IconPlus, IconSql, IconTable, IconX } from "./icons";
 import { connColor } from "./connColor";
@@ -125,7 +131,8 @@ function pinMarkers(strip: HTMLElement): void {
 }
 
 /// What covers the left part of the strip for a tab: its group's label and,
-/// if it is pinned beside it, the marker of the tab's run.
+/// if it is pinned beside it, the marker of the tab's run. For a marker, the
+/// label alone.
 function coverRight(tab: HTMLElement): number {
   let marker: HTMLElement | null = null;
   let el = tab.previousElementSibling;
@@ -135,7 +142,7 @@ function coverRight(tab: HTMLElement): number {
   }
   if (!el) return -Infinity;
   const labelRight = el.getBoundingClientRect().right;
-  if (!marker) return labelRight;
+  if (!marker || tab.classList.contains("tab-db")) return labelRight;
   const left = marker.getBoundingClientRect().left - (parseFloat(marker.style.translate) || 0);
   return left < labelRight ? labelRight + marker.offsetWidth : labelRight;
 }
@@ -144,7 +151,12 @@ export default function TabBar() {
   const tabs = useStore((s) => s.tabs);
   const active = useStore((s) => s.activeTabId);
   const connections = useStore((s) => s.connections);
-  const connPage = useStore((s) => s.connPage);
+  // The connection page in front, by profile's connection, and the database
+  // each page is on: with none it is the label that is selected.
+  const pageRoot = useStore((s) => rootConnId(s.connections, s.connPage));
+  const openedDb = useStore((s) => s.openedDb);
+  const enteredDb = useStore((s) => s.enteredDb);
+  const openDbs = useStore((s) => s.openDbs);
   // Same query key as the connections panel: the profile name (and colour)
   // is needed for the disconnected groups too.
   const profiles = useQuery({ queryKey: ["profiles"], queryFn: ipc.profilesList });
@@ -163,8 +175,12 @@ export default function TabBar() {
     .map((g) => {
       const profile = g.conn?.profile ?? profiles.data?.find((p) => p.id === g.gid);
       const subs = g.tabs.map((tab) => tabDatabase(tab, canSwitchDb(profile?.dialect), g.conn?.currentDb));
-      return { ...g, profile, subs, short: shortNames(subs) };
+      const pageDb = g.conn ? pageDatabase({ openedDb, enteredDb }, g.conn) : null;
+      const opened = (g.conn && openDbs[g.conn.connId]) ?? [];
+      const front = g.conn !== undefined && g.conn.connId === pageRoot;
+      return { ...g, profile, subs, pageDb, front, empty: emptyDbs(subs, opened), short: shortNames([...subs, ...opened]) };
     });
+  const frontDb = groups.find((g) => g.front)?.pageDb ?? null;
   // Database of every tab, for the ▾ list: two "gt_events" on different
   // databases must be told apart there too.
   const contextOf = new Map(groups.flatMap((g) => g.tabs.map((tab, i) => [tab.id, g.subs[i]] as const)));
@@ -187,10 +203,9 @@ export default function TabBar() {
   // under the pointer and the next click closes it too. Without it the
   // others grow at once and the × runs away. By position, in DOM order.
   const [frozen, setFrozen] = useState<number[] | null>(null);
-  const closeByMouse = (ids: string[]) => {
+  const freezeWidths = () => {
     const strip = stripRef.current;
     if (strip) setFrozen([...strip.querySelectorAll(".tab")].map((el) => el.getBoundingClientRect().width));
-    void closeTabsGuarded(ids);
   };
   // A tab that arrives meanwhile (shortcut, tree) gets the natural layout
   // back: frozen slots would give it some other tab's width.
@@ -257,17 +272,28 @@ export default function TabBar() {
     return () => ro.disconnect();
   }, [tabs]);
 
-  // The activated tab (from MRU, dropdown, closing) must be visible, and
+  // The activated tab (from MRU, dropdown, closing), or the database or
+  // connection selected in its place, must be visible, and
   // not under its group's label, which stays at the left edge (sticky), nor
   // under the database marker pinned beside it.
   useLayoutEffect(() => {
     const strip = stripRef.current;
-    const el = strip?.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(active)}"]`);
+    const el = strip?.querySelector<HTMLElement>(
+      pageRoot === null ? `[data-tab-id="${CSS.escape(active)}"]` : ".tab-db.active, .tab-group.active"
+    );
     if (!strip || !el) return;
+    // A label is sticky: scrolled past, it counts as visible at the left edge
+    // while the next group's covers it. Its own place is what must show.
+    const label = el.classList.contains("tab-group");
+    if (label) el.style.position = "relative";
     el.scrollIntoView({ inline: "nearest", block: "nearest" });
+    if (label) {
+      el.style.position = "";
+      return;
+    }
     const covered = coverRight(el) - el.getBoundingClientRect().left;
     if (covered > 0) strip.scrollLeft -= covered;
-  }, [active, activeIndex]);
+  }, [active, activeIndex, pageRoot, frontDb]);
 
   // Markers follow every scroll and every change of the bar.
   useLayoutEffect(() => {
@@ -308,6 +334,11 @@ export default function TabBar() {
   const menuDb = menu && "dbGid" in menu ? menu : undefined;
   const dbGroup = menuDb && groups.find((g) => g.gid === menuDb.dbGid);
   const dbTabs = dbGroup ? tabsOn(dbGroup, menuDb.db) : [];
+  // What the marker stands for in the bar: its tabs, or the database alone.
+  const dbIds =
+    dbTabs.length === 0 && dbGroup?.conn && menuDb
+      ? [databaseId(dbGroup.conn.connId, menuDb.db)]
+      : dbTabs.map((tab) => tab.id);
 
   return (
     // On the bar the webview's native menu makes no sense: either ours,
@@ -319,10 +350,29 @@ export default function TabBar() {
     >
       <div className={"tabbar" + (drag ? " dragging" : "")} role="tablist" ref={stripRef}>
         {groups.map((g, gi) => {
-          const { conn, profile, subs } = g;
+          const { conn, profile, subs, pageDb, front, empty } = g;
           // Slot of the group's first tab in the strip, for `frozen`.
           const firstSlot = groups.slice(0, gi).reduce((n, x) => n + x.tabs.length, 0);
           const style = { "--conn": connColor(profile) } as CSSProperties;
+          const marker = (db: string) => {
+            const onDb = tabsOn(g, db);
+            return (
+              <DbMarker
+                key={db}
+                name={db}
+                short={g.short.get(db)}
+                style={style}
+                tabs={onDb}
+                active={front && pageDb === db}
+                onOpen={() => (conn ? openDatabasePage(conn.connId, db) : activateTab(onDb[0].id))}
+                onClose={() => {
+                  freezeWidths();
+                  void closeSeveral([...closable(onDb), ...(conn ? [databaseId(conn.connId, db)] : [])]);
+                }}
+                onMenu={(e) => setMenu({ dbGid: g.gid, db, ...menuAt(e) })}
+              />
+            );
+          };
           return (
             <Fragment key={g.gid}>
               {/* The label is there even without tabs: it is the way to the
@@ -332,17 +382,17 @@ export default function TabBar() {
                   "tab-group" +
                   (conn ? "" : " off") +
                   (profile?.is_production ? " prod" : "") +
-                  (conn && connPage === conn.connId ? " active" : "")
+                  (front && pageDb === null ? " active" : "")
                 }
                 style={style}
-                // The label is cut at 260 px: the whole name first.
+                // The label is cut at 220 px: the whole name first.
                 title={`${profile?.name ?? t("no profile")}\n${
                   conn
-                    ? `${profile ? engineShortName(profile.dialect) : ""} · ${profile?.username}@${profile?.host}:${profile?.port} — ${t("databases and tables of the connection")}`
+                    ? `${profile ? engineShortName(profile.dialect) : ""} · ${profile?.username}@${profile?.host}:${profile?.port} — ${t("databases of the connection")}`
                     : t("Connection closed: its tabs remain, disconnected")
                 }`}
                 onClick={() =>
-                  conn ? useStore.getState().openConnPage(conn.connId) : activateTab(g.tabs[0].id)
+                  conn ? openDatabaseList(conn.connId) : activateTab(g.tabs[0].id)
                 }
                 onContextMenu={(e) => setMenu({ gid: g.gid, ...menuAt(e) })}
               >
@@ -355,31 +405,25 @@ export default function TabBar() {
               </button>
               {g.tabs.map((tab, i) => (
                 <Fragment key={tab.id}>
+                  {empty.get(i)?.map(marker)}
                   {i > 0 && tab.kind === "table" && g.tabs[i - 1].kind === "sql" && (
                     <span className="tab-sep" aria-hidden />
                   )}
-                  {subs[i] && subs[i] !== subs[i - 1] && (
-                    <DbMarker
-                      name={subs[i]}
-                      short={g.short.get(subs[i])}
-                      style={style}
-                      ids={closable(tabsOn(g, subs[i]))}
-                      onOpen={() => (conn ? openDatabasePage(conn.connId, subs[i]) : activateTab(tab.id))}
-                      onClose={closeByMouse}
-                      onMenu={(e) => setMenu({ dbGid: g.gid, db: subs[i], ...menuAt(e) })}
-                    />
-                  )}
+                  {subs[i] && (subs[i] !== subs[i - 1] || empty.has(i)) && marker(subs[i])}
                   <Tab
                     tab={tab}
                     style={style}
                     context={subs[i]}
-                    active={connPage === null && tab.id === active}
+                    active={pageRoot === null && tab.id === active}
                     place={firstSlot + i}
                     width={frozen?.[firstSlot + i]}
                     dragging={drag?.id === tab.id}
                     drop={drag && !drag.same && drag.target === tab.id ? drag.side : null}
                     onMenu={(e) => setMenu({ tabId: tab.id, ...menuAt(e) })}
-                    onClose={() => closeByMouse([tab.id])}
+                    onClose={() => {
+                      freezeWidths();
+                      void closeTabsGuarded([tab.id]);
+                    }}
                     onPointerDown={(e) => startDrag(e, tab.id)}
                     onActivate={() => {
                       if (!justDragged.current) activateTab(tab.id);
@@ -387,6 +431,7 @@ export default function TabBar() {
                   />
                 </Fragment>
               ))}
+              {empty.get(g.tabs.length)?.map(marker)}
             </Fragment>
           );
         })}
@@ -482,24 +527,32 @@ export default function TabBar() {
             {t("New query on this database")}
           </button>
           <div className="tab-menu-sep" />
-          <MenuItem
-            label={t("Close the database's tabs")}
-            ids={closable(dbTabs)}
-            onPick={closeMenu}
-          />
+          <button
+            className="tab-menu-item"
+            disabled={!closableMarker(dbTabs)}
+            onClick={() => {
+              void closeSeveral([
+                ...closable(dbTabs),
+                ...(dbGroup.conn ? [databaseId(dbGroup.conn.connId, menuDb.db)] : []),
+              ]);
+              closeMenu();
+            }}
+          >
+            {t("Close the database's tabs")}
+          </button>
           <MenuItem
             label={t("Close the other databases' tabs")}
-            ids={closableNear(dbTabs.map((tab) => tab.id), "others")}
+            ids={closableNear(dbIds, "others")}
             onPick={closeMenu}
           />
           <MenuItem
             label={t("Close to the right")}
-            ids={closableNear(dbTabs.map((tab) => tab.id), "right")}
+            ids={closableNear(dbIds, "right")}
             onPick={closeMenu}
           />
           <MenuItem
             label={t("Close to the left")}
-            ids={closableNear(dbTabs.map((tab) => tab.id), "left")}
+            ids={closableNear(dbIds, "left")}
             onPick={closeMenu}
           />
         </MenuBox>
@@ -514,14 +567,21 @@ function tabsOn(group: { tabs: TabUi[]; subs: string[] }, db: string): TabUi[] {
   return group.tabs.filter((_, i) => group.subs[i] === db);
 }
 
-/// Marker of a database: like the label one level down, its name opens the
-/// connection page on the database's tables; its × closes the database's
-/// tabs, as the entry of its menu does.
+/// Whether the × of a marker has something to close: a tab, or the
+/// database itself when it has none.
+function closableMarker(tabs: TabUi[]): boolean {
+  return tabs.length === 0 || closable(tabs).length > 0;
+}
+
+/// Marker of a database: like the label one level down, its name selects the
+/// database and shows its tables; its × closes the database's tabs, as the
+/// entry of its menu does.
 function DbMarker({
   name,
   short,
   style,
-  ids,
+  tabs,
+  active,
   onOpen,
   onClose,
   onMenu,
@@ -530,27 +590,39 @@ function DbMarker({
   /// The part of the name that tells it apart in its group.
   short: string | undefined;
   style: CSSProperties;
-  /// The tabs the × closes.
-  ids: string[];
+  /// The database's tabs; none = it is there because it was opened.
+  tabs: TabUi[];
+  /// Its page is in front.
+  active: boolean;
   onOpen: () => void;
-  onClose: (ids: string[]) => void;
+  onClose: () => void;
   onMenu: (e: React.MouseEvent) => void;
 }) {
+  const canClose = closableMarker(tabs);
   return (
-    <div className="tab-db" style={style} onContextMenu={onMenu}>
-      <button className="tab-db-open" title={`${name} — ${t("tables of the database")}`} onClick={onOpen}>
+    <div
+      className={"tab-db" + (active ? " active" : "")}
+      style={style}
+      onContextMenu={onMenu}
+    >
+      <button className="tab-db-open" aria-current={active || undefined} title={`${name} — ${t("tables of the database")}`} onClick={onOpen}>
         <IconDb />
         <span className="tab-db-name" dir="auto">
           {short}
         </span>
       </button>
-      {/* Disabled, not hidden: a query that starts and ends must not move
-          the tabs beside it. */}
+      {/* Disabled, not left out: its tooltip says why it does nothing. */}
       <button
         className="tab-close"
-        disabled={ids.length === 0}
-        title={ids.length > 0 ? t("Close the database's tabs") : t("Nothing to close: the tabs are pinned or running")}
-        onClick={() => onClose(ids)}
+        disabled={!canClose}
+        title={
+          !canClose
+            ? t("Nothing to close: the tabs are pinned or running")
+            : tabs.length === 0
+              ? t("Close")
+              : t("Close the database's tabs")
+        }
+        onClick={onClose}
       >
         <IconX />
       </button>
@@ -618,12 +690,10 @@ function TabMenu({
   const { table, file } = tab;
   return (
     <MenuBox x={x} y={y}>
-      <MenuItem
-        label={t("Close")}
-        hint={tab.pinned ? undefined : keyHint("tab.close")}
-        ids={tab.running ? [] : [tab.id]}
-        onPick={onPick}
-      />
+      {item(t("Close"), () => void closeTabsGuarded([tab.id]), {
+        hint: tab.pinned ? undefined : keyHint("tab.close"),
+        disabled: tab.running,
+      })}
       <MenuItem label={t("Close others")} ids={closableInBar(tab.id, "others")} onPick={onPick} />
       <MenuItem label={t("Close to the left")} ids={closableInBar(tab.id, "left")} onPick={onPick} />
       <MenuItem label={t("Close to the right")} ids={closableInBar(tab.id, "right")} onPick={onPick} />
@@ -659,18 +729,17 @@ function TabMenu({
 
 /// A closing entry of a context menu: disabled when there is nothing to
 /// close, so the user sees at once that it would do nothing.
-function MenuItem({ label, hint, ids, onPick }: { label: string; hint?: string; ids: string[]; onPick: () => void }) {
+function MenuItem({ label, ids, onPick }: { label: string; ids: string[]; onPick: () => void }) {
   return (
     <button
       className="tab-menu-item"
       disabled={ids.length === 0}
       onClick={() => {
-        void closeTabsGuarded(ids);
+        void closeSeveral(ids);
         onPick();
       }}
     >
       {label}
-      {hint && <span className="tab-menu-key">{hint}</span>}
     </button>
   );
 }
@@ -758,7 +827,7 @@ function Tab({
   const [head, tail] = titleParts(tab.title);
   const goTo = TAB_PLACES[place] && keyHint(TAB_PLACES[place]);
   // A title shorter than the floor of a full bar ("…services"): the tab
-  // fits its text instead of leaving slack between the title and the ×.
+  // fits its text instead of leaving slack after the title.
   const short = tab.title.length <= 8 && !WIDE.test(tab.title);
   return (
     <div

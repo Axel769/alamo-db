@@ -14,7 +14,6 @@ import {
   activeTab,
   connById,
   lastDb,
-  openedDbByConn,
   connFamily,
   familyWrites,
   profileConns,
@@ -54,7 +53,7 @@ import { ErrorPanel, resultIncomplete, singleSourceTable, StatementPane } from "
 import SqlResultPane from "./SqlResultPane";
 import { ExportDialog } from "./ExportDialog";
 import { dropCache } from "./rowCache";
-import { connForDatabase } from "./databases";
+import { connForDatabase, openDatabaseList } from "./databases";
 import { asErrorOut } from "./errors";
 import { locale, t, tMsg, useLang } from "./i18n";
 import { useCopy } from "./copy";
@@ -1507,8 +1506,8 @@ function StudioInner() {
         {profile ? (
           <button
             className={"profile-pill" + (profile.is_production ? " prod" : "")}
-            title={t("Databases and tables of the connection")}
-            onClick={() => activeConn && store.openConnPage(activeConn.connId)}
+            title={t("Databases of the connection")}
+            onClick={() => activeConn && openDatabaseList(activeConn.connId)}
           >
             <span className="swatch" style={{ background: connColor(profile) }} />
             {profile.name}
@@ -1691,7 +1690,7 @@ function StudioInner() {
                   " · " +
                   t("{n} tabs", { n: nTabs })
                 }
-                onClick={() => store.openConnPage(c.connId)}
+                onClick={() => openDatabaseList(c.connId)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setAvArmed(false);
@@ -2301,7 +2300,7 @@ function StudioInner() {
           // list is the natural starting point, or the database that was
           // being looked at last time.
           const opened = out.profile.id !== null ? savedOpenedDb(out.profile.id) : null;
-          if (opened !== null) openedDbByConn.set(out.conn_id, opened);
+          if (opened !== null) useStore.getState().setOpenedDb(out.conn_id, opened);
           useStore.getState().openConnPage(out.conn_id);
           // §16: per-connection overrides this build could not apply, once.
           if (out.warnings && out.warnings.length > 0) {

@@ -906,9 +906,13 @@ editor) in the same strip, differentiated by icon.
 - Closing the active tab goes back along the same MRU, which also records the
   connection page (not a tab): a table opened from the page closes back to the
   page, not to the leftmost tab. `Ctrl+Tab` skips the page entries.
-- **Every tab shows the connection colour** (border or dot). With heterogeneous tabs
-  mixed together, without this the user loses track of which connection each one points to —
-  and it is the point where the "prod" colour (§9.7) really starts to work.
+- **The connection colour is on the label, on the markers and on what is in front.** Without
+  it, with several connections open, the user loses track of which one a tab points to, and it
+  is the point where the "prod" colour (§9.7) really starts to work. Until 2026-12-22 every tab
+  had a coloured line on top: a mark repeated on all of them no longer said which one was
+  active. Now only the tab, database or connection in front is filled with the colour (red for a
+  production connection), one style for the three, and the rest is dimmed. The tabs that are
+  not in front are told by their label, which stays at the left edge while the strip scrolls.
 - Disambiguated title: `table_name @ profile` when there are homonyms across schemas or
   connections.
 - Tabs belong to a *tab group*: in v1 there is a single group (no split panes),
@@ -928,6 +932,17 @@ editor) in the same strip, differentiated by icon.
   several connections open, emptying the bar took one menu per connection. The guard against
   closing too much is the unsaved-work question, the pin and the running tabs being spared.
   The × on a database marker is that menu's "Close the database's tabs", in one click.
+- **The connection's label and the database markers are selectable, one level each**
+  (2026-12-22): the label always shows the list of databases, a marker that database's tables
+  (on PostgreSQL its schemas), and the one in front is highlighted. Before, the label brought
+  back whichever of the two was seen last, with the label highlighted for both: a click on the
+  connection did not say what it would show. A database opened from the list has its marker even
+  with no tab, and keeps it until it is closed (×, or a menu entry that closes several things):
+  one provisional marker per connection, replaced by the next as for the preview tab, was tried
+  and dropped the same day, because the database being compared with another vanished. A marker
+  without tabs stays where it was opened (`dbSlots.ts`), and its first tab opens there. What
+  a connection's page has open lives in the store (`openedDb`, `enteredDb`): bar and page read
+  the same state.
 
 ##### Rejected alternative: two separate rows
 
@@ -1491,8 +1506,13 @@ settings, and gives back in padding what it saves in text.
 
 **Denser by default** (2026-12-22, real use): people who work in this kind of tool all day
 want more rows and more names on screen, and find the larger sizes in Settings if they need
-them. The tab bar went from 40 to 32px with the connection label on one line (name, then prod
-or disconnected when it applies; the engine is in the tooltip).
+them. The tab bar went from 40 to 28px with the connection label on one line (name, then prod
+or disconnected when it applies; the engine is in the tooltip). Most of a tab's width was the
+padding around its name: icon, × and gaps are as small as they stay clickable. The × shows on
+the tab in front, and on the others under the pointer; its room is always there, so a tab does
+not change width when it is activated. Putting the × in the place of the type icon saved 14px
+more and was tried for a day: the icon is what tells a table from a query, and a click on it
+closed the tab.
 
 **Why the text size is separate from density:** density serves those who want more rows on
 screen, text size serves those who do not see well. Two different needs, two different controls.

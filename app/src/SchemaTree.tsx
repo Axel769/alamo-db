@@ -18,8 +18,8 @@ import { create } from "zustand";
 import CatalogError from "./CatalogError";
 import { t, useLang } from "./i18n";
 import { ColumnInfoOut, ipc, RelationKind, RelationOut } from "./ipc";
-import { connById, ConnUi, hasDbFilter, openedDbByConn, profileConns, profileDatabase, rootConnId, useStore } from "./store";
-import { connForDatabase, openConnFor } from "./databases";
+import { connById, ConnUi, hasDbFilter, openConnFor, profileConns, profileDatabase, rootConnId, useStore } from "./store";
+import { connForDatabase } from "./databases";
 import { makePermanent, newSqlTab, newSqlTabOn, newTableDraft, openTablePreview } from "./tabs";
 import { engineOf } from "./engines";
 import {
@@ -108,7 +108,7 @@ type MenuItem = MenuAction | "sep";
 function workingSchema(): { connId: number; schema: string } | null {
   const s = useStore.getState();
   if (s.connPage !== null) {
-    const db = openedDbByConn.get(s.connPage);
+    const db = s.openedDb[s.connPage];
     return db ? { connId: s.connPage, schema: db } : null;
   }
   const tab = s.tabs.find((x) => x.id === s.activeTabId);
