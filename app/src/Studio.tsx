@@ -781,7 +781,9 @@ function StudioInner() {
   /// Refresh (§9.5.9): the statement whose result is on screen runs again
   /// as it ran, whatever the editor says now. Only a read: a key that
   /// re-reads must never write twice.
+  const refreshing = useRef(false);
   const refreshResult = useCallback(async () => {
+    if (refreshing.current) return;
     const tab = activeTab(useStore.getState());
     if (!tab || tab.kind !== "sql" || tab.connId === null || tab.pinShown !== null) return;
     if (tab.running && !tab.statements.some(isPaused)) return;
@@ -789,9 +791,16 @@ function StudioInner() {
     const index = tab.selected;
     const st = tab.statements[index];
     if (!st || st.startedAt === null || st.outcome?.kind === "exported") return;
-    const sql = statementText(tab.execSql, tab.statements, index);
+    // It would stop the script, and the statements left would never run.
+    if (tab.running && tab.statements.some((s) => s.errorPaused || s.startedAt === null)) {
+      setExecError(asErrorOut(t("The script has not finished: let it end or stop it, then refresh.")));
+      return;
+    }
+    refreshing.current = true;
     try {
-      const classes = await ipc.classifySql(connId, tab.execSql);
+      const [classes, ranges] = await Promise.all([ipc.classifySql(connId, tab.execSql), ipc.splitSql(connId, tab.execSql)]);
+      const { char_offset, char_len } = ranges[index];
+      const sql = Array.from(tab.execSql).slice(char_offset, char_offset + char_len).join("");
       if (tab.execExplain === null && classes[index]?.class !== "read") {
         setExecError(asErrorOut(t("Refresh runs again only queries that read data. To repeat this one, use Run.")));
         return;
@@ -820,6 +829,8 @@ function StudioInner() {
       useStore.getState().startRefresh(tab.id, execId, index, stale);
     } catch (e) {
       setExecError(asErrorOut(e));
+    } finally {
+      refreshing.current = false;
     }
   }, [connReady]);
 

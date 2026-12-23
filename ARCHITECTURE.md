@@ -1272,6 +1272,9 @@ the grid shows.
   databases that share a schema the rows would change without a sign. The tab stays on
   its own database, and the next Run goes back to it. The rest of the session (`SET`,
   temporary tables) is as it is now.
+- **Not while its script is unfinished** (waiting on an error, or with statements still
+  to run): freeing the connection would end it. A single query paused on its pages is
+  stopped, as by a Run.
 - It is not recorded in the history: the query is already there.
 - The key is always handled on a SQL tab: the webview would reload the app.
 

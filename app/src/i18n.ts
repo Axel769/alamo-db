@@ -1017,6 +1017,7 @@ const IT: Record<string, string> = {
   "Open settings": "Apri le impostazioni",
   "Run the whole script": "Esegui tutto lo script",
   "Refresh the result": "Aggiorna il risultato",
+  "The script has not finished: let it end or stop it, then refresh.": "Lo script non è finito: lascialo finire o fermalo, poi aggiorna.",
   "Refresh runs again only queries that read data. To repeat this one, use Run.": "Aggiorna riesegue solo le query che leggono dati. Per ripetere questa usa Esegui.",
   "Cancel the running query": "Annulla la query in corso",
   "Autocomplete": "Completamento",

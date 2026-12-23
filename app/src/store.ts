@@ -855,6 +855,7 @@ export const useStore = create<Store>((set, get) => ({
                 selected: 0,
                 pins: [],
                 pinShown: null,
+                refresh: null,
               }
             : t
         ),
@@ -1433,7 +1434,8 @@ export const useStore = create<Store>((set, get) => ({
           if (ev.outcome.kind === "cancelled") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "exported") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "failed") t.selected = ev.index;
-          if (ev.outcome.kind !== "cancelled" || t.refresh?.stale) swapIn();
+          // A cancel before the statement is sent makes it "skipped".
+          if (!["cancelled", "skipped"].includes(ev.outcome.kind) || t.refresh?.stale) swapIn();
           break;
         }
         case "finished": {
