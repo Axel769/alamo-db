@@ -51,6 +51,7 @@ import {
   TextAlignStart,
   Upload,
   X,
+  Zap,
 } from "lucide-react";
 
 const base = { size: 14, strokeWidth: 1.75, "aria-hidden": true } as const;
@@ -113,7 +114,14 @@ export const IconSettings = (p: LucideProps) => <Settings {...big} {...p} />;
 export function ProgramIcon({ kind }: { kind: string }) {
   if (kind === "procedure") return <SquarePlay {...base} />;
   if (kind === "event") return <CalendarClock {...base} />;
+  if (kind === "trigger") return <Zap {...base} />;
   return <SquareFunction {...base} />;
+}
+
+/// Icon of a tab from what it shows.
+export function TabIcon({ tab }: { tab: { kind: string; program: { kind: string } | null } }) {
+  if (tab.program) return <ProgramIcon kind={tab.program.kind} />;
+  return tab.kind === "table" ? <IconTable /> : <IconSql />;
 }
 
 /// Icon of a relation from its `kind` (introspection).

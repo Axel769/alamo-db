@@ -1942,6 +1942,21 @@ async fn table_triggers(
     Ok(v.into_iter().map(Into::into).collect())
 }
 
+/// The code of a program or trigger, for its tab.
+#[tauri::command]
+async fn program_source(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    program: alamo_session::introspect::ProgramRefIn,
+) -> Result<alamo_session::introspect::ProgramSourceOut, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    let source = session
+        .program_source(&program.try_into().map_err(internal)?)
+        .await
+        .map_err(|e| ErrorOut::from(&*e))?;
+    Ok(source.into())
+}
+
 #[tauri::command]
 async fn schema_columns(
     state: State<'_, AppState>,
@@ -4040,6 +4055,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             schema_relations_all,
             schema_programs,
             table_triggers,
+            program_source,
             schema_columns,
             schema_foreign_keys,
             autocomplete_catalog,

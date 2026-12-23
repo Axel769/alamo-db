@@ -9,7 +9,26 @@
 // `running` flags, no global counter.
 import { create } from "zustand";
 import {
-  BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableDef, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
+  BoundSpan,
+  CellAssign,
+  ColumnOut,
+  ConnSecurity,
+  emptyTableQuery,
+  ErrorOut,
+  ExecEvent,
+  ipc,
+  OrderBy,
+  OutcomeOut,
+  ParamValue,
+  PendingValue,
+  PlanOut,
+  Profile,
+  ProgramRef,
+  ResultSourceOut,
+  TableDef,
+  TableMoreOut,
+  TableQuery,
+  TxnState,
 } from "./ipc";
 import { barOrder, distinctDbs, emptyDbs, slotOf, withMarkers } from "./dbSlots";
 import { canSwitchDb } from "./engines";
@@ -116,7 +135,8 @@ export const isPaused = (st: StatementUi): boolean => st.budgetPaused || st.erro
 /// Table a table tab points to (§9.5).
 export type TableRef = { schema: string; name: string };
 export type TableSub = "data" | "structure" | "ddl";
-export type TabKind = "sql" | "table";
+/// "program": the code of a procedure, function, event or trigger.
+export type TabKind = "sql" | "table" | "program";
 /// Which connection a tab's execution runs on (§3.1): the editor's sticky
 /// or the shared one of the table tabs.
 export type Lane = "sticky" | "shared";
@@ -238,6 +258,8 @@ export type TabUi = {
   profileId: number | null;
   /// Present only for kind "table".
   table: TableRef | null;
+  /// Present only for kind "program".
+  program: ProgramRef | null;
   /// Database of the SQL tab (MySQL): every tab has its own, it is not the
   /// connection's. The `USE` on the sticky starts BEFORE executing, if the
   /// connection's database is another. `null` = whatever is there.
@@ -390,6 +412,7 @@ export function emptyTab(
     connId,
     profileId,
     table,
+    program: null,
     db,
     sub: "data",
     tableQuery: emptyTableQuery(),

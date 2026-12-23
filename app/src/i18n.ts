@@ -204,6 +204,12 @@ const IT: Record<string, string> = {
   "loading…": "caricamento…",
   "searching the tables…": "cerco le tabelle…",
   "Procedures": "Procedure",
+  "Procedure": "Procedura",
+  "Event": "Evento",
+  "Trigger": "Trigger",
+  "code not available": "codice non disponibile",
+  "Read the code again": "Rileggi il codice",
+  "Open the code": "Apri il codice",
   "Functions": "Funzioni",
   "Events": "Eventi",
   "procedures and functions unavailable": "procedure e funzioni non disponibili",
@@ -1271,6 +1277,15 @@ const IT: Record<string, string> = {
 /// format strings: `{name}` / `{}` placeholders become wildcards. Grouped by
 /// crate; keep them in sync when a backend message changes.
 const MSG: Record<string, string> = {
+  // Stored programs (§10).
+  "The server does not show this code to this user": "Il server non mostra questo codice a questo utente",
+  "The code is shown to the user that created it (its DEFINER) and to users with SHOW_ROUTINE (from MySQL 8.0.20) or SELECT on every database.":
+    "Il codice è visibile all'utente che l'ha creato (il DEFINER) e a chi ha il permesso SHOW_ROUTINE (da MySQL 8.0.20) oppure SELECT su tutti i database.",
+  "The code is shown to the user that created it (its DEFINER) and to users with SELECT on the table mysql.proc, or with SHOW CREATE ROUTINE from MariaDB 11.3.":
+    "Il codice è visibile all'utente che l'ha creato (il DEFINER) e a chi ha il permesso SELECT sulla tabella mysql.proc, oppure SHOW CREATE ROUTINE da MariaDB 11.3.",
+  "It no longer exists on the server: refresh the tree": "Non esiste più sul server: aggiorna l'albero",
+  "An aggregate function has no code: it combines other functions":
+    "Una funzione di aggregazione non ha codice: combina altre funzioni",
   // Structure editor (§9.5.8): what keeps a change from becoming SQL.
   "The table needs a name": "Serve un nome per la tabella",
   "The column needs a name": "Serve un nome per la colonna",

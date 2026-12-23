@@ -265,6 +265,17 @@ export type ProgramOut = {
   comment: string | null;
 };
 
+/// One program or trigger on the server. `arguments` is part of the name on
+/// PG; `table` is a trigger's.
+export type ProgramRef = {
+  schema: string;
+  name: string;
+  kind: ProgramKind | "trigger";
+  arguments: string | null;
+  table: string | null;
+};
+export type ProgramSource = { code: string };
+
 /// A trigger of a table; `function` is what it calls (PG), null where the
 /// body is in the trigger.
 export type TriggerOut = {
@@ -768,6 +779,7 @@ export const ipc = {
     invoke<ProgramOut[]>("schema_programs", { connId, schema }),
   tableTriggers: (connId: number, schema: string, table: string) =>
     invoke<TriggerOut[]>("table_triggers", { connId, schema, table }),
+  programSource: (connId: number, program: ProgramRef) => invoke<ProgramSource>("program_source", { connId, program }),
   schemaColumns: (connId: number, schema: string, table: string) =>
     invoke<ColumnInfoOut[]>("schema_columns", { connId, schema, table }),
   /// Foreign keys touching the table, outgoing and incoming.

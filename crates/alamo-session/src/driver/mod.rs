@@ -20,6 +20,7 @@ use std::sync::Arc;
 use alamo_core::dialect::{Capabilities, Dialect};
 use alamo_core::error::DbError;
 use alamo_core::meta::ColumnSource;
+use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
@@ -326,6 +327,9 @@ pub trait Connection: Send + Sync + 'static {
         schema: &'a str,
         table: &'a str,
     ) -> BoxFuture<'a, DbResult<Vec<TriggerInfo>>>;
+
+    /// The code of a program or trigger; an error says why there is none.
+    fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>>;
 
     fn columns<'a>(
         &'a self,

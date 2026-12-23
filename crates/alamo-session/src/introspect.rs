@@ -5,11 +5,13 @@
 //! The types serialized towards the UI live here too, so `app` stays pure
 //! wiring (same pact as `events.rs`).
 
+use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::{
     ColumnDef, DatabaseDef, DdlRequest, FkAction, Generated, IndexDef, KeyDef, TableDef,
 };
 use alamo_core::schema_info::{
-    ColumnInfo, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats, TriggerInfo,
+    ColumnInfo, ForeignKey, ProgramInfo, ProgramKind, RelationInfo, SchemaInfo, SchemaStats,
+    TriggerInfo,
 };
 use serde::{Deserialize, Serialize};
 
@@ -374,6 +376,45 @@ impl From<ProgramInfo> for ProgramOut {
             returns: p.returns,
             comment: p.comment,
         }
+    }
+}
+
+/// A program named by the UI: `ProgramOut`, or a trigger with its table.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProgramRefIn {
+    pub schema: String,
+    pub name: String,
+    /// `procedure | function | event | trigger`.
+    pub kind: String,
+    #[serde(default)]
+    pub arguments: Option<String>,
+    #[serde(default)]
+    pub table: Option<String>,
+}
+
+impl TryFrom<ProgramRefIn> for ProgramRef {
+    type Error = String;
+
+    fn try_from(p: ProgramRefIn) -> Result<Self, String> {
+        Ok(ProgramRef {
+            kind: ProgramKind::parse(&p.kind)
+                .ok_or_else(|| format!("unknown program kind: {}", p.kind))?,
+            schema: p.schema,
+            name: p.name,
+            arguments: p.arguments,
+            table: p.table,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ProgramSourceOut {
+    pub code: String,
+}
+
+impl From<ProgramSource> for ProgramSourceOut {
+    fn from(s: ProgramSource) -> Self {
+        ProgramSourceOut { code: s.code }
     }
 }
 

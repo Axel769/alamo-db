@@ -47,6 +47,7 @@ import SchemaTree from "./SchemaTree";
 import { recordHistory } from "./history";
 import { runLabel, runTime } from "./clock";
 import TabBar from "./TabBar";
+import ProgramTab from "./ProgramTab";
 import TableTab from "./TableTab";
 import { freeSticky, stopExecution } from "./sticky";
 import { ErrorPanel, resultIncomplete, singleSourceTable, StatementPane } from "./ResultPane";
@@ -1759,7 +1760,7 @@ function StudioInner() {
             the table tab would live in the 38% reserved for the editor. */}
         <div
           ref={studioMain}
-          className={"studio-main" + (!tab || tab.kind === "table" ? " no-editor" : "") + mainLayout}
+          className={"studio-main" + (!tab || tab.kind !== "sql" ? " no-editor" : "") + mainLayout}
           // Height chosen by the user; min(): never beyond the area's space,
           // the editor keeps at least the template's 120px.
           style={
@@ -1769,10 +1770,10 @@ function StudioInner() {
           }
         >
           <TabBar />
-          {/* The editor is a singleton (§9.2): with a table tab active or no
-              tab it is hidden, never unmount the view. */}
+          {/* The editor is a singleton (§9.2): with another kind of tab active or
+              no tab it is hidden, never unmount the view. */}
           {/* Query bar (SQL tabs only): what it runs on and the commands. */}
-          <div className="query-bar" style={!tab || tab.kind === "table" ? { display: "none" } : undefined}>
+          <div className="query-bar" style={!tab || tab.kind !== "sql" ? { display: "none" } : undefined}>
             <span
               className="ctx-chip"
               style={{ "--conn": connColor(profile) } as React.CSSProperties}
@@ -1807,7 +1808,7 @@ function StudioInner() {
                 className="btn primary"
                 onClick={() => void run()}
                 disabled={
-                  !tab || tab.kind === "table" || tab.connId === null || (anyRunning && !stickyPaused) || tabConnecting
+                  !tab || tab.kind !== "sql" || tab.connId === null || (anyRunning && !stickyPaused) || tabConnecting
                 }
                 title={
                   stickyPaused
@@ -1848,7 +1849,7 @@ function StudioInner() {
               <button
                 className="btn primary run-more"
                 disabled={
-                  !tab || tab.kind === "table" || tab.connId === null || (anyRunning && !stickyPaused) || tabConnecting
+                  !tab || tab.kind !== "sql" || tab.connId === null || (anyRunning && !stickyPaused) || tabConnecting
                 }
                 title={t("Other ways to run")}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -1948,7 +1949,7 @@ function StudioInner() {
           <div
             className="editor-pane"
             ref={editorHost}
-            style={!tab || tab.kind === "table" ? { display: "none" } : undefined}
+            style={!tab || tab.kind !== "sql" ? { display: "none" } : undefined}
           />
           {page ? (
             <ConnectionPage
@@ -1994,6 +1995,8 @@ function StudioInner() {
             />
           ) : tab?.kind === "table" ? (
             <TableTab key={tab.id} tab={tab} gridHost={gridHost} gridSize={gridSize} />
+          ) : tab?.kind === "program" ? (
+            <ProgramTab key={tab.id} tab={tab} />
           ) : sqlTab && !resultsOpen ? (
             resultsAvailable && (
               <ResultsHandle open={false} summary={sel ? stmtOutcome(sel) : ""} onToggle={toggleResults} />

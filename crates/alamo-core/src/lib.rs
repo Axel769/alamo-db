@@ -26,6 +26,7 @@ pub mod lexer;
 pub mod lob;
 pub mod meta;
 pub mod params;
+pub mod program;
 pub mod result_set;
 pub mod schema_edit;
 pub mod schema_info;

@@ -3,6 +3,8 @@
 //! connection dedicated to introspection (§3), never on the sticky one:
 //! browsing the schema during an open transaction must not block.
 
+use alamo_core::error::{DbError, ErrorCategory};
+use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::{ColumnDef, FkAction, Generated, IndexDef, KeyDef, TableDef};
 use alamo_core::schema_info::{
     ColumnInfo, ForeignKey, ProgramInfo, ProgramKind, RelKind, RelationInfo, SchemaInfo,
@@ -329,6 +331,50 @@ pub async fn triggers(
             }
         })
         .collect())
+}
+
+/// The code of a program or trigger. A trigger's code is its `CREATE
+/// TRIGGER`: what it does is in the function it calls.
+pub async fn program_source(client: &Client, p: &ProgramRef) -> Result<ProgramSource, PgError> {
+    let row = if p.kind == ProgramKind::Trigger {
+        client
+            .query_opt(
+                "SELECT pg_catalog.pg_get_triggerdef(t.oid)
+                 FROM pg_catalog.pg_trigger t
+                 JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1 AND t.tgname = $2 AND c.relname = $3
+                   AND NOT t.tgisinternal",
+                &[&p.schema, &p.name, &p.table],
+            )
+            .await
+    } else {
+        // `pg_get_functiondef` fails on an aggregate: it has no body.
+        client
+            .query_opt(
+                "SELECT CASE WHEN p.prokind <> 'a'
+                             THEN pg_catalog.pg_get_functiondef(p.oid) END
+                 FROM pg_catalog.pg_proc p
+                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname = $1 AND p.proname = $2
+                   AND pg_catalog.pg_get_function_identity_arguments(p.oid) = COALESCE($3, '')",
+                &[&p.schema, &p.name, &p.arguments],
+            )
+            .await
+    }
+    .map_err(PgError::from)?;
+    let refuse = |m: &str| {
+        PgError::Db(Box::new(
+            DbError::internal(m).with_category(ErrorCategory::Sql),
+        ))
+    };
+    let row = row.ok_or_else(|| refuse("It no longer exists on the server: refresh the tree"))?;
+    let code: Option<String> = row.get(0);
+    let code = code
+        .ok_or_else(|| refuse("An aggregate function has no code: it combines other functions"))?;
+    Ok(ProgramSource {
+        code: code.trim_end().to_owned(),
+    })
 }
 
 /// Columns of a relation, in `attnum` order. `format_type` produces the name

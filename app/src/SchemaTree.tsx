@@ -20,7 +20,8 @@ import { t, useLang } from "./i18n";
 import { ColumnInfoOut, ipc, ProgramKind, ProgramOut, RelationKind, RelationOut } from "./ipc";
 import { connById, ConnUi, hasDbFilter, openConnFor, profileConns, profileDatabase, rootConnId, useStore } from "./store";
 import { connForDatabase } from "./databases";
-import { makePermanent, newSqlTab, newSqlTabOn, newTableDraft, openTablePreview } from "./tabs";
+import { programKey, programRef } from "./programs";
+import { makePermanent, newSqlTab, newSqlTabOn, newTableDraft, openProgramPreview, openTablePreview } from "./tabs";
 import { engineOf } from "./engines";
 import {
   createDatabase,
@@ -56,7 +57,7 @@ import { VirtualRows } from "./virtualRows";
 /// 1 px of padding each side).
 const ROW_HEIGHT = 17;
 const relKey = (r: RelationOut) => r.name;
-const programKey = (p: ProgramOut) => `${p.name}(${p.arguments ?? ""})`;
+const keyOfProgram = (p: ProgramOut) => programKey(programRef(p));
 const PROGRAM_GROUPS: { kind: ProgramKind; label: string }[] = [
   { kind: "procedure", label: "Procedures" },
   { kind: "function", label: "Functions" },
@@ -254,8 +255,13 @@ function TreeMenu() {
       }
     );
   } else if (menu.kind === "program") {
-    head = menu.program.name;
-    items.push(copyItem(menu.program.name));
+    const { connId: id, program: p } = menu;
+    head = p.name;
+    items.push(
+      { label: t("Open"), icon: <ProgramIcon kind={p.kind} />, run: () => makePermanent(openProgramPreview(id, programRef(p))) },
+      "sep",
+      copyItem(p.name)
+    );
   } else {
     const { connId: id, rel } = menu;
     head = rel.name;
@@ -868,9 +874,9 @@ function ProgramGroup({
       {effOpen && (
         <VirtualRows
           items={items}
-          keyOf={programKey}
+          keyOf={keyOfProgram}
           rowHeight={ROW_HEIGHT}
-          render={(p) => <ProgramNode key={programKey(p)} connId={connId} program={p} />}
+          render={(p) => <ProgramNode key={keyOfProgram(p)} connId={connId} program={p} />}
         />
       )}
     </>
@@ -881,7 +887,13 @@ function ProgramNode({ connId, program: p }: { connId: number; program: ProgramO
   const signature = p.arguments === null ? p.name : `${p.name}(${p.arguments})`;
   const title = signature + (p.returns ? ` → ${p.returns}` : "") + (p.comment ? `\n${p.comment}` : "");
   return (
-    <div className="tree-node program" title={title} onContextMenu={(e) => openMenu(e, { kind: "program", connId, program: p })}>
+    <div
+      className="tree-node program"
+      title={title}
+      onClick={() => openProgramPreview(connId, programRef(p))}
+      onDoubleClick={() => makePermanent(openProgramPreview(connId, programRef(p)))}
+      onContextMenu={(e) => openMenu(e, { kind: "program", connId, program: p })}
+    >
       <span className="rel-icon">
         <ProgramIcon kind={p.kind} />
       </span>

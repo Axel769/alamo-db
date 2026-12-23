@@ -4,8 +4,9 @@ use std::any::Any;
 use std::sync::Arc;
 
 use alamo_core::dialect::Dialect;
-use alamo_core::error::DbError;
+use alamo_core::error::{DbError, ErrorCategory};
 use alamo_core::meta::ColumnSource;
+use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
@@ -546,6 +547,28 @@ impl Connection for MyConn {
             introspect::triggers(&mut self.lock().await?.conn, schema, table)
                 .await
                 .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>> {
+        async move {
+            let source = introspect::program_source(&mut self.lock().await?.conn, p)
+                .await
+                .map_err(boxed)?;
+            source.ok_or_else(|| {
+                let mut e = DbError::internal("The server does not show this code to this user")
+                    .with_category(ErrorCategory::Sql);
+                e.hint = Some(
+                    if self.mariadb {
+                        "The code is shown to the user that created it (its DEFINER) and to users with SELECT on the table mysql.proc, or with SHOW CREATE ROUTINE from MariaDB 11.3."
+                    } else {
+                        "The code is shown to the user that created it (its DEFINER) and to users with SHOW_ROUTINE (from MySQL 8.0.20) or SELECT on every database."
+                    }
+                    .into(),
+                );
+                Box::new(e)
+            })
         }
         .boxed()
     }

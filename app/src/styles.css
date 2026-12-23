@@ -718,7 +718,31 @@ body,
 
 .tree-node.program {
   padding-left: 49px;
-  cursor: default;
+}
+
+/* Tab with the code of a stored program. */
+.program-kind {
+  color: var(--cell-muted-fg);
+  padding-left: 6px;
+  white-space: nowrap;
+}
+
+.program-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.program-code {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.program-error {
+  margin: 12px 14px;
 }
 
 .tree-node.col {

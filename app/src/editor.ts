@@ -929,6 +929,122 @@ function appearanceExt(): Extension {
   });
 }
 
+const editorTheme = EditorView.theme({
+  "&": { height: "100%" },
+  // The default caret is black: in dark mode it disappears (black on black).
+  ".cm-content": { caretColor: "var(--cell-fg)" },
+  // Line-number gutter: CodeMirror's default is a fixed light gray,
+  // a white strip in the dark theme.
+  ".cm-gutters": {
+    backgroundColor: "var(--cell-header-bg)",
+    color: "var(--cell-muted-fg)",
+    borderRight: "1px solid var(--cell-border)",
+  },
+  ".cm-activeLineGutter": { backgroundColor: "var(--state-alt)", color: "var(--cell-fg)" },
+  ".cm-activeLine": { backgroundColor: "color-mix(in oklab, var(--state-alt) 55%, transparent)" },
+  ".cm-cursor": { borderLeftColor: "var(--cell-fg)" },
+  ".cm-run-gutter .cm-gutterElement": {
+    width: "16px",
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  ".cm-run-marker": { fontSize: "9px", color: "var(--cell-muted-fg)", opacity: "0.55", cursor: "pointer" },
+  ".cm-run-marker.current": { color: "var(--cell-selection-border)", opacity: "1" },
+  ".cm-run-marker:hover": { color: "var(--cell-selection-border)", opacity: "1" },
+  ".cm-unknown-name": { textDecoration: "underline wavy var(--chrome-warn)", textDecorationSkipInk: "none", textUnderlineOffset: "2px" },
+  ".cm-table-link": { textDecoration: "underline", cursor: "pointer", color: "var(--cell-selection-border)" },
+  ".cm-sql-param": {
+    color: "var(--syn-quoted)",
+    fontWeight: "600",
+    backgroundColor: "color-mix(in oklab, var(--syn-quoted) 12%, transparent)",
+    borderRadius: "3px",
+  },
+  ".cm-stmt-current": { backgroundColor: "color-mix(in oklab, var(--state-selection) 40%, transparent)" },
+  ".cm-sql-error": {
+    textDecoration: "underline wavy var(--cell-prod, #a02a83)",
+    textDecorationColor: "oklch(55% 0.2 25)",
+    backgroundColor: "var(--state-error)",
+  },
+  // Autocomplete tooltip: CodeMirror's defaults are light and in
+  // dark mode the text (light --cell-fg) ended up light on white.
+  ".cm-tooltip": {
+    backgroundColor: "var(--cell-panel-bg)",
+    color: "var(--cell-fg)",
+    border: "1px solid var(--cell-border)",
+    borderRadius: "6px",
+    overflow: "hidden",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
+    color: "var(--cell-fg)",
+  },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {
+    backgroundColor: "var(--state-selection)",
+    color: "var(--cell-fg)",
+  },
+  ".cm-completionIcon": {
+    color: "var(--cell-muted-fg)",
+  },
+  // Search panel: CodeMirror's defaults are fixed light colors.
+  ".cm-panels": {
+    backgroundColor: "var(--cell-header-bg)",
+    color: "var(--cell-fg)",
+  },
+  ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--cell-border)" },
+  ".cm-panel.cm-search": { padding: "6px 8px", fontSize: "var(--text-md)" },
+  ".cm-panel.cm-search input, .cm-panel.cm-search button": {
+    font: "inherit",
+    fontSize: "var(--text-md)",
+    color: "var(--cell-fg)",
+    backgroundColor: "var(--cell-panel-bg)",
+    border: "1px solid var(--cell-border)",
+    borderRadius: "4px",
+    padding: "2px 6px",
+    margin: "0 4px 0 0",
+  },
+  ".cm-panel.cm-search button": { backgroundImage: "none", cursor: "pointer" },
+  ".cm-panel.cm-search button:hover": { backgroundColor: "var(--state-alt)" },
+  ".cm-panel.cm-search label": { fontSize: "var(--text-sm)", color: "var(--cell-muted-fg)", marginRight: "6px" },
+  ".cm-panel.cm-search [name=close]": {
+    color: "var(--cell-muted-fg)",
+    border: "none",
+    backgroundColor: "transparent",
+    fontSize: "var(--text-xl)",
+  },
+  ".cm-searchMatch": {
+    backgroundColor: "color-mix(in oklab, var(--state-modified) 70%, transparent)",
+    outline: "1px solid color-mix(in oklab, var(--state-modified) 90%, var(--cell-fg))",
+  },
+  ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--state-modified)" },
+  ".cm-selectionMatch": { backgroundColor: "color-mix(in oklab, var(--state-selection) 70%, transparent)" },
+});
+
+/// An editor of its own for one text (the code of a stored program): the
+/// look and the keys of the SQL tabs, without running, autosave and
+/// completion.
+export function codeEditorState(doc: string, dialect: string): EditorState {
+  const keys: KeyBinding[] = [
+    ...(bindings().get("editor.search") ?? []).map((key) => ({ key, run: openSearchPanel })),
+    ...fixedKeymap(defaultKeymap, searchKeymap),
+  ];
+  return EditorState.create({
+    doc,
+    extensions: [
+      lineNumbers(),
+      new LanguageSupport(sqlSyntax(dialect).lang.language),
+      syntaxHighlighting(sqlHighlight),
+      Prec.highest(functionCallPlugin),
+      search({ top: true }),
+      highlightSelectionMatches(),
+      phrasesExt(),
+      appearanceExt(),
+      keymap.of(keys),
+      EditorState.readOnly.of(true),
+      editorTheme,
+    ],
+  });
+}
+
 export class SqlEditor {
   view: EditorView;
   private themeCompartment = new Compartment();
@@ -1034,95 +1150,7 @@ export class SqlEditor {
         this.keymapCompartment.of(actionKeymap(onRun, () => this.onFormat?.())),
         errorField,
         keymap.of([{ key: "Tab", run: insertIndent, shift: indentLess }, ...fixedKeymap(defaultKeymap, historyKeymap, searchKeymap)]),
-        EditorView.theme({
-          "&": { height: "100%" },
-          // The default caret is black: in dark mode it disappears (black on black).
-          ".cm-content": { caretColor: "var(--cell-fg)" },
-          // Line-number gutter: CodeMirror's default is a fixed light gray,
-          // a white strip in the dark theme.
-          ".cm-gutters": {
-            backgroundColor: "var(--cell-header-bg)",
-            color: "var(--cell-muted-fg)",
-            borderRight: "1px solid var(--cell-border)",
-          },
-          ".cm-activeLineGutter": { backgroundColor: "var(--state-alt)", color: "var(--cell-fg)" },
-          ".cm-activeLine": { backgroundColor: "color-mix(in oklab, var(--state-alt) 55%, transparent)" },
-          ".cm-cursor": { borderLeftColor: "var(--cell-fg)" },
-          ".cm-run-gutter .cm-gutterElement": {
-            width: "16px",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-          },
-          ".cm-run-marker": { fontSize: "9px", color: "var(--cell-muted-fg)", opacity: "0.55", cursor: "pointer" },
-          ".cm-run-marker.current": { color: "var(--cell-selection-border)", opacity: "1" },
-          ".cm-run-marker:hover": { color: "var(--cell-selection-border)", opacity: "1" },
-          ".cm-unknown-name": { textDecoration: "underline wavy var(--chrome-warn)", textDecorationSkipInk: "none", textUnderlineOffset: "2px" },
-          ".cm-table-link": { textDecoration: "underline", cursor: "pointer", color: "var(--cell-selection-border)" },
-          ".cm-sql-param": {
-            color: "var(--syn-quoted)",
-            fontWeight: "600",
-            backgroundColor: "color-mix(in oklab, var(--syn-quoted) 12%, transparent)",
-            borderRadius: "3px",
-          },
-          ".cm-stmt-current": { backgroundColor: "color-mix(in oklab, var(--state-selection) 40%, transparent)" },
-          ".cm-sql-error": {
-            textDecoration: "underline wavy var(--cell-prod, #a02a83)",
-            textDecorationColor: "oklch(55% 0.2 25)",
-            backgroundColor: "var(--state-error)",
-          },
-          // Autocomplete tooltip: CodeMirror's defaults are light and in
-          // dark mode the text (light --cell-fg) ended up light on white.
-          ".cm-tooltip": {
-            backgroundColor: "var(--cell-panel-bg)",
-            color: "var(--cell-fg)",
-            border: "1px solid var(--cell-border)",
-            borderRadius: "6px",
-            overflow: "hidden",
-          },
-          ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
-            color: "var(--cell-fg)",
-          },
-          ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {
-            backgroundColor: "var(--state-selection)",
-            color: "var(--cell-fg)",
-          },
-          ".cm-completionIcon": {
-            color: "var(--cell-muted-fg)",
-          },
-          // Search panel: CodeMirror's defaults are fixed light colors.
-          ".cm-panels": {
-            backgroundColor: "var(--cell-header-bg)",
-            color: "var(--cell-fg)",
-          },
-          ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--cell-border)" },
-          ".cm-panel.cm-search": { padding: "6px 8px", fontSize: "var(--text-md)" },
-          ".cm-panel.cm-search input, .cm-panel.cm-search button": {
-            font: "inherit",
-            fontSize: "var(--text-md)",
-            color: "var(--cell-fg)",
-            backgroundColor: "var(--cell-panel-bg)",
-            border: "1px solid var(--cell-border)",
-            borderRadius: "4px",
-            padding: "2px 6px",
-            margin: "0 4px 0 0",
-          },
-          ".cm-panel.cm-search button": { backgroundImage: "none", cursor: "pointer" },
-          ".cm-panel.cm-search button:hover": { backgroundColor: "var(--state-alt)" },
-          ".cm-panel.cm-search label": { fontSize: "var(--text-sm)", color: "var(--cell-muted-fg)", marginRight: "6px" },
-          ".cm-panel.cm-search [name=close]": {
-            color: "var(--cell-muted-fg)",
-            border: "none",
-            backgroundColor: "transparent",
-            fontSize: "var(--text-xl)",
-          },
-          ".cm-searchMatch": {
-            backgroundColor: "color-mix(in oklab, var(--state-modified) 70%, transparent)",
-            outline: "1px solid color-mix(in oklab, var(--state-modified) 90%, var(--cell-fg))",
-          },
-          ".cm-searchMatch.cm-searchMatch-selected": { backgroundColor: "var(--state-modified)" },
-          ".cm-selectionMatch": { backgroundColor: "color-mix(in oklab, var(--state-selection) 70%, transparent)" },
-        }),
+        editorTheme,
         this.themeCompartment.of([]),
       ],
     });

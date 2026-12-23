@@ -12,7 +12,8 @@ import { useAction, withKey } from "./keymap";
 import { asErrorOut } from "./errors";
 import { engineName, engineOf, transactionalDdl } from "./engines";
 import { sqlPieces } from "./editor";
-import { persistWorkspace, releaseTabResults } from "./tabs";
+import { makePermanent, openProgramPreview, persistWorkspace, releaseTabResults } from "./tabs";
+import { triggerRef } from "./programs";
 import { DdlChip, openDdl } from "./DdlDialog";
 import { invalidateTable } from "./schemaCache";
 import { useCopy } from "./copy";
@@ -876,7 +877,13 @@ function TriggersSection({ connId, table }: { connId: number; table: TableRef })
             {q.data.map((g) => (
               <tr key={g.name}>
                 <td className="mono">
-                  {g.name}
+                  <button
+                    className="btn link small mono"
+                    title={t("Open the code")}
+                    onClick={() => makePermanent(openProgramPreview(connId, triggerRef(table.schema, table.name, g.name)))}
+                  >
+                    {g.name}
+                  </button>
                   {!g.enabled && <span className="struct-note"> · {t("disabled")}</span>}
                 </td>
                 <td className="mono">

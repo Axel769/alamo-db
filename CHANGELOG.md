@@ -15,6 +15,7 @@ Before launching "Release (alpha)": bump `version` in
 
 - Schema tree: procedures, functions and (MySQL, MariaDB) events of a database are listed above its tables, in folded groups with their number; a database without any shows no group. On PostgreSQL functions with the same name are told apart by their arguments. The tree filter finds them too, in every database.
 - Table tab: the Structure view lists the triggers of the table: when they run, on which changes, if they are disabled and, on PostgreSQL, the function they call.
+- Procedures, functions, events and triggers: a click opens their code in a tab, coloured and ready to copy (a trigger from the Structure view of its table). If the server does not show it to your user, the tab says which permission is missing.
 
 ## [0.1.0-alpha.25] - 2026-12-23
 

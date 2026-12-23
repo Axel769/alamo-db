@@ -32,6 +32,7 @@ use alamo_core::error::{DbError, ErrorCategory};
 use std::collections::HashMap;
 
 use alamo_core::meta::ColumnSource;
+use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::{DdlRequest, TableDef};
 use alamo_core::schema_info::{
     ColumnInfo, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats, SourceColumn,
@@ -1202,6 +1203,11 @@ impl Session {
             .await?
             .triggers(schema, table)
             .await
+    }
+
+    /// The code of a program or trigger, on introspection like the DDL.
+    pub async fn program_source(&self, p: &ProgramRef) -> Result<ProgramSource, Box<DbError>> {
+        self.introspect_session().await?.program_source(p).await
     }
 
     pub async fn columns(

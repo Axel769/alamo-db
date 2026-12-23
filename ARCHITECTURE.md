@@ -1943,7 +1943,11 @@ dialect's rules both would look like reads.
   schemas, whose thousands of functions would bury the user's. Triggers belong to a table
   and are read with its Structure, outside `TableDef`: they are not part of its draft.
   MySQL and MariaDB hide without a word what the user has no privilege on, so an empty
-  trigger list says "that this user can see".
+  trigger list says "that this user can see". The code opens in a tab of its own kind
+  (`program`), not in an SQL tab: there ⌘Enter would run pieces of a routine's body. Its
+  text is the server's own `CREATE` (`SHOW CREATE …`, `pg_get_functiondef`), never rebuilt
+  from the catalog; MySQL answers NULL to a user that may run a routine but not read it,
+  and that becomes an error naming the privilege.
 
 ---
 

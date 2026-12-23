@@ -6,6 +6,7 @@ use std::sync::Arc;
 use alamo_core::dialect::Dialect;
 use alamo_core::error::DbError;
 use alamo_core::meta::ColumnSource;
+use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::TableDef;
 use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
@@ -413,6 +414,15 @@ impl Connection for PgConn {
     ) -> BoxFuture<'a, DbResult<Vec<TriggerInfo>>> {
         async move {
             introspect::triggers(&self.0.client, schema, table)
+                .await
+                .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn program_source<'a>(&'a self, p: &'a ProgramRef) -> BoxFuture<'a, DbResult<ProgramSource>> {
+        async move {
+            introspect::program_source(&self.0.client, p)
                 .await
                 .map_err(boxed)
         }

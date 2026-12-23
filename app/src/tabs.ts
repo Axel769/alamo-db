@@ -8,7 +8,8 @@ import { EditorState } from "@codemirror/state";
 import { guardUnsaved } from "./pending";
 import { RunMode, SqlEditor } from "./editor";
 import { t } from "./i18n";
-import { ipc, normalizeTableQuery, ParamValue, TableDef, TableQuery } from "./ipc";
+import { ipc, normalizeTableQuery, ParamValue, ProgramRef, TableDef, TableQuery } from "./ipc";
+import { programKey } from "./programs";
 import { dropCache } from "./rowCache";
 import { withMarkers } from "./dbSlots";
 import { connForDatabase, openDatabaseList, openDatabasePageOn } from "./databases";
@@ -29,6 +30,7 @@ import {
   tabGroup,
   TableRef,
   TabFile,
+  TabKind,
   TabUi,
   useStore,
 } from "./store";
@@ -39,8 +41,9 @@ type PersistedTab = {
   title: string;
   preview: boolean;
   // Absent in workspaces written before table tabs: default "sql".
-  kind?: "sql" | "table";
+  kind?: TabKind;
   table?: TableRef | null;
+  program?: ProgramRef | null;
   pinned?: boolean;
   // Absent in workspaces written before the re-query (decision 10).
   tableQuery?: TableQuery;
@@ -155,6 +158,7 @@ export function persistWorkspace(): void {
         preview: t.preview,
         kind: t.kind,
         table: t.table,
+        program: t.program,
         pinned: t.pinned,
         tableQuery: t.tableQuery,
         profileId: t.profileId,
@@ -217,7 +221,7 @@ export async function loadWorkspace(): Promise<void> {
         );
         // Workspaces saved before the WHERE bar or the multi-column sort.
         const tableQuery = t.tableQuery ? normalizeTableQuery(t.tableQuery) : tab.tableQuery;
-        return { ...tab, pinned: t.pinned ?? false, tableQuery, file: t.file ?? null, params: t.params ?? {} };
+        return { ...tab, pinned: t.pinned ?? false, tableQuery, program: t.program ?? null, file: t.file ?? null, params: t.params ?? {} };
       }),
       active,
       ws.tabs.length === 0 ? 0 : ws.next
@@ -411,28 +415,36 @@ function pgDbOf(connId: number | null): string | null {
   return conn?.oneDbPerConn ? (conn.currentDb ?? profileDatabase(conn)) : null;
 }
 
-export function newTableTab(connId: number, schema: string, name: string, preview = false): string {
+/// What a tab opened from the tree shows, before it has an id.
+type TabMaker = (id: string, preview: boolean) => TabUi;
+
+const tableTab =
+  (connId: number, schema: string, name: string): TabMaker =>
+  (id, preview) => ({
+    ...emptyTab(id, tableTitle(schema, name), preview, "table", { schema, name }, connId, profileIdOf(connId), pgDbOf(connId)),
+    applyDefaultSort: true,
+  });
+
+/// `db`: on MySQL the program's schema is the tab's database.
+const programTab =
+  (connId: number, program: ProgramRef): TabMaker =>
+  (id, preview) => ({
+    ...emptyTab(id, program.name, preview, "program", null, connId, profileIdOf(connId), pgDbOf(connId) ?? program.schema),
+    program,
+  });
+
+function addNewTab(make: TabMaker, preview: boolean): string {
   saveActiveState();
   const s = useStore.getState();
   const id = String(s.nextTabId);
   useStore.setState({ nextTabId: s.nextTabId + 1 });
-  useStore
-    .getState()
-    .addTab({
-      ...emptyTab(
-        id,
-        tableTitle(schema, name),
-        preview,
-        "table",
-        { schema, name },
-        connId,
-        profileIdOf(connId),
-        pgDbOf(connId)
-      ),
-      applyDefaultSort: true,
-    });
+  useStore.getState().addTab(make(id, preview));
   persistWorkspace();
   return id;
+}
+
+export function newTableTab(connId: number, schema: string, name: string): string {
+  return addNewTab(tableTab(connId, schema, name), false);
 }
 
 /// "New table" from the tree (§9.5.8): a table tab on the Structure
@@ -479,16 +491,26 @@ export function newTableDraft(connId: number, schema: string, columnType: string
 /// replaces it. Double click makes it permanent. The data is loaded by the
 /// view (shared lane of ITS connection, §3.1).
 export function openTablePreview(connId: number, schema: string, table: string): string {
-  const s = useStore.getState();
-  // The same table on the same connection is already open: activate it.
-  // Same name on another connection = distinct tab (M3.5).
-  const same = s.tabs.find(
-    (t) =>
-      t.kind === "table" &&
-      t.connId === connId &&
-      t.table?.schema === schema &&
-      t.table?.name === table
+  return openPreview(
+    (t) => t.kind === "table" && t.connId === connId && t.table?.schema === schema && t.table?.name === table,
+    tableTab(connId, schema, table)
   );
+}
+
+/// The code of a program or trigger, opened like a table.
+export function openProgramPreview(connId: number, program: ProgramRef): string {
+  const key = programKey(program);
+  return openPreview(
+    (t) => t.connId === connId && t.program !== null && programKey(t.program) === key,
+    programTab(connId, program)
+  );
+}
+
+/// `isSame`: the tab that already shows it, activated instead. Same name on
+/// another connection = distinct tab (M3.5).
+function openPreview(isSame: (t: TabUi) => boolean, make: TabMaker): string {
+  const s = useStore.getState();
+  const same = s.tabs.find(isSame);
   if (same) {
     activateTab(same.id);
     return same.id;
@@ -498,28 +520,16 @@ export function openTablePreview(connId: number, schema: string, table: string):
   // execution (and the Cancel button). It is promoted and a new one opens.
   if (existing?.running) {
     makePermanent(existing.id);
-    return newTableTab(connId, schema, table, true);
+    return addNewTab(make, true);
   }
   if (existing) {
     saveActiveState();
     releaseTabResults(existing);
     // The preview could be an SQL tab (old workspaces): drop the editor
-    // state and the autosave buffer, the replacement makes it a table tab.
+    // state and the autosave buffer, the replacement is not one.
     states.delete(existing.id);
     void ipc.autosaveDelete(existing.id);
-    const fresh = {
-      ...emptyTab(
-        existing.id,
-        tableTitle(schema, table),
-        true,
-        "table",
-        { schema, name: table },
-        connId,
-        profileIdOf(connId),
-        pgDbOf(connId)
-      ),
-      applyDefaultSort: true,
-    };
+    const fresh = make(existing.id, true);
     // Replacement + repositioning: into the block of its database (§9.5).
     useStore.setState((prev) =>
       placeTab(prev, prev.tabs.filter((t) => t.id !== existing.id), fresh)
@@ -528,7 +538,7 @@ export function openTablePreview(connId: number, schema: string, table: string):
     persistWorkspace();
     return existing.id;
   }
-  return newTableTab(connId, schema, table, true);
+  return addNewTab(make, true);
 }
 
 export function makePermanent(id: string): void {

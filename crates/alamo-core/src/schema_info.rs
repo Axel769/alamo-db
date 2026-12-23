@@ -105,14 +105,15 @@ pub struct RelationInfo {
     pub comment: Option<String>,
 }
 
-/// What a stored program is in the tree. Triggers are not here: they belong
-/// to a table (`TriggerInfo`).
+/// What a stored program is. Triggers are not in the tree's lists: they
+/// belong to a table (`TriggerInfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgramKind {
     Procedure,
     Function,
     /// Scheduled event (MySQL/MariaDB).
     Event,
+    Trigger,
 }
 
 impl ProgramKind {
@@ -121,6 +122,27 @@ impl ProgramKind {
             ProgramKind::Procedure => "procedure",
             ProgramKind::Function => "function",
             ProgramKind::Event => "event",
+            ProgramKind::Trigger => "trigger",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ProgramKind> {
+        Some(match s {
+            "procedure" => ProgramKind::Procedure,
+            "function" => ProgramKind::Function,
+            "event" => ProgramKind::Event,
+            "trigger" => ProgramKind::Trigger,
+            _ => return None,
+        })
+    }
+
+    /// The SQL word (`DROP <this> …`).
+    pub fn sql(self) -> &'static str {
+        match self {
+            ProgramKind::Procedure => "PROCEDURE",
+            ProgramKind::Function => "FUNCTION",
+            ProgramKind::Event => "EVENT",
+            ProgramKind::Trigger => "TRIGGER",
         }
     }
 }

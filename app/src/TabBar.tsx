@@ -38,7 +38,8 @@ import {
 import { openDatabaseList } from "./databases";
 import { emptyDbs } from "./dbSlots";
 import { revealFile, saveTabFile } from "./sqlFiles";
-import { IconChevronDown, IconDb, IconPin, IconPlus, IconSql, IconTable, IconX } from "./icons";
+import { IconChevronDown, IconDb, IconPin, IconPlus, IconX, TabIcon } from "./icons";
+import { programTitle } from "./programs";
 import { connColor } from "./connColor";
 import { ProdTag } from "./ProdTag";
 import { scopeFavs, useFavorites } from "./favorites";
@@ -421,7 +422,7 @@ export default function TabBar() {
               {g.tabs.map((tab, i) => (
                 <Fragment key={tab.id}>
                   {empty.get(i)?.map(marker)}
-                  {i > 0 && tab.kind === "table" && g.tabs[i - 1].kind === "sql" && (
+                  {i > 0 && tab.kind !== "sql" && g.tabs[i - 1].kind === "sql" && (
                     <span className="tab-sep" aria-hidden />
                   )}
                   {subs[i] && (subs[i] !== subs[i - 1] || empty.has(i)) && marker(subs[i])}
@@ -480,7 +481,7 @@ export default function TabBar() {
                 setListOpen(false);
               }}
             >
-              <span className="tab-list-kind">{t.kind === "table" ? <IconTable /> : <IconSql />}</span>
+              <span className="tab-list-kind"><TabIcon tab={t} /></span>
               <span className={"tab-list-title" + (t.preview ? " preview" : "")} dir="auto">
                 {t.title}
               </span>
@@ -730,6 +731,7 @@ function TabMenu({
           )}
         </>
       )}
+      {tab.program && item(t("Copy name"), () => void navigator.clipboard.writeText(tab.program!.name))}
       {tab.kind === "sql" && (
         <>
           {item(t("New query"), () => connId !== null && newSqlTabOn(connId, context || null), {
@@ -877,11 +879,13 @@ function Tab({
       title={
         (tab.kind === "table" && tab.table
           ? `${tab.table.schema}.${tab.table.name}`
+          : tab.program
+          ? programTitle(tab.program)
           : (tab.file ? tab.file.path + (tab.file.dirty ? ` · ${t("unsaved changes")}` : "") : tab.title) +
             (context ? ` · ${context}` : "")) + (goTo ? ` (${goTo})` : "")
       }
     >
-      <span className="tab-icon">{tab.kind === "table" ? <IconTable /> : <IconSql />}</span>
+      <span className="tab-icon"><TabIcon tab={tab} /></span>
       <span className="tab-text">
         <span className="tab-title" dir="auto">
           {head && <span className="tab-title-head">{head}</span>}

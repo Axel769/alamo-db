@@ -13,7 +13,7 @@ import { ipc } from "./ipc";
 import { activeTab, profileConns, useStore } from "./store";
 import { openDatabaseList } from "./databases";
 import { activateTab, makePermanent, newSqlTab, openTablePreview } from "./tabs";
-import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconPlan, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable } from "./icons";
+import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconPlan, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable, TabIcon } from "./icons";
 import { openSqlFile, openSqlFilePath, recentFiles, saveActiveFile, splitPath } from "./sqlFiles";
 import type { TransferKind } from "./ConnectionsTransfer";
 import { canSwitchDb } from "./engines";
@@ -130,13 +130,13 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
       t("Open tabs"),
       store.tabs.map((tb) => {
         const c = store.connections.find((x) => x.connId === tb.connId);
-        const db = tb.kind === "table" ? tb.table?.schema : c?.currentDb;
+        const db = (tb.table ?? tb.program)?.schema ?? c?.currentDb;
         const where = [c?.profile.name, db].filter(Boolean).join(" · ");
         return {
           // The connection name does not enter the tab search: typing it
           // means one wants the connection, not all its tabs.
           key: tb.title + " " + (db ?? ""),
-          item: { group: "", icon: tb.kind === "table" ? <IconTable /> : <IconSql />, title: tb.title, sub: where, run: act(() => activateTab(tb.id)) },
+          item: { group: "", icon: <TabIcon tab={tb} />, title: tb.title, sub: where, run: act(() => activateTab(tb.id)) },
         };
       })
     );

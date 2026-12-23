@@ -11,6 +11,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use alamo_core::program::ProgramRef;
+use alamo_core::schema_info::ProgramKind;
 use alamo_driver_postgres::FetchOptions;
 use alamo_session::driver::builtin_for_url;
 use alamo_session::events::{ExecEvent, OutcomeOut};
@@ -781,6 +783,46 @@ async fn programs_and_triggers_postgres() {
     assert_eq!(trg[1].events, ["TRUNCATE"]);
     assert!(!trg[1].per_row && !trg[1].enabled);
     run_ok(&session, "DROP SCHEMA prog_s CASCADE").await;
+}
+
+#[tokio::test]
+async fn program_source_postgres() {
+    let url = require_url!();
+    let session = Session::connect(&url).await.expect("connection");
+    let _list = SCHEMA_LIST.lock().await;
+    run_ok(
+        &session,
+        "DROP SCHEMA IF EXISTS src_s CASCADE;
+         CREATE SCHEMA src_s;
+         CREATE TABLE src_s.t (id int);
+         CREATE FUNCTION src_s.f(a int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+         CREATE FUNCTION src_s.f(a text) RETURNS int LANGUAGE sql AS 'SELECT 2';
+         CREATE FUNCTION src_s.trg() RETURNS trigger LANGUAGE plpgsql
+             AS $$ BEGIN RETURN NEW; END $$;
+         CREATE TRIGGER t_ins BEFORE INSERT ON src_s.t
+             FOR EACH ROW EXECUTE FUNCTION src_s.trg();
+         CREATE AGGREGATE src_s.total(int) (SFUNC = int4pl, STYPE = int)",
+    )
+    .await;
+    // The overload asked for, not the first with that name.
+    let mut f = program("src_s", "f", ProgramKind::Function);
+    f.arguments = Some("a text".into());
+    let code = session.program_source(&f).await.expect("source").code;
+    assert!(code.starts_with("CREATE OR REPLACE FUNCTION src_s.f(a text)"));
+    assert!(code.contains("SELECT 2"), "{code}");
+    let mut t = program("src_s", "t_ins", ProgramKind::Trigger);
+    t.table = Some("t".into());
+    let code = session.program_source(&t).await.expect("source").code;
+    assert!(code.starts_with("CREATE TRIGGER t_ins BEFORE INSERT ON src_s.t"));
+    // Without code, or gone: said, not an empty tab.
+    let mut agg = program("src_s", "total", ProgramKind::Function);
+    agg.arguments = Some("integer".into());
+    let e = session.program_source(&agg).await.unwrap_err();
+    assert!(e.message.contains("aggregate"), "{e:?}");
+    f.arguments = Some("a json".into());
+    let e = session.program_source(&f).await.unwrap_err();
+    assert!(e.message.contains("no longer exists"), "{e:?}");
+    run_ok(&session, "DROP SCHEMA src_s CASCADE").await;
 }
 
 #[tokio::test]
@@ -1842,6 +1884,16 @@ macro_rules! require_mysql {
             }
         }
     };
+}
+
+fn program(schema: &str, name: &str, kind: ProgramKind) -> ProgramRef {
+    ProgramRef {
+        schema: schema.into(),
+        name: name.into(),
+        kind,
+        arguments: None,
+        table: None,
+    }
 }
 
 /// Runs `sql` and waits for it to finish; a statement error fails the test.
@@ -3000,6 +3052,54 @@ async fn programs_and_triggers_mysql() {
             ("prog_after", "AFTER", "INSERT".to_owned()),
         ]
     );
+    for sql in clean {
+        run_ok(&session, sql).await;
+    }
+}
+
+#[tokio::test]
+async fn program_source_mysql() {
+    let url = require_mysql!();
+    let session = Session::connect(&url).await.expect("connection");
+    let clean = [
+        "DROP TABLE IF EXISTS src_t",
+        "DROP PROCEDURE IF EXISTS src_p",
+        "DROP PROCEDURE IF EXISTS src_hidden",
+        "DROP FUNCTION IF EXISTS src_f",
+        "DROP EVENT IF EXISTS src_e",
+        "DROP USER IF EXISTS src_low",
+    ];
+    for sql in clean.into_iter().chain([
+        "CREATE TABLE src_t (id int, n int)",
+        "CREATE PROCEDURE src_p(IN a int) SELECT a, 'one'",
+        "CREATE FUNCTION src_f(a int) RETURNS int DETERMINISTIC RETURN a + 1",
+        "CREATE EVENT src_e ON SCHEDULE EVERY 1 DAY DISABLE DO DO 42",
+        "CREATE TRIGGER src_trg BEFORE INSERT ON src_t FOR EACH ROW SET NEW.n = 7",
+        "CREATE PROCEDURE src_hidden() SELECT 1",
+        "CREATE USER src_low IDENTIFIED BY 'Src-low-1'",
+        "GRANT SELECT, EXECUTE ON alamo_bench.* TO src_low",
+    ]) {
+        run_ok(&session, sql).await;
+    }
+    for (name, kind, part) in [
+        ("src_p", ProgramKind::Procedure, "'one'"),
+        ("src_f", ProgramKind::Function, "a + 1"),
+        ("src_e", ProgramKind::Event, "DO 42"),
+        ("src_trg", ProgramKind::Trigger, "NEW.n = 7"),
+    ] {
+        let p = program("alamo_bench", name, kind);
+        let code = session.program_source(&p).await.expect("source").code;
+        assert!(code.starts_with("CREATE") && code.contains(part), "{code}");
+    }
+    // A user that may run it but not read it is told what is missing.
+    let server = url.rsplit('@').next().unwrap();
+    let low = Session::connect(&format!("mysql://src_low:Src-low-1@{server}"))
+        .await
+        .expect("connection as src_low");
+    let p = program("alamo_bench", "src_hidden", ProgramKind::Procedure);
+    let e = low.program_source(&p).await.unwrap_err();
+    assert!(e.message.contains("does not show"), "{e:?}");
+    assert!(e.hint.as_deref().unwrap().contains("DEFINER"), "{e:?}");
     for sql in clean {
         run_ok(&session, sql).await;
     }

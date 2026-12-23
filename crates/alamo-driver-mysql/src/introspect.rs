@@ -6,6 +6,7 @@
 //! thing: the tree shows databases as schemas.
 
 use alamo_core::dialect::Dialect;
+use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::{ColumnDef, FkAction, Generated, IndexDef, KeyDef, TableDef};
 use alamo_core::schema_info::{
     ColumnInfo, ForeignKey, ProgramInfo, ProgramKind, RelKind, RelationInfo, SchemaInfo,
@@ -235,6 +236,29 @@ pub async fn triggers(
             function: None,
         })
         .collect())
+}
+
+/// The code of a program or trigger. `None`: the program exists but the
+/// server does not show its code to this user.
+pub async fn program_source(
+    conn: &mut Conn,
+    p: &ProgramRef,
+) -> Result<Option<ProgramSource>, MyError> {
+    let row: Option<Row> = conn
+        .query_first(format!(
+            "SHOW CREATE {} {}.{}",
+            p.kind.sql(),
+            quote_ident(&p.schema),
+            quote_ident(&p.name)
+        ))
+        .await
+        .map_err(MyError::from)?;
+    // The columns differ by kind and version: name, sql_mode, then the code,
+    // after the time zone for an event.
+    let code_at = if p.kind == ProgramKind::Event { 3 } else { 2 };
+    Ok(row
+        .and_then(|r| r.get_opt::<Option<String>, usize>(code_at)?.ok().flatten())
+        .map(|code| ProgramSource { code }))
 }
 
 /// Row of `key_column_usage`: constraint, child (schema, table, column),
