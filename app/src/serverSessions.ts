@@ -29,6 +29,8 @@ export function forgetSessionsView(tabId: string): void {
   useViews.setState(({ [tabId]: _, ...rest }) => rest, true);
 }
 
+export const clientLabel = (s: ServerSessionOut): string => [s.client, s.program].filter(Boolean).join(" · ");
+
 export const sessionKey = (s: ServerSessionOut): string => `${s.id} ${s.started ?? ""}`;
 
 /// Doing something, or holding a transaction and its locks.

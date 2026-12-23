@@ -118,6 +118,8 @@ fn boxed(e: MyError) -> Box<DbError> {
     Box::new(e.into_db_error())
 }
 
+const STOP_NOT_ALLOWED: &str = "Your user may only stop its own sessions. For those of other users the server asks for the CONNECTION_ADMIN privilege (or SUPER); on Amazon RDS, for the permission to execute mysql.rds_kill and mysql.rds_kill_query. Those of a system account (SYSTEM_USER), only another one can stop.";
+
 /// Url and connection id stay **outside** the mutex: KILL and terminate are
 /// needed precisely when the connection is busy and the lock would never be
 /// acquired.
@@ -410,6 +412,27 @@ impl Connection for MyConn {
             alamo_driver_mysql::sessions::sessions(&mut self.lock().await?.conn)
                 .await
                 .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn stop_server_session<'a>(
+        &'a self,
+        key: &'a SessionKey,
+        whole: bool,
+    ) -> BoxFuture<'a, DbResult<bool>> {
+        async move {
+            use alamo_driver_mysql::sessions::{stop_session, StopError};
+            stop_session(&mut self.lock().await?.conn, key.id, whole)
+                .await
+                .map_err(|e| match e {
+                    StopError::Other(e) => boxed(e),
+                    StopError::NotAllowed(e) => {
+                        let mut e = boxed(e);
+                        e.hint = Some(STOP_NOT_ALLOWED.into());
+                        e
+                    }
+                })
         }
         .boxed()
     }

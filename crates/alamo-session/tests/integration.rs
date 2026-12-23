@@ -9,7 +9,7 @@
 //! ```
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::DdlRequest;
@@ -6963,7 +6963,7 @@ async fn connect_gives_up_on_a_silent_server() {
         ),
         ("mysql", format!("mysql://u:p@127.0.0.1:{port}/d")),
     ] {
-        let started = std::time::Instant::now();
+        let started = Instant::now();
         let err = Session::connect_with(
             drivers.get(id).unwrap(),
             &url,
@@ -7860,7 +7860,7 @@ async fn explain_plan_mysql() {
 
 // ---------------------------------------------------------- server sessions (§10.1)
 
-use alamo_session::sessions::{ServerSessionOut, ServerSessionsOut};
+use alamo_session::sessions::{ServerSessionOut, ServerSessionsOut, StopSession};
 
 /// The list, read again until `found` sees what it waits for (5 s): another
 /// connection gets to its statement a moment after it was sent.
@@ -7907,15 +7907,10 @@ async fn server_sessions_list(url: &str, sleep_sql: &str, open_txn: &[&str], clo
     assert_eq!(list.seen, "all");
     // Not its own: the connections of `me` are not in what was given.
     assert_eq!(list.sessions.iter().filter(|s| s.own).count(), 1);
-    // The connection that reads the list is not in it.
-    assert!(
-        list.sessions
-            .iter()
-            .filter(|s| s.state == "active")
-            .filter_map(|s| s.query.as_deref())
-            .all(|q| !q.contains("PROCESSLIST") && !q.contains("pg_stat_activity")),
-        "{list:?}"
-    );
+    // The connection that reads the list is not in it: of `me`, only the
+    // main one.
+    let mine = me.server_sessions(&me.own_sessions()).await.unwrap();
+    assert_eq!(mine.sessions.iter().filter(|s| s.own).count(), 1);
 
     let holder = Session::connect(url).await.expect("holder");
     for sql in open_txn {
@@ -8008,4 +8003,184 @@ async fn server_sessions_mysql() {
             .all(|s| s.user.as_deref() == Some("alamo_watcher")),
         "{list:?}"
     );
+}
+
+fn stop_of(s: &ServerSessionOut, whole: bool) -> StopSession {
+    StopSession {
+        id: s.id,
+        started: s.started.clone(),
+        query: s.query.clone(),
+        whole,
+        anyway: false,
+    }
+}
+
+/// `victim` runs `sql` until somebody stops it; what the list says of it.
+async fn runs_long(
+    watcher: &Session,
+    victim: &Session,
+    sql: &str,
+) -> (Collected, ServerSessionOut) {
+    let (c, emit) = collector();
+    victim
+        .execute(sql.into(), FetchOptions::default(), emit)
+        .expect("execute");
+    let list = sessions_when(watcher, victim, |l| {
+        l.sessions.iter().any(|s| s.own && s.state == "active")
+    })
+    .await;
+    let s = list.sessions.into_iter().find(|s| s.own).unwrap();
+    (c, s)
+}
+
+/// Stops a query, then closes a connection, and neither when the session is
+/// no longer what was confirmed.
+async fn stop_sessions(url: &str, long_sql: &str) {
+    let me = Session::connect(url).await.expect("connection");
+    let victim = Session::connect(url).await.expect("victim");
+
+    let (c, s) = runs_long(&me, &victim, long_sql).await;
+    let own = victim.own_sessions();
+    let mut other_query = stop_of(&s, false);
+    other_query.query = Some("SELECT 'another'".into());
+    let out = me.stop_server_session(&other_query, &own).await.unwrap();
+    assert_eq!(out.outcome, "changed");
+    assert_eq!(out.now.and_then(|n| n.query), s.query);
+    // A read-only profile only watches.
+    let watching = Session::connect_opts(
+        builtin_for_url(url),
+        url,
+        false,
+        true,
+        alamo_core::tls::TlsOptions::plain(),
+    )
+    .await
+    .expect("read-only connection");
+    let e = watching
+        .stop_server_session(&stop_of(&s, false), &own)
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("read-only profile"), "{e:?}");
+
+    let started = Instant::now();
+    let out = me.stop_server_session(&stop_of(&s, false), &own).await;
+    assert_eq!(out.unwrap().outcome, "done");
+    wait_done(&c).await;
+    assert!(started.elapsed() < Duration::from_secs(10), "not stopped");
+    // The connection stays, and that query is over.
+    run_ok(&victim, "SELECT 1").await;
+    let out = me.stop_server_session(&stop_of(&s, false), &own).await;
+    assert_eq!(out.unwrap().outcome, "changed");
+
+    let (c, s) = runs_long(&me, &victim, long_sql).await;
+    let mut stale = stop_of(&s, true);
+    stale.query = None;
+    let out = me.stop_server_session(&stale, &own).await.unwrap();
+    assert_eq!(out.outcome, "changed");
+    stale.anyway = true;
+    let out = me.stop_server_session(&stale, &own).await.unwrap();
+    assert_eq!(out.outcome, "done");
+    wait_done(&c).await;
+    for _ in 0..50 {
+        let list = me.server_sessions(&own).await.unwrap();
+        if !list.sessions.iter().any(|x| x.id == s.id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let out = me.stop_server_session(&stop_of(&s, true), &own).await;
+    assert_eq!(out.unwrap().outcome, "gone");
+}
+
+/// The refusal for somebody else's session names the missing permission.
+async fn stop_refused(limited: &Session, victim: &Session, long_sql: &str, permission: &str) {
+    let (_c, s) = runs_long(limited, victim, long_sql).await;
+    for whole in [false, true] {
+        let e = limited
+            .stop_server_session(&stop_of(&s, whole), &victim.own_sessions())
+            .await
+            .unwrap_err();
+        assert!(
+            e.hint.as_deref().is_some_and(|h| h.contains(permission)),
+            "{e:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stop_sessions_pg() {
+    let url = require_url!();
+    stop_sessions(&url, "SELECT pg_sleep(20)").await;
+
+    let admin = Session::connect(&url).await.expect("admin");
+    run_ok(
+        &admin,
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'alamo_stopper')
+         THEN CREATE ROLE alamo_stopper LOGIN PASSWORD 'alamo' IN ROLE pg_read_all_stats;
+         END IF; END $$",
+    )
+    .await;
+    let (_, rest) = url.split_once('@').expect("URL with credentials");
+    let limited = Session::connect(&format!("postgres://alamo_stopper:alamo@{rest}"))
+        .await
+        .expect("limited connection");
+    stop_refused(&limited, &admin, "SELECT pg_sleep(5)", "pg_signal_backend").await;
+}
+
+/// `KILL` refused to who may see the sessions but not stop them; then with
+/// the procedures Amazon RDS has in its place.
+#[tokio::test]
+async fn stop_sessions_mysql() {
+    let url = require_mysql!();
+    stop_sessions(&url, "SELECT SLEEP(20)").await;
+
+    let admin = Session::connect(&url).await.expect("admin");
+    run_ok(
+        &admin,
+        "DROP USER IF EXISTS 'alamo_stopper'@'%';
+         CREATE USER 'alamo_stopper'@'%' IDENTIFIED BY 'alamo';
+         GRANT PROCESS ON *.* TO 'alamo_stopper'@'%';
+         DROP USER IF EXISTS 'alamo_victim'@'%';
+         CREATE USER 'alamo_victim'@'%' IDENTIFIED BY 'alamo'",
+    )
+    .await;
+    let (_, rest) = url.split_once('@').expect("URL with credentials");
+    let server = rest.split_once('/').map_or(rest, |(s, _)| s);
+    let limited = Session::connect(&format!("mysql://alamo_stopper:alamo@{server}/"))
+        .await
+        .expect("limited connection");
+    let victim = Session::connect(&url).await.expect("victim");
+    stop_refused(&limited, &victim, "SELECT SLEEP(3)", "mysql.rds_kill").await;
+
+    run_ok(
+        &admin,
+        "CREATE PROCEDURE mysql.rds_kill(IN thread BIGINT) KILL CONNECTION thread;
+         CREATE PROCEDURE mysql.rds_kill_query(IN thread BIGINT) KILL QUERY thread;
+         GRANT EXECUTE ON PROCEDURE mysql.rds_kill TO 'alamo_stopper'@'%';
+         GRANT EXECUTE ON PROCEDURE mysql.rds_kill_query TO 'alamo_stopper'@'%'",
+    )
+    .await;
+    // An ordinary user: MySQL 8 protects the system accounts (root) from
+    // the procedures too.
+    let victim = Session::connect(&format!("mysql://alamo_victim:alamo@{server}/"))
+        .await
+        .expect("victim");
+    let own = victim.own_sessions();
+    let mut outcomes = Vec::new();
+    for whole in [false, true] {
+        let (c, s) = runs_long(&limited, &victim, "SELECT SLEEP(20)").await;
+        let started = Instant::now();
+        let out = limited.stop_server_session(&stop_of(&s, whole), &own).await;
+        wait_done(&c).await;
+        outcomes.push((out, started.elapsed()));
+    }
+    run_ok(
+        &admin,
+        "DROP PROCEDURE mysql.rds_kill; DROP PROCEDURE mysql.rds_kill_query",
+    )
+    .await;
+    for (out, took) in outcomes {
+        assert_eq!(out.unwrap().outcome, "done");
+        assert!(took < Duration::from_secs(10), "not stopped");
+    }
 }

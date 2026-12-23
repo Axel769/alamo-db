@@ -7019,3 +7019,34 @@ button.profile-pill:hover {
   font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
+
+/* As tall as what it says, not as the forms. */
+.stop-dialog .dialog-body {
+  min-height: 0;
+}
+
+.stop-facts {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: var(--text-md);
+}
+
+.stop-facts > div {
+  display: grid;
+  grid-template-columns: 8em 1fr;
+  gap: 8px;
+}
+
+.stop-facts dt {
+  color: var(--cell-muted-fg);
+}
+
+.stop-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ddl-body > .session-note {
+  padding: 0;
+}

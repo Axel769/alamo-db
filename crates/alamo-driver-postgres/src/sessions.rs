@@ -47,6 +47,31 @@ pub async fn sessions(client: &Client) -> Result<ServerSessions, PgError> {
     })
 }
 
+/// Stops what session `key` runs, or with `whole` closes its connection.
+/// `false` = it no longer exists: the start time is checked in the same
+/// statement, a process id is used again.
+pub async fn stop_session(client: &Client, key: &SessionKey, whole: bool) -> Result<bool, PgError> {
+    let stop = if whole {
+        "pg_terminate_backend"
+    } else {
+        "pg_cancel_backend"
+    };
+    let Ok(pid) = i32::try_from(key.id) else {
+        return Ok(false);
+    };
+    let row = client
+        .query_opt(
+            &format!(
+                "SELECT pg_catalog.{stop}(pid) FROM pg_catalog.pg_stat_activity
+                 WHERE pid = $1 AND {STARTED_SQL} = $2"
+            ),
+            &[&pid, &key.started],
+        )
+        .await
+        .map_err(PgError::from)?;
+    Ok(row.is_some_and(|r| r.get(0)))
+}
+
 fn session(row: &Row) -> ServerSession {
     let text = |i: usize| {
         row.get::<_, Option<String>>(i)

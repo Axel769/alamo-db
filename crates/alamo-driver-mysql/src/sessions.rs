@@ -13,6 +13,13 @@ use crate::error::{rows_as, MyError};
 /// `ER_SPECIFIC_ACCESS_DENIED_ERROR`: a named privilege is missing.
 const PRIVILEGE_MISSING: u16 = 1227;
 
+/// `ER_NO_SUCH_THREAD`.
+const NO_SUCH_THREAD: u16 = 1094;
+/// `ER_KILL_DENIED_ERROR`: somebody else's thread.
+const KILL_DENIED: u16 = 1095;
+/// `ER_SP_DOES_NOT_EXIST`, `ER_PROCACCESS_DENIED_ERROR`.
+const PROCEDURE_UNUSABLE: [u16; 2] = [1305, 1370];
+
 /// Row of `PROCESSLIST`: id, user, host, database, command, seconds, state,
 /// query, whether it was cut.
 type ProcessRow = (
@@ -53,6 +60,54 @@ pub async fn sessions(conn: &mut Conn) -> Result<ServerSessions, MyError> {
             .collect(),
         seen,
     })
+}
+
+/// Stops what session `id` runs, or with `whole` closes its connection.
+/// `false` = it no longer exists.
+///
+/// Amazon RDS gives nobody the privilege to `KILL` the sessions of others:
+/// its own procedures do it, for who may execute them. They are tried after
+/// a refusal, so that no server has to be recognised beforehand.
+pub async fn stop_session(conn: &mut Conn, id: u64, whole: bool) -> Result<bool, StopError> {
+    let (kill, procedure) = if whole {
+        ("KILL", "mysql.rds_kill")
+    } else {
+        ("KILL QUERY", "mysql.rds_kill_query")
+    };
+    let refused = match conn.query_drop(format!("{kill} {id}")).await {
+        Ok(()) => return Ok(true),
+        Err(e) => match server_errno(&e) {
+            Some(NO_SUCH_THREAD) => return Ok(false),
+            Some(KILL_DENIED | PRIVILEGE_MISSING) => e,
+            _ => return Err(StopError::Other(e.into())),
+        },
+    };
+    match conn.query_drop(format!("CALL {procedure}({id})")).await {
+        Ok(()) => Ok(true),
+        Err(e) => match server_errno(&e) {
+            Some(NO_SUCH_THREAD) => Ok(false),
+            // The procedure itself is refused the sessions of a system account.
+            Some(KILL_DENIED | PRIVILEGE_MISSING) => Err(StopError::NotAllowed(e.into())),
+            Some(n) if PROCEDURE_UNUSABLE.contains(&n) => {
+                Err(StopError::NotAllowed(refused.into()))
+            }
+            _ => Err(StopError::Other(e.into())),
+        },
+    }
+}
+
+#[derive(Debug)]
+pub enum StopError {
+    /// This user may not stop the sessions of others: the server's refusal.
+    NotAllowed(MyError),
+    Other(MyError),
+}
+
+fn server_errno(e: &mysql_async::Error) -> Option<u16> {
+    match e {
+        mysql_async::Error::Server(e) => Some(e.code),
+        _ => None,
+    }
 }
 
 /// Seconds since the open transactions began, by connection. `None`: the user

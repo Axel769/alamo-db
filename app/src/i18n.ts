@@ -1330,6 +1330,22 @@ const IT: Record<string, string> = {
   "Not running: this is the last one.": "Non in esecuzione: è l'ultima eseguita.",
   "The server gives only the start of this query.": "Il server dà solo l'inizio di questa query.",
   "This session has ended.": "Questa sessione è finita.",
+  "This connection has already ended: there is nothing to close.": "Questa connessione è già finita: non c'è niente da chiudere.",
+  "That query has already ended: nothing was stopped.": "Quella query è già finita: non è stato fermato niente.",
+  "Nothing was stopped: meanwhile it went on to something else. This is what it does now.": "Non è stato fermato niente: nel frattempo è passata ad altro. Ecco cosa fa adesso.",
+  "Close this connection?": "Chiudere questa connessione?",
+  "Stop this query?": "Fermare questa query?",
+  "open for {time}": "aperta da {time}",
+  "It is a connection of this Alamo.": "È una connessione di questo Alamo.",
+  "The program that runs it gets an error. Its connection stays open.": "Il programma che la esegue riceve un errore. La sua connessione resta aperta.",
+  "Its open transaction is rolled back: the changes it has not committed are lost. The program that uses it gets an error.": "La sua transazione aperta viene annullata: le modifiche non ancora confermate vanno perse. Il programma che la usa riceve un errore.",
+  "If it has a transaction open, the changes it has not committed are lost. The program that uses it gets an error.": "Se ha una transazione aperta, le modifiche non ancora confermate vanno perse. Il programma che la usa riceve un errore.",
+  "Close the connection": "Chiudi la connessione",
+  "Close it anyway": "Chiudila comunque",
+  "Stop the query": "Ferma la query",
+  "Read-only profile: here the sessions can only be watched.": "Profilo in sola lettura: qui le sessioni si possono solo guardare.",
+  "A process of the server: it cannot be stopped from here.": "Un processo del server: da qui non si può fermare.",
+  "Stopping…": "Arresto…",
 };
 
 /// Backend (Rust) messages EN -> IT, used only by `tMsg`. Keys are the Rust
@@ -1436,6 +1452,11 @@ const MSG: Record<string, string> = {
   "another table tab is already loading on the shared connection": "un'altra tab tabella sta già caricando sulla connessione condivisa",
   "result set not found: reload the table": "result set non trovato: ricarica la tabella",
   "the table structure has changed: reload the table": "la struttura della tabella è cambiata: ricarica la tabella",
+  "read-only profile: the sessions of the server can only be watched (§10.1)": "profilo in sola lettura: le sessioni del server si possono solo guardare (§10.1)",
+  "Your user may only stop its own sessions. For those of other users the server asks for the CONNECTION_ADMIN privilege (or SUPER); on Amazon RDS, for the permission to execute mysql.rds_kill and mysql.rds_kill_query. Those of a system account (SYSTEM_USER), only another one can stop.":
+    "Il tuo utente può fermare solo le proprie sessioni. Per quelle degli altri il server chiede il privilegio CONNECTION_ADMIN (o SUPER); su Amazon RDS, il permesso di eseguire mysql.rds_kill e mysql.rds_kill_query. Quelle di un account di sistema (SYSTEM_USER) le può fermare solo un altro account di sistema.",
+  "Your user may only stop its own sessions. For those of other users it must be a member of the pg_signal_backend role; those of a superuser, only a superuser can stop.":
+    "Il tuo utente può fermare solo le proprie sessioni. Per quelle degli altri deve avere il ruolo pg_signal_backend; quelle di un superuser le può fermare solo un superuser.",
   "read-only profile: editing is disabled (§9.7)": "profilo in sola lettura: l'editing è disabilitato (§9.7)",
   "running on the main connection: wait for it to finish": "esecuzione in corso sulla connessione principale: attendere la fine",
   "the shared connection is busy: wait for the table to load": "la connessione condivisa è occupata: attendere il caricamento della tabella",

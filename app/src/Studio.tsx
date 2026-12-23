@@ -48,6 +48,7 @@ import { runLabel, runTime } from "./clock";
 import TabBar from "./TabBar";
 import ProgramTab from "./ProgramTab";
 import SessionsTab from "./SessionsTab";
+import StopSessionDialog from "./StopSessionDialog";
 import { programKey } from "./programs";
 import { invalidatePrograms } from "./schemaCache";
 import TableTab from "./TableTab";
@@ -2230,6 +2231,7 @@ function StudioInner() {
 
       <UnsavedDialog />
       <DdlDialog />
+      <StopSessionDialog />
       <ParamsDialog />
 
       {quitBlocked && (

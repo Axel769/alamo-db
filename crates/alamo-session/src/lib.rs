@@ -1211,24 +1211,6 @@ impl Session {
         self.stats_session().await?.schema_stats().await
     }
 
-    /// This session's connections on the server, to tell them in the list of
-    /// `server_sessions`.
-    pub fn own_sessions(&self) -> Vec<OwnSession> {
-        self.opened.lock().unwrap().own.clone()
-    }
-
-    /// The sessions open on the server (§10.1). `own`: Alamo's connections,
-    /// of every profile: those on this server are marked.
-    pub async fn server_sessions(
-        &self,
-        own: &[OwnSession],
-    ) -> Result<sessions::ServerSessionsOut, Box<DbError>> {
-        let lane = self.monitor_session().await?;
-        let list = lane.server_sessions().await?;
-        let server = lane.own_session().and_then(|o| o.server);
-        Ok(sessions::sessions_out(list, own, server.as_deref()))
-    }
-
     pub async fn relations(&self, schema: &str) -> Result<Vec<RelationInfo>, Box<DbError>> {
         self.introspect_session().await?.relations(schema).await
     }

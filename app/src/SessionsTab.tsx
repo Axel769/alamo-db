@@ -7,12 +7,13 @@ import CatalogError from "./CatalogError";
 import { runTime } from "./clock";
 import { useCopy } from "./copy";
 import { useDragSize } from "./dragSize";
-import { sqlPieces } from "./editor";
 import { t } from "./i18n";
-import { IconAlert, IconCopy, IconRefresh } from "./icons";
+import { IconAlert, IconCopy, IconRefresh, IconStop } from "./icons";
 import { ipc, ServerSessionOut, ServerSessionsOut } from "./ipc";
 import { useAction, withKey } from "./keymap";
-import { duration, isBusy, matches, sessionKey, SessionsShow, sortSessions, stateLabel, useSessionsView } from "./serverSessions";
+import { clientLabel, duration, isBusy, matches, sessionKey, SessionsShow, sortSessions, stateLabel, useSessionsView } from "./serverSessions";
+import { SessionSql } from "./SessionSql";
+import { askStopSession } from "./StopSessionDialog";
 import { connById, TabUi, useStore } from "./store";
 import { VirtualRows } from "./virtualRows";
 
@@ -21,7 +22,7 @@ const ROW_PX = 24;
 
 export default function SessionsTab({ tab }: { tab: TabUi }) {
   const connId = tab.connId;
-  const dialect = useStore((s) => connById(s, connId)?.profile.dialect ?? "");
+  const profile = useStore((s) => connById(s, connId)?.profile);
   const [view, setView] = useSessionsView(tab.id);
   const q = useQuery({
     queryKey: ["server-sessions", connId],
@@ -163,7 +164,7 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
       ) : (
         !q.isError && <div className="hint">{t("loading…")}</div>
       )}
-      {q.data && view.selected !== null && <SessionPanel s={selected} dialect={dialect} />}
+      {q.data && view.selected !== null && <SessionPanel s={selected} connId={connId} dialect={profile?.dialect ?? ""} readOnly={profile?.read_only ?? false} />}
     </div>
   );
 }
@@ -181,7 +182,6 @@ function SeenNote({ seen }: { seen: ServerSessionsOut["seen"] }) {
   );
 }
 
-const clientLabel = (s: ServerSessionOut) => [s.client, s.program].filter(Boolean).join(" · ");
 const oneLine = (sql: string) => sql.slice(0, 300).replace(/\s+/g, " ").trim();
 
 function SessionRow({ s, selected, onSelect }: { s: ServerSessionOut; selected: boolean; onSelect: () => void }) {
@@ -227,13 +227,28 @@ const OwnTag = () => (
   </span>
 );
 
-/// The selected session, with its whole query.
-function SessionPanel({ s, dialect }: { s: ServerSessionOut | undefined; dialect: string }) {
+/// The selected session, with its whole query and what can be done with it.
+function SessionPanel({
+  s,
+  connId,
+  dialect,
+  readOnly,
+}: {
+  s: ServerSessionOut | undefined;
+  connId: number;
+  dialect: string;
+  readOnly: boolean;
+}) {
   const drag = useDragSize("alamo.sessions-panel");
   const panel = useRef<HTMLDivElement>(null);
   const copied = useCopy(s && sessionKey(s));
   const query = s?.query ?? null;
-  const pieces = useMemo(() => (query === null ? [] : sqlPieces(query, dialect)), [query, dialect]);
+  // Why the two buttons do nothing: written in the panel, not in a tooltip.
+  const blocked = readOnly
+    ? t("Read-only profile: here the sessions can only be watched.")
+    : s?.state === "background"
+      ? t("A process of the server: it cannot be stopped from here.")
+      : null;
   return (
     <div className="inspect-panel" ref={panel} style={drag.size ? { height: drag.size } : undefined}>
       <div
@@ -265,21 +280,26 @@ function SessionPanel({ s, dialect }: { s: ServerSessionOut | undefined; dialect
             >
               <IconCopy /> {copied.label(t("Copy query"))}
             </button>
+            <button
+              className="btn small"
+              disabled={blocked !== null || s.state !== "active"}
+              onClick={() => askStopSession({ connId, session: s, whole: false })}
+            >
+              <IconStop /> {t("Stop the query")}
+            </button>
+            <button
+              className="btn small danger"
+              disabled={blocked !== null}
+              onClick={() => askStopSession({ connId, session: s, whole: true })}
+            >
+              {t("Close the connection")}
+            </button>
           </div>
+          {blocked && <div className="session-note">{blocked}</div>}
           {query === null ? (
             <div className="hint">{s.state === "hidden" ? t("The server does not show its query to your user.") : t("No query running.")}</div>
           ) : (
-            <>
-              {s.state !== "active" && <div className="session-note">{t("Not running: this is the last one.")}</div>}
-              {s.query_cut && <div className="session-note">{t("The server gives only the start of this query.")}</div>}
-              <pre className="ddl-pane session-sql">
-                {pieces.map((p, i) => (
-                  <span key={i} className={p.cls || undefined}>
-                    {p.text}
-                  </span>
-                ))}
-              </pre>
-            </>
+            <SessionSql s={s} dialect={dialect} className="ddl-pane session-sql" />
           )}
         </>
       ) : (

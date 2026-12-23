@@ -1889,14 +1889,33 @@ async fn server_sessions(
     conn_id: u64,
 ) -> Result<alamo_session::sessions::ServerSessionsOut, ErrorOut> {
     let session = state.session(conn_id).map_err(internal)?;
-    let own: Vec<_> = locked(&state.sessions)
-        .values()
-        .flat_map(|s| s.own_sessions())
-        .collect();
     session
-        .server_sessions(&own)
+        .server_sessions(&own_sessions(&state))
         .await
         .map_err(|e| ErrorOut::from(&*e))
+}
+
+/// Stops a query or closes a connection of the server (§10.1), if it is
+/// still what the user confirmed.
+#[tauri::command]
+async fn stop_server_session(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    stop: alamo_session::sessions::StopSession,
+) -> Result<alamo_session::sessions::StopSessionOut, ErrorOut> {
+    let session = state.session(conn_id).map_err(internal)?;
+    session
+        .stop_server_session(&stop, &own_sessions(&state))
+        .await
+        .map_err(|e| ErrorOut::from(&*e))
+}
+
+/// Every connection this app has opened, on any server.
+fn own_sessions(state: &AppState) -> Vec<alamo_core::server_session::OwnSession> {
+    locked(&state.sessions)
+        .values()
+        .flat_map(|s| s.own_sessions())
+        .collect()
 }
 
 #[tauri::command]
@@ -4119,6 +4138,7 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             schema_list,
             schema_stats,
             server_sessions,
+            stop_server_session,
             schema_relations,
             schema_relations_all,
             schema_programs,

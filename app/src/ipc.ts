@@ -313,6 +313,13 @@ export type ServerSessionOut = {
 /// everybody's without what they run.
 export type ServerSessionsOut = { sessions: ServerSessionOut[]; seen: "all" | "own_only" | "others_hidden" };
 
+/// What to stop, as the user saw it: `query` is compared with what the
+/// session runs now, unless `anyway`. `whole` = the connection too.
+export type StopSession = { id: number; started: string | null; query: string | null; whole: boolean; anyway: boolean };
+
+/// `changed`: it does something else (`now`), nothing was stopped.
+export type StopSessionOut = { outcome: "done" | "gone" | "changed"; now: ServerSessionOut | null };
+
 /// Why a result set stays read-only (§4.3.1), with what the user needs to
 /// fix the query.
 export type NotEditable =
@@ -802,6 +809,8 @@ export const ipc = {
     invoke<void>("favorite_set", { profileId, schema, table, on }),
   schemaList: (connId: number) => invoke<SchemaOut[]>("schema_list", { connId }),
   schemaStats: (connId: number) => invoke<SchemaStatsOut[]>("schema_stats", { connId }),
+  stopServerSession: (connId: number, stop: StopSession) =>
+    invoke<StopSessionOut>("stop_server_session", { connId, stop }),
   serverSessions: (connId: number) => invoke<ServerSessionsOut>("server_sessions", { connId }),
   schemaRelations: (connId: number, schema: string) =>
     invoke<RelationOut[]>("schema_relations", { connId, schema }),

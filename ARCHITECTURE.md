@@ -2028,6 +2028,28 @@ per profile's connection, placed before its databases: it belongs to none of the
 - The query text is cut at 60,000 characters, before that by the server itself (64 KB on
   MySQL, `track_activity_query_size` on PostgreSQL, 1 KB by default): the tab says when it is.
 
+**Stopping a query and closing a connection, also of other users** (decided 2026-12-23).
+§7.2 stops what Alamo runs; here it is anybody's. Limiting it to the user's own sessions was
+rejected: the session that holds up the others is usually somebody else's, and who has the
+privilege would do the same with a `KILL` in the editor, seeing less.
+
+- **The server decides who may.** Alamo does not guess the privileges beforehand: it tries, and
+  a refusal says which permission is missing.
+- **The confirmation shows whose it is**: user, origin, database, how long, the transaction and
+  the query. Closing says that an open transaction is rolled back. The focus is on Cancel: Enter
+  pressed without reading stops nothing.
+- **Read again right before acting.** A query is stopped only while it is the one confirmed; if
+  the session went on to something else nothing is stopped, and the dialog shows what it does
+  now. Closing a connection may be confirmed whatever it runs by then: a busy one would change
+  under every question. Between the reading and the `KILL` a few milliseconds remain: MySQL has
+  no `KILL` that names the query.
+- **A read-only profile only watches**, in the backend too: closing a connection undoes the work
+  of others. The processes of the server have no buttons.
+- **Amazon RDS** gives nobody the privilege to `KILL` the sessions of others; its procedures
+  `mysql.rds_kill` and `mysql.rds_kill_query` do it. They are tried after a refusal (1095, 1227):
+  no server has to be recognised, and where they are missing the answer is the first refusal.
+  MySQL 8 refuses the procedures too for the sessions of a system account (`SYSTEM_USER`).
+
 ---
 
 ## 11. Dialect divergences — summary

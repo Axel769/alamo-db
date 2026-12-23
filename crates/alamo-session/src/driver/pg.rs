@@ -4,7 +4,7 @@ use std::any::Any;
 use std::sync::Arc;
 
 use alamo_core::dialect::Dialect;
-use alamo_core::error::DbError;
+use alamo_core::error::{DbError, ErrorCode};
 use alamo_core::meta::ColumnSource;
 use alamo_core::program::{ProgramRef, ProgramSource};
 use alamo_core::schema_edit::TableDef;
@@ -12,7 +12,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
     SourceColumn, TriggerInfo,
 };
-use alamo_core::server_session::{OwnSession, ServerSessions};
+use alamo_core::server_session::{OwnSession, ServerSessions, SessionKey};
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{TlsInfo, TlsMode, TlsOptions};
 use alamo_core::NetOptions;
@@ -109,6 +109,8 @@ fn boxed(e: PgError) -> Box<DbError> {
 fn boxed_pg(e: tokio_postgres::Error) -> Box<DbError> {
     boxed(PgError::from(e))
 }
+
+const STOP_NOT_ALLOWED: &str = "Your user may only stop its own sessions. For those of other users it must be a member of the pg_signal_backend role; those of a superuser, only a superuser can stop.";
 
 /// The `PgSession` is shared: the M0 bench reads its client directly
 /// (`Session::pg`).
@@ -301,6 +303,25 @@ impl Connection for PgConn {
             alamo_driver_postgres::sessions::sessions(&self.0.client)
                 .await
                 .map_err(boxed)
+        }
+        .boxed()
+    }
+
+    fn stop_server_session<'a>(
+        &'a self,
+        key: &'a SessionKey,
+        whole: bool,
+    ) -> BoxFuture<'a, DbResult<bool>> {
+        async move {
+            alamo_driver_postgres::sessions::stop_session(&self.0.client, key, whole)
+                .await
+                .map_err(|e| {
+                    let mut e = boxed(e);
+                    if e.code == ErrorCode::SqlState("42501".into()) {
+                        e.hint = Some(STOP_NOT_ALLOWED.into());
+                    }
+                    e
+                })
         }
         .boxed()
     }
