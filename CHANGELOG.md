@@ -21,6 +21,7 @@ Before launching "Release (alpha)": bump `version` in
 - Grid: ⌘C (Ctrl+C) copies long values whole. Before, a value over 4 KB (a long JSON, for example) was copied cut, without a word, and rows not yet shown on screen could be copied empty. If a copy fails, the grid now says why.
 - Grid: ⌘+click (Ctrl+click on Windows and Linux) on a selected cell takes it out of the selection however you made it: by dragging over the cells, from the row numbers or from the column headers. ⌘+drag from a selected cell takes out a whole block. Before, it worked only on columns selected from the header, and moving the mouse a little during the click lost the selection.
 - Queries: the status bar says when the query on screen ran, to the second, next to how long it took, for SQL tabs and table tabs; the date is added if it was not today. The Script results table has a "Run at" column with the time each statement started, also in what its Copy button copies. The time is that of your computer.
+- SQL tab: F5 (or ⌘R, Ctrl+R on Windows and Linux) refreshes the result on screen. It runs again only the query that result came from, even if the cursor is elsewhere, and leaves the other results of the script alone; the old rows stay until the new ones arrive. Only queries that read data are repeated: for the others use Run. The shortcut can be changed in Settings, Shortcuts.
 
 ## [0.1.0-alpha.24] - 2026-12-17
 

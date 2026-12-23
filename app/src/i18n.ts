@@ -1016,6 +1016,8 @@ const IT: Record<string, string> = {
   "Go to the last tab": "Vai all'ultima tab",
   "Open settings": "Apri le impostazioni",
   "Run the whole script": "Esegui tutto lo script",
+  "Refresh the result": "Aggiorna il risultato",
+  "Refresh runs again only queries that read data. To repeat this one, use Run.": "Aggiorna riesegue solo le query che leggono dati. Per ripetere questa usa Esegui.",
   "Cancel the running query": "Annulla la query in corso",
   "Autocomplete": "Completamento",
   "Find in the SQL": "Cerca nel testo SQL",

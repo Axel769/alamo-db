@@ -65,6 +65,7 @@ export const ACTIONS = [
   { id: "file.open", label: "Open SQL file", context: "global", keys: ["Mod-o"] },
   { id: "run", label: "Run", context: "editor", keys: ["Mod-Enter"] },
   { id: "run.all", label: "Run the whole script", context: "editor", keys: ["Shift-Mod-Enter"] },
+  { id: "run.refresh", label: "Refresh the result", context: "editor", keys: ["F5", "Mod-r"] },
   { id: "run.cancel", label: "Cancel the running query", context: "editor", keys: [] },
   { id: "run.export", label: "Run and export to file", context: "editor", keys: [] },
   { id: "run.explain", label: "Explain plan", context: "editor", keys: ["Shift-Mod-e"] },
@@ -142,6 +143,7 @@ const PRESETS: Record<Exclude<Settings["shortcuts"]["preset"], "alamo">, Preset>
   datagrip: {
     run: "Mod-Enter",
     "run.cancel": "Mod-F2",
+    "run.refresh": "Mod-F5",
     "txn.commit": "Mod-Alt-Shift-Enter",
     "tab.close": { mac: "Mod-w", other: "Ctrl-F4" },
     "tab.prev": { mac: "Shift-Mod-[", other: "Alt-ArrowLeft" },

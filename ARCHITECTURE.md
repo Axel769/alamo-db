@@ -1236,6 +1236,24 @@ adds a second way of saving to learn.
   profile is connected to it); another one is dropped from the profile's
   connection after Alamo's own connection to it is closed, or the server refuses.
 
+#### 9.5.9 Refreshing a result (decided 2026-12-23)
+
+F5 (or Mod+R) on a SQL tab reads again the result on screen: its statement alone, as it
+ran (parameter values included), not the one at the cursor and not the rest of the
+script, whose results stay. Run is for what the editor says now; refresh is for what
+the grid shows.
+
+- **Only reads** (`classify_sql`, §9.7.3): a key pressed to look again must not insert
+  twice or commit. Anything else, unknown statements included, is refused with a
+  message that points to Run. That is also why it needs no production confirmation. A
+  plan (§9.5.5) is explained again, with ANALYZE if it had it.
+- **The old rows stay until the first new ones** (`TabUi.refresh`), read-only and with
+  the time they were read; an error takes their place, a cancel leaves them. Not until
+  the columns: servers send those before a slow query has any row. A pinned
+  result is kept as in a run (§9.5.7); a kept one on screen is not refreshed.
+- It is not recorded in the history: the query is already there.
+- The key is always handled on a SQL tab: the webview would reload the app.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.

@@ -745,6 +745,18 @@ function StudioInner() {
     }
   }, []);
 
+  /// The tab's connection can take an execution: no pending edits left
+  /// (§9.5.1: they belong to the results it replaces), sticky free, alive,
+  /// on the tab's database. `false` = a banner or a dialog said why.
+  const connReady = useCallback(async (connId: number, tabId: string): Promise<boolean> => {
+    if (!(await guardUnsaved([tabId]))) return false;
+    if (!(await stickyReady(connId))) return false;
+    if (!(await ensureLive(connId))) return false;
+    if (!(await syncDb(connId, tabId))) return false;
+    editorRef.current?.clearError();
+    return true;
+  }, [ensureLive, stickyReady, syncDb]);
+
   /// `mode`: "current" = selection or statement under the cursor,
   /// "selection" = selection or everything, "all" = the whole text (⇧⌘↩ /
   /// "Run all"). Without one, what the setting says ⌘↵ does. `toFile`: the
@@ -758,12 +770,7 @@ function StudioInner() {
     // execute from the editor; neither does a disconnected tab.
     if (!tab || tab.kind !== "sql" || tab.connId === null) return null;
     const connId = tab.connId;
-    // §9.5.1: a run releases the results the pending edits belong to.
-    if (!(await guardUnsaved([tab.id]))) return null;
-    if (!(await stickyReady(connId))) return null;
-    if (!(await ensureLive(connId))) return null;
-    if (!(await syncDb(connId, tab.id))) return null;
-    editorRef.current?.clearError();
+    if (!(await connReady(connId, tab.id))) return null;
     flushAutosave();
     const toRun = await editorRef.current?.sqlToRun(mode);
     if (!toRun || !toRun.sql.trim()) return null;
@@ -779,7 +786,40 @@ function StudioInner() {
     if (!sent) return null;
     const bound: Bound | undefined = sent.spans.length > 0 ? { written: toRun.sql, spans: sent.spans } : undefined;
     return { tab, connId, sql: sent.sql, base: toRun.offset, bound };
-  }, [ensureLive, stickyReady, syncDb]);
+  }, [connReady]);
+
+  /// Refresh (§9.5.9): the statement whose result is on screen runs again
+  /// as it ran, whatever the editor says now. Only a read: a key that
+  /// re-reads must never write twice.
+  const refreshResult = useCallback(async () => {
+    const tab = activeTab(useStore.getState());
+    if (!tab || tab.kind !== "sql" || tab.connId === null || tab.pinShown !== null) return;
+    if (tab.running && !tab.statements.some(isPaused)) return;
+    const connId = tab.connId;
+    const index = tab.selected;
+    const st = tab.statements[index];
+    if (!st || st.startedAt === null || st.outcome?.kind === "exported") return;
+    const sql = statementText(tab.execSql, tab.statements, index);
+    try {
+      if (!st.plan) {
+        const classes = await ipc.classifySql(connId, sql);
+        if (classes.length !== 1 || classes[0].class !== "read") {
+          setExecError(asErrorOut(t("Refresh runs again only queries that read data. To repeat this one, use Run.")));
+          return;
+        }
+      }
+      if (!(await connReady(connId, tab.id))) return;
+      // The checks take a moment: another run may have replaced the results.
+      const now = useStore.getState().tabs.find((x) => x.id === tab.id);
+      if (!now || now.connId !== connId || now.execId !== tab.execId || stickyRunningTab(useStore.getState(), connId)) return;
+      setExecError(null);
+      const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
+      const execId = st.plan ? await ipc.explain(connId, sql, st.plan.analyzed, onEvent) : await ipc.execute(connId, sql, onEvent);
+      useStore.getState().startRefresh(tab.id, execId, index);
+    } catch (e) {
+      setExecError(asErrorOut(e));
+    }
+  }, [connReady]);
 
   /// "Explain plan" (§9.5.5) of the statement at the cursor, or the
   /// selection. Nothing is written: ANALYZE is refused for a write.
@@ -1076,6 +1116,12 @@ function StudioInner() {
   });
   // SQL files (§9.5.2). Not while a dialog or the palette is open.
   const fileKeysFree = () => !document.querySelector(".dialog-overlay, .cmdk-overlay");
+  // Always handled on a SQL tab: in the webview F5/⌘R would reload the app.
+  useAction("run.refresh", () => {
+    if (activeTab(useStore.getState())?.kind !== "sql") return false;
+    if (!page && fileKeysFree()) void refreshResult();
+    return true;
+  });
   useAction("file.open", () => fileKeysFree() && (void openSqlFile(), true));
   useAction("file.save", () => fileKeysFree() && saveActiveFile());
   useAction("file.save_as", () => fileKeysFree() && saveActiveFile(true));

@@ -383,7 +383,8 @@ export function releaseTabResults(tab: TabUi): void {
   // Disconnected tab (connId null): the session is already dead and the
   // result sets with it — nothing to release.
   if (tab.connId === null) return;
-  for (const stmt of [...tab.statements, ...tab.pins.map((p) => p.st)]) {
+  const next = tab.refresh?.next;
+  for (const stmt of [...tab.statements, ...tab.pins.map((p) => p.st), ...(next ? [next] : [])]) {
     if (stmt.resultId !== null) {
       void ipc.releaseResult(tab.connId, stmt.resultId);
       dropCache(tab.connId, stmt.resultId);

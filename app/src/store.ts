@@ -65,6 +65,28 @@ export function statementText(sql: string, sts: StatementUi[], i: number): strin
   return Array.from(sql).slice(from, next ?? undefined).join("");
 }
 
+/// Statement `i` as a kept result, if it is pinned.
+function keptPin(t: TabUi, i: number): PinnedResult[] {
+  const st = t.statements[i];
+  return st.pinned && st.resultId !== null && st.startedAt !== null
+    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: st.startedAt }]
+    : [];
+}
+
+/// Refresh (§9.5.9) runs one statement alone: its events, numbered from
+/// zero, as those of statement `index` at `offset` of the text on screen.
+function eventAt(ev: ExecEvent, index: number, offset: number): ExecEvent {
+  if (!("index" in ev)) return ev;
+  if (ev.type !== "statement_finished" || ev.outcome.kind !== "failed") return { ...ev, index };
+  const error = ev.outcome.error;
+  const at = error.statement_char_offset;
+  return {
+    ...ev,
+    index,
+    outcome: { kind: "failed", error: { ...error, statement_index: index, statement_char_offset: at === null ? null : at + offset } },
+  };
+}
+
 function emptyStatement(index: number): StatementUi {
   return {
     index,
@@ -278,6 +300,10 @@ export type TabUi = {
   /// The parameter values in `execSql`: error positions, relative to the
   /// text sent, go back to the editor's text through them.
   execSpans: BoundSpan[];
+  /// The current execution re-reads one result (§9.5.9). `next` is the new
+  /// one until its first rows: up to then the old one stays on screen as it
+  /// was, and a cancel leaves it there.
+  refresh: { index: number; next: StatementUi | null } | null;
 };
 
 /// The table as read and the edited copy (§9.5.8). `before` null: a table
@@ -375,6 +401,7 @@ export function emptyTab(
     file: null,
     params: {},
     execSpans: [],
+    refresh: null,
   };
 }
 
@@ -473,6 +500,8 @@ type Store = {
     error: ErrorOut | null
   ) => void;
   startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[]) => void;
+  /// Execution `execId` runs statement `index` of the tab again, alone.
+  startRefresh: (tabId: string, execId: number, index: number) => void;
   setParams: (id: string, params: Record<string, ParamValue>) => void;
   /// Stop or Cancel sent for `execId`: see `TabUi.stoppingSince`. The
   /// pause is over (no more pages are asked for).
@@ -653,6 +682,16 @@ const pageMru = (connId: number) => `page:${connId}`;
 // Composite key connId:execId: exec_ids are per-session counters.
 const pendingEvents = new Map<string, ExecEvent[]>();
 const PENDING_CAP = 8;
+
+/// The events that arrived before the execId was registered on the tab.
+function replayQueued(s: Store, tabId: string, execId: number): void {
+  const connId = s.tabs.find((t) => t.id === tabId)?.connId;
+  if (connId === null || connId === undefined) return;
+  const key = `${connId}:${execId}`;
+  const queued = pendingEvents.get(key);
+  pendingEvents.delete(key);
+  queued?.forEach((ev) => s.handleEvent(connId, ev));
+}
 
 export const useStore = create<Store>((set, get) => ({
   connections: [],
@@ -1043,31 +1082,38 @@ export const useStore = create<Store>((set, get) => ({
               startedAt: Date.now(),
               stoppingSince: null,
               // The pinned results of the previous run are kept (§9.5.7).
-              pins: [
-                ...t.pins,
-                ...t.statements.flatMap((st, i) =>
-                  st.pinned && st.resultId !== null && st.startedAt !== null
-                    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: st.startedAt }]
-                    : []
-                ),
-              ],
+              pins: [...t.pins, ...t.statements.flatMap((_, i) => keptPin(t, i))],
               pinShown: null,
               statements: [],
               selected: 0,
               execSql: sql,
               execBase: base,
               execSpans: spans,
+              refresh: null,
             }
           : t
       ),
     }));
-    // Replays the events that arrived before the execId was registered.
-    const connId = get().tabs.find((t) => t.id === tabId)?.connId;
-    if (connId === null || connId === undefined) return;
-    const key = `${connId}:${execId}`;
-    const queued = pendingEvents.get(key);
-    pendingEvents.delete(key);
-    queued?.forEach((ev) => get().handleEvent(connId, ev));
+    replayQueued(get(), tabId, execId);
+  },
+
+  startRefresh: (tabId, execId, index) => {
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              execId,
+              execState: "running",
+              running: true,
+              startedAt: Date.now(),
+              stoppingSince: null,
+              refresh: { index, next: { ...emptyStatement(index), charOffset: t.statements[index].charOffset } },
+            }
+          : t
+      ),
+    }));
+    replayQueued(get(), tabId, execId);
   },
 
   markStopping: (connId, execId) =>
@@ -1119,16 +1165,16 @@ export const useStore = create<Store>((set, get) => ({
     }));
   },
 
-  handleEvent: (connId, ev) => {
+  handleEvent: (connId, sent) => {
     // §9.3: events of past executions or of closed tabs are ignored — but
     // those of an execution not yet registered must be queued (see
     // pendingEvents): they might belong to an execId whose invoke has not
     // resolved yet.
-    const tab = get().tabs.find((t) => t.connId === connId && t.execId === ev.exec_id);
+    const tab = get().tabs.find((t) => t.connId === connId && t.execId === sent.exec_id);
     if (!tab) {
-      const key = `${connId}:${ev.exec_id}`;
+      const key = `${connId}:${sent.exec_id}`;
       const q = pendingEvents.get(key) ?? [];
-      q.push(ev);
+      q.push(sent);
       pendingEvents.set(key, q);
       // The execIds of already closed tabs will never be replayed: the cap
       // throws away the oldest and keeps the map small.
@@ -1146,19 +1192,44 @@ export const useStore = create<Store>((set, get) => ({
       const t = { ...s.tabs[idx] };
       const statements = [...t.statements];
       t.statements = statements;
+      const refresh = t.refresh;
+      const ev = refresh ? eventAt(sent, refresh.index, statements[refresh.index]?.charOffset ?? 0) : sent;
+      const drop = (st: StatementUi): void => {
+        if (st.resultId === null) return;
+        void ipc.releaseResult(connId, st.resultId);
+        dropCache(connId, st.resultId);
+      };
       const at = (i: number): StatementUi => {
+        if (t.refresh?.next) {
+          const next = { ...t.refresh.next };
+          t.refresh = { ...t.refresh, next };
+          return next;
+        }
         while (statements.length <= i) statements.push(emptyStatement(statements.length));
         statements[i] = { ...statements[i] };
         return statements[i];
       };
       const byResult = (rid: number): StatementUi | undefined => {
+        if (t.refresh?.next?.resultId === rid) return at(t.refresh.index);
         const i = statements.findIndex((st) => st.resultId === rid);
         return i >= 0 ? at(i) : undefined;
+      };
+
+      /// The refreshed statement takes the place of the one on screen.
+      const swapIn = (): void => {
+        if (!t.refresh?.next) return;
+        const { index, next } = t.refresh;
+        const old = statements[index];
+        if (old.pinned) t.pins = [...t.pins, ...keptPin(t, index)];
+        else drop(old);
+        statements[index] = next;
+        t.refresh = { index, next: null };
       };
 
       const patch: Partial<Store> = {};
       switch (ev.type) {
         case "started": {
+          if (refresh) break;
           ev.char_offsets.forEach((offset, i) => {
             at(i).charOffset = offset;
           });
@@ -1166,12 +1237,9 @@ export const useStore = create<Store>((set, get) => ({
         }
         case "statement_started": {
           // Retry (§6.4): the same statement again, from a clean state.
-          const prev = statements[ev.index];
+          const prev = refresh ? undefined : statements[ev.index];
           if (prev?.outcome) {
-            if (prev.resultId !== null) {
-              void ipc.releaseResult(connId, prev.resultId);
-              dropCache(connId, prev.resultId);
-            }
+            drop(prev);
             statements[ev.index] = { ...emptyStatement(ev.index), charOffset: prev.charOffset };
           }
           statements.forEach((x, i) => {
@@ -1207,6 +1275,7 @@ export const useStore = create<Store>((set, get) => ({
             st.layoutBytes = ev.layout_bytes;
             // New rows = the fetch restarted ("Continue"): banner gone.
             st.budgetPaused = false;
+            if (ev.rows > 0) swapIn();
           }
           break;
         }
@@ -1218,6 +1287,7 @@ export const useStore = create<Store>((set, get) => ({
             // A pause that crossed the Stop: the execution is ending.
             st.budgetPaused = !t.stoppingSince;
             st.budgetByRows = ev.by_rows;
+            swapIn();
           }
           break;
         }
@@ -1243,12 +1313,16 @@ export const useStore = create<Store>((set, get) => ({
           if (ev.outcome.kind === "cancelled") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "exported") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "failed") t.selected = ev.index;
+          if (ev.outcome.kind !== "cancelled") swapIn();
           break;
         }
         case "finished": {
           t.running = false;
           t.stoppingSince = null;
           t.execState = ev.state;
+          // A refresh cancelled before its first row: the old rows stay.
+          if (t.refresh?.next) drop(t.refresh.next);
+          t.refresh = null;
           // Execution dropped by Reconnect or Disconnect (§7.2): its open
           // statement got no `statement_finished`. Its rows stay, cancelled.
           t.statements.forEach((st, i) => {
@@ -1270,7 +1344,7 @@ export const useStore = create<Store>((set, get) => ({
     });
     // §9.7: at the end of an execution on the sticky (SQL tab) the
     // transaction state may have changed — asked of the backend, never polled.
-    if (ev.type === "finished" && tab.kind === "sql") {
+    if (sent.type === "finished" && tab.kind === "sql") {
       void ipc
         .txnState(connId)
         .then((st) => get().setTxnState(connId, st))
