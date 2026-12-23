@@ -234,6 +234,12 @@ export function isTextField(el: EventTarget | null): boolean {
   return el instanceof HTMLElement && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
 }
 
+/// Something is open over the tab in front: a dialog, the palette or a cell
+/// editor (Glide's #portal).
+export function overTab(): boolean {
+  return document.querySelector(".dialog-overlay, .cmdk-overlay, #portal textarea") !== null;
+}
+
 /// ⌘A / Ctrl+A. Fixed, not in ACTIONS: Glide reads the same combo itself.
 const SELECT_ALL = comboKey(parseCombo("Mod-a")!);
 export function isSelectAll(e: KeyboardEvent): boolean {

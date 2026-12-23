@@ -21,7 +21,7 @@ import {
 } from "./ipc";
 import { useStore, connById, isNewTable, sharedBusyTab, tableMayHaveMore, TableRef, TableSub, TabUi, StatementUi } from "./store";
 import { t, tMsg } from "./i18n";
-import { isTextField, useAction, withKey } from "./keymap";
+import { isTextField, overTab, useAction, withKey } from "./keymap";
 import { useCopy } from "./copy";
 import { sqlPieces } from "./editor";
 import { ErrorPanel, StatementPane } from "./ResultPane";
@@ -534,7 +534,8 @@ export default function TableTab({
       if (!metaFetching) reloadMeta();
       return true;
     }
-    if (!tab.running && !saving) void userReload();
+    // Not over a cell editor: the new rows would come under its text.
+    if (!tab.running && !saving && !overTab()) void userReload();
     return true;
   });
 

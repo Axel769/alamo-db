@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc, AutocompleteCatalog, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
-import { bindAction, keyHint, TAB_PLACES, useAction, withKey } from "./keymap";
+import { bindAction, keyHint, overTab, TAB_PLACES, useAction, withKey } from "./keymap";
 import {
   useStore,
   activeTab,
@@ -95,12 +95,6 @@ import { sidePanels } from "./panels";
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
 });
-
-/// Something is open over the tab in front: a dialog, the palette or a cell
-/// editor (Glide's #portal).
-function overTab(): boolean {
-  return document.querySelector(".dialog-overlay, .cmdk-overlay, #portal textarea") !== null;
-}
 
 /// Sidebar panels (VSCode style): one icon per panel in the activity bar,
 /// content swapped in the same container. Built in: the two that need the
@@ -811,6 +805,9 @@ function StudioInner() {
       // The checks take a moment: another run may have replaced the results.
       const now = useStore.getState().tabs.find((x) => x.id === tab.id);
       if (!now || now.connId !== connId || now.execId !== tab.execId || stickyRunningTab(useStore.getState(), connId)) return;
+      // Or a cell of these rows is being edited: the same place would be
+      // another record in the new ones.
+      if (overTab() || unsavedCount(now) > 0) return;
       setExecError(null);
       const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
       const execId = st.plan ? await ipc.explain(connId, sql, st.plan.analyzed, onEvent) : await ipc.execute(connId, sql, onEvent);
@@ -1116,9 +1113,11 @@ function StudioInner() {
   // SQL files (§9.5.2). Not while a dialog or the palette is open.
   const fileKeysFree = () => !document.querySelector(".dialog-overlay, .cmdk-overlay");
   // Always handled on a SQL tab: in the webview F5/⌘R would reload the app.
+  // Not over a cell editor: its text is not a pending edit yet, and the new
+  // rows would come under it.
   useAction("run.refresh", () => {
     if (activeTab(useStore.getState())?.kind !== "sql") return false;
-    if (!page && fileKeysFree()) void refreshResult();
+    if (!page && !overTab()) void refreshResult();
     return true;
   });
   useAction("file.open", () => fileKeysFree() && (void openSqlFile(), true));
