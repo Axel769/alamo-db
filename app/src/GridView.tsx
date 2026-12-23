@@ -30,8 +30,9 @@ import { gridFont, gridHeaderHeight, gridRowHeight } from "./appearance";
 import { isMac, isSelectAll, isTextField, keyHint, selectAllScope, useAction } from "./keymap";
 import { ExportDialog } from "./ExportDialog";
 
-/// Right end of the header that sorts (the arrows): a click
-/// there sorts, a click on the rest of the header selects the column.
+/// Right end of the header that sorts: a click there opens the sort menu, a
+/// click on the rest of the header selects the column. Wider under a mark
+/// that is wider ("↓10", `markZone`).
 const SORT_ZONE = 24;
 /// Space between the sort mark and the right edge of the header.
 const MARK_RIGHT = 6;
@@ -400,7 +401,7 @@ export default function GridView({
       ctx.save();
       const shown = mark === "" ? "⇅" : mark;
       ctx.font = `${theme.headerFontStyle} ${theme.fontFamily}`;
-      const zone = Math.ceil(ctx.measureText(shown).width) + MARK_RIGHT + 2;
+      const zone = markZone(font, shown);
       ctx.fillStyle = isHovered ? theme.bgHeaderHovered : theme.bgHeader;
       ctx.fillRect(rect.x + rect.width - zone, rect.y, zone, rect.height);
       ctx.textAlign = "right";
@@ -410,7 +411,7 @@ export default function GridView({
       ctx.fillText(shown, rect.x + rect.width - MARK_RIGHT, rect.y + rect.height / 2 + 1);
       ctx.restore();
     },
-    [columns, sort, serverOrder]
+    [columns, sort, serverOrder, font]
   );
 
   const onColumnResize = useCallback(
@@ -468,11 +469,12 @@ export default function GridView({
   // Shift extends); on the sort zone the menu opens.
   const onHeaderClicked = useCallback(
     (col: number, e: HeaderClickedEventArgs) => {
-      if (e.localEventX < e.bounds.width - SORT_ZONE) return;
+      const mark = headerMark(columns[col]?.name ?? "", col, sort, serverOrder).trim();
+      if (e.localEventX < e.bounds.width - Math.max(SORT_ZONE, markZone(font, mark))) return;
       e.preventDefault();
       openHeaderMenu(col, e.bounds);
     },
-    [openHeaderMenu]
+    [openHeaderMenu, columns, sort, serverOrder, font]
   );
 
   // Stream grown with the view active: the permutation covers only the rows
@@ -1908,24 +1910,34 @@ function fitWidth(name: string, mark: string, chars: number, link: boolean, cw: 
   return Math.ceil(Math.min(FIT_MAX, Math.max(FIT_MIN, header, value)));
 }
 
-/// Width of one character of the grid font (monospace: the same for all).
-/// Measured once per font (`size family`, the setting), in bold like the
-/// header.
-const charWidths = new Map<string, number>();
+/// Width of a text of the header, in bold. Measured once per font (`size
+/// family`, the setting).
+const textWidths = new Map<string, number>();
 
-function monoCharWidth(font: string): number {
-  let w = charWidths.get(font);
+function headerTextWidth(font: string, text: string): number {
+  const key = `${font}\u0000${text}`;
+  let w = textWidths.get(key);
   if (w === undefined) {
     const ctx = document.createElement("canvas").getContext("2d");
     if (ctx) {
       ctx.font = `500 ${font}`;
-      w = ctx.measureText("0".repeat(20)).width / 20;
+      w = ctx.measureText(text).width;
     } else {
-      w = 8;
+      w = text.length * 8;
     }
-    charWidths.set(font, w);
+    textWidths.set(key, w);
   }
   return w;
+}
+
+/// Width of one character of the grid font (monospace: the same for all).
+function monoCharWidth(font: string): number {
+  return headerTextWidth(font, "0".repeat(20)) / 20;
+}
+
+/// Room the sort mark takes at the right end of the header, over the name.
+function markZone(font: string, mark: string): number {
+  return Math.ceil(headerTextWidth(font, mark)) + MARK_RIGHT + 2;
 }
 
 /// Measures the columns not measured yet from block `w`. Returns whether it
