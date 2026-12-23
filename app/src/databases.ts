@@ -30,12 +30,30 @@ export async function connForDatabase(rootId: number, db: string): Promise<numbe
   return out.conn_id;
 }
 
+/// Requests of `openDatabasePageOn` so far: only the last one is followed.
+let pagesAsked = 0;
+
 /// Connection page on database `db` of the profile's connection `rootId`,
 /// what its marker in the tab bar selects: its tables; on PG its schemas, on
-/// its connection.
+/// its connection. That one can take seconds to open: if meanwhile the user
+/// went elsewhere, or asked for another database, nothing moves under them.
 export async function openDatabasePageOn(rootId: number, db: string): Promise<void> {
   const conn = useStore.getState().connections.find((c) => c.connId === rootId);
-  if (conn?.oneDbPerConn) await connForDatabase(rootId, db);
+  if (conn?.oneDbPerConn) {
+    const asked = ++pagesAsked;
+    const { connPage, activeTabId } = useStore.getState();
+    const waiting = () => {
+      const now = useStore.getState();
+      return asked === pagesAsked && now.connPage === connPage && now.activeTabId === activeTabId;
+    };
+    try {
+      await connForDatabase(rootId, db);
+    } catch (e) {
+      if (waiting()) throw e;
+      return;
+    }
+    if (!waiting()) return;
+  }
   const s = useStore.getState();
   s.setPageDb(rootId, db);
   s.openConnPage(rootId);
