@@ -3649,19 +3649,25 @@ ul.transfer-hint {
   font-size: var(--text-md);
 }
 
-/* Query parameters (§9.5.4): name, kind, value per row. */
+/* Query parameters (§9.5.4): name, kind, value per row, the columns shared by
+   all rows. The padding is for the focus ring, which `overflow` would cut. */
 .params-grid {
   display: grid;
-  gap: 6px;
+  grid-template-columns: fit-content(33%) 120px minmax(0, 1fr);
+  gap: 6px 8px;
+  align-items: center;
   max-height: 50vh;
+  margin: -4px;
+  padding: 4px;
   overflow: auto;
 }
 
 .params-row {
-  display: grid;
-  grid-template-columns: minmax(72px, max-content) 140px 1fr;
-  gap: 8px;
-  align-items: center;
+  display: contents;
+}
+
+.params-name {
+  overflow-wrap: anywhere;
 }
 
 .params-row select,
@@ -3681,7 +3687,7 @@ ul.transfer-hint {
 }
 
 .params-help {
-  margin-top: 10px;
+  color: var(--cell-muted-fg);
   font-size: var(--text-sm);
 }
 

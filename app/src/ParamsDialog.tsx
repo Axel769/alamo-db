@@ -52,7 +52,7 @@ export default function ParamsDialog() {
   const set = (name: string, v: ParamValue) => setValues((cur) => ({ ...cur, [name]: v }));
   return (
     <div className="dialog-overlay">
-      <div className="dialog small-dialog params-dialog">
+      <div className="dialog update-dialog small-dialog">
         <div className="dialog-title">
           <span>{t("Query parameters")}</span>
           <button className="btn small dialog-close" onClick={() => finish(false)}>
