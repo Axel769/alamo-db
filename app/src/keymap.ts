@@ -219,6 +219,13 @@ export function comboOf(e: KeyboardEvent): Combo | null {
   return { ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey, key: normalizeKey(key) };
 }
 
+/// The webview's own keys to reload the page: F5 and Ctrl/⌘+R, with any
+/// other modifier (Ctrl+F5, Ctrl+Shift+R), and the keyboard's refresh key.
+export function isPageReload(e: KeyboardEvent): boolean {
+  const c = comboOf(e);
+  return c !== null && (c.key === "F5" || c.key === "BrowserRefresh" || (c.key === "r" && (c.ctrl || c.meta) && !c.alt));
+}
+
 const comboKey = (c: Combo) => `${+c.ctrl}${+c.alt}${+c.shift}${+c.meta}:${c.key}`;
 
 /// A field where the keys write text (CodeMirror is contenteditable): its
