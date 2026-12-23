@@ -3,23 +3,11 @@
 // only read.
 import { Fragment, useState } from "react";
 import { clearHistory, useHistory } from "./history";
-import { locale, t } from "./i18n";
+import { dayLabel, timeLabel } from "./clock";
+import { t } from "./i18n";
 import { newSqlTab } from "./tabs";
 import { IconX } from "./icons";
 import type { SidePanelProps } from "./panels";
-
-function dayLabel(at: number): string {
-  const d = new Date(at);
-  const today = new Date();
-  const midnight = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  if (at >= midnight) return t("today");
-  if (at >= midnight - 86_400_000) return t("yesterday");
-  return d.toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" });
-}
-
-function timeLabel(at: number): string {
-  return new Date(at).toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
-}
 
 /// First non-empty line: in the list the query is recognisable, the full
 /// text is in the tooltip and in the tab that opens on click.

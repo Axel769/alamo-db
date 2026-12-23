@@ -11,6 +11,24 @@ Before launching "Release (alpha)": bump `version` in
 `app/src-tauri/tauri.conf.json` and rename "Unreleased" to
 `[<version>] - <date>`. Without the version's section the workflow stops.
 
+## [0.1.0-alpha.25] - 2026-12-23
+
+- Tab bar: the right-click menu of a tab has a new order and new entries. "Close others", "Close to the left", "Close to the right" and "Close all" now act on the whole bar, on the tabs of every connection; pinned tabs and those running a query stay open. To close the tabs of one connection or one database only, right-click its name in the bar. A table tab can copy the table's name and add it to the favorites; a query tab can open a new query on the same database and, with a file, copy the file's path.
+- Tab bar: ⌘1 to ⌘8 (Ctrl+1 to Ctrl+8 on Windows and Linux) go to the tab at that place, counted from the left across the connections; ⌘9 goes to the last one. The tooltip of a tab shows its shortcut, and all of them can be changed in Settings, Shortcuts.
+- Tab bar: the name of a database has a × that closes all its tabs. Pinned tabs and those running a query stay open, and unsaved work is asked about first, as from the right-click menu.
+- Tab bar: the connection's name always shows the list of its databases, and the name of a database shows its tables; the one you are looking at is highlighted. A database opened from the list gets its own name in the bar even before you open a table, and stays there until you close it with its × or with a closing entry of the menus. The connection's name at the top right, its dot on the left bar and the command palette also open the list.
+- Tab bar: the tab, database or connection you are on is filled with the connection's colour (red for a production connection), and it is the only one; the coloured line on top of every tab is gone and the other names are dimmed.
+- Tab bar: tabs, databases and connections take less room, so more of them fit before the bar scrolls, and the bar is lower. The × is always visible on the one you are on, and on the others when the pointer is over them.
+- Grid: columns with short values and a short name are narrower: they no longer keep room for the sort arrow, which makes its own when you sort by that column.
+- Interface: the text of tabs, tree, menus and dialogs is one pixel smaller, and its size can be chosen in Settings, Appearance ("Interface text size", 11 to 16).
+- More data on screen: the grid has rows of 22 pixels instead of 26 with 12 pixel text, the SQL editor uses 13 pixel text, and the tab bar, the status bar and the rows of the schema tree are lower. The connection's name in the tab bar is on one line; the engine is in its tooltip. If you never changed these settings the new sizes apply by themselves; for the previous ones, in Settings, Appearance: interface 13, editor 14, grid 13, density "Compact (26 px rows)".
+- Grid: ⌘C (Ctrl+C) copies long values whole. Before, a value over 4 KB (a long JSON, for example) was copied cut, without a word, and rows not yet shown on screen could be copied empty. If a copy fails, the grid now says why.
+- Grid: ⌘+click (Ctrl+click on Windows and Linux) on a selected cell takes it out of the selection however you made it: by dragging over the cells, from the row numbers or from the column headers. ⌘+drag from a selected cell takes out a whole block. Before, it worked only on columns selected from the header, and moving the mouse a little during the click lost the selection.
+- Queries: the status bar says when the query on screen ran, to the second, next to how long it took, for SQL tabs and table tabs; the date is added if it was not today. The Script results table has a "Run at" column with the time each statement started, also in what its Copy button copies. The time is that of your computer.
+- SQL tab: F5 (or ⌘R, Ctrl+R on Windows and Linux) refreshes the result on screen. It runs again only the query that result came from, even if the cursor is elsewhere, and leaves the other results of the script alone; the old rows stay until the new ones arrive. Only queries that read data are repeated: for the others use Run. The shortcut can be changed in Settings, Shortcuts.
+- Windows: F5 and Ctrl+R no longer reload the whole window, closing the connections, when the connection page or a dialog is in front.
+- Grid: changing tab from the keyboard with the pointer over the grid no longer stops the interface with an error when the new result has fewer columns.
+
 ## [0.1.0-alpha.24] - 2026-12-17
 
 - Tab bar: after closing a tab with its × (or the middle click) the tabs keep their width while the mouse stays on the bar, so the next tab's × lands under the pointer and you can close several in a row. Before, the other tabs grew at once and the × moved away.

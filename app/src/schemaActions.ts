@@ -8,8 +8,7 @@ import { ipc } from "./ipc";
 import { guardUnsaved } from "./pending";
 import { invalidateSchemas, invalidateTable } from "./schemaCache";
 import { closeLoss, closeTab, disconnectConn, releaseTabResults } from "./tabs";
-import { useStore } from "./store";
-import { openConnFor } from "./databases";
+import { openConnFor, useStore } from "./store";
 
 const tableTabs = (connId: number, schema: string, name: string) =>
   useStore
@@ -124,6 +123,16 @@ export function createDatabase(qc: QueryClient, connId: number, withCollation: b
   });
 }
 
+/// A database (MySQL) or schema (PG) is gone: the connection page goes back
+/// to the list if it was on it.
+function schemaDropped(qc: QueryClient, connId: number, name: string): void {
+  const s = useStore.getState();
+  if (s.openedDb[connId] === name) s.setOpenedDb(connId, null);
+  // PG: `name` is a schema, the bar has databases.
+  if (!s.connections.find((c) => c.connId === connId)?.oneDbPerConn) s.forgetDb(connId, name);
+  invalidateSchemas(qc, connId);
+}
+
 /// MySQL/MariaDB: the database is a schema node of the connection.
 export function dropDatabase(qc: QueryClient, connId: number, name: string): void {
   openDdl({
@@ -134,7 +143,7 @@ export function dropDatabase(qc: QueryClient, connId: number, name: string): voi
     confirmName: name,
     build: () => ({ kind: "drop_database", name }),
     onDone: (r) => {
-      if (!r.error) invalidateSchemas(qc, connId);
+      if (!r.error) schemaDropped(qc, connId, name);
     },
   });
 }
@@ -164,7 +173,9 @@ export function dropPgDatabase(qc: QueryClient, rootId: number, name: string): v
     },
     build: () => ({ kind: "drop_database", name }),
     onDone: (r) => {
-      if (!r.error) void qc.invalidateQueries({ queryKey: ["databases", rootId] });
+      if (r.error) return;
+      useStore.getState().forgetDb(rootId, name);
+      void qc.invalidateQueries({ queryKey: ["databases", rootId] });
     },
   });
 }
@@ -191,7 +202,7 @@ export function dropSchema(qc: QueryClient, connId: number, name: string): void 
     cascade: true,
     build: (_, cascade) => ({ kind: "drop_schema", name, cascade }),
     onDone: (r) => {
-      if (!r.error) invalidateSchemas(qc, connId);
+      if (!r.error) schemaDropped(qc, connId, name);
     },
   });
 }

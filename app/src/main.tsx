@@ -4,10 +4,11 @@ import App from "./App";
 import ErrorBoundary from "./ErrorBoundary";
 import "./tokens.css";
 import "./styles.css";
+import { applyUiFontSize } from "./appearance";
 import { applyTheme } from "./theme";
 import { bootSettings } from "./settings";
 import { installTooltips } from "./tooltip";
-import { installKeymap, isMac } from "./keymap";
+import { installKeymap, isMac, isPageReload } from "./keymap";
 
 // macOS: integrated title bar (tauri.conf.json, titleBarStyle
 // Overlay) — the toolbar leaves room for the window buttons.
@@ -30,9 +31,16 @@ if ("__TAURI_INTERNALS__" in window) {
     if (el?.closest("input, textarea, [contenteditable], .cm-content")) return;
     e.preventDefault();
   });
+  // WebView2 (Windows) reloads the page on F5 and Ctrl+R as a browser does:
+  // connections and editor would be gone. After the app's own shortcuts,
+  // which may use those keys; before them over a dialog, which keeps the
+  // keys from getting here and has no shortcut behind it.
+  const keepPage = (e: KeyboardEvent) => isPageReload(e) && e.preventDefault();
+  window.addEventListener("keydown", keepPage);
+  window.addEventListener("keydown", (e) => document.querySelector(".dialog-overlay, .cmdk-overlay") && keepPage(e), true);
 }
 
-// Settings first (§16), then the theme, then the first frame: it is born
+// Settings first (§16), then the theme and the text size, then the first frame: it is born
 // in the right language and theme already. Outside Tauri (plain browser)
 // the defaults stand.
 async function boot() {
@@ -44,6 +52,7 @@ async function boot() {
     }
   }
   applyTheme();
+  applyUiFontSize();
   installTooltips();
   ReactDOM.createRoot(document.getElementById("root")!).render(
     <React.StrictMode>

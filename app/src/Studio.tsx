@@ -8,13 +8,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ipc, AutocompleteCatalog, AutocompleteOut, BoundSpan, BoundSql, ErrorOut, ExecEvent, ExportOptions, Profile, ScriptItem, StatementClassOut } from "./ipc";
 import { RunContext, RunMode, SqlEditor } from "./editor";
 import { executionFor, setEffective, setting, useSettings } from "./settings";
-import { keyHint, useAction, withKey } from "./keymap";
+import { bindAction, keyHint, overTab, TAB_PLACES, useAction, withKey } from "./keymap";
 import {
   useStore,
   activeTab,
   connById,
   lastDb,
-  openedDbByConn,
   connFamily,
   familyWrites,
   profileConns,
@@ -46,6 +45,7 @@ import ConnectionPage, { connInitials } from "./ConnectionPage";
 import CommandPalette from "./CommandPalette";
 import SchemaTree from "./SchemaTree";
 import { recordHistory } from "./history";
+import { runLabel, runTime } from "./clock";
 import TabBar from "./TabBar";
 import TableTab from "./TableTab";
 import { freeSticky, stopExecution } from "./sticky";
@@ -53,12 +53,13 @@ import { ErrorPanel, resultIncomplete, singleSourceTable, StatementPane } from "
 import SqlResultPane from "./SqlResultPane";
 import { ExportDialog } from "./ExportDialog";
 import { dropCache } from "./rowCache";
-import { connForDatabase } from "./databases";
+import { connForDatabase, openDatabaseList } from "./databases";
 import { asErrorOut } from "./errors";
 import { locale, t, tMsg, useLang } from "./i18n";
 import { useCopy } from "./copy";
 import { toDelimited } from "./delimited";
 import {
+  activatePosition,
   closeLoss,
   closeTabsGuarded,
   cycleMru,
@@ -621,19 +622,15 @@ function StudioInner() {
     }
   }, []);
 
-  /// Before executing on MySQL: if the tab's database is not the sticky's,
-  /// `USE` on that one. `false` = USE refused (database gone or no
-  /// permissions): the execution does not start, the banner says so.
-  const syncDb = useCallback(async (connId: number, tabId: string): Promise<boolean> => {
-    const s = useStore.getState();
-    const cur = s.tabs.find((x) => x.id === tabId);
-    const conn = connById(s, connId);
-    if (!cur || !conn || !canSwitchDb(conn.profile.dialect) || cur.db === null || cur.db === conn.currentDb) {
-      return true;
-    }
+  /// Before executing on MySQL: if `db` is not the sticky's database, `USE`
+  /// on it. `false` = USE refused (database gone or no permissions): the
+  /// execution does not start, the banner says so.
+  const syncDb = useCallback(async (connId: number, db: string | null): Promise<boolean> => {
+    const conn = connById(useStore.getState(), connId);
+    if (!conn || !canSwitchDb(conn.profile.dialect) || db === null || db === conn.currentDb) return true;
     try {
-      await ipc.useDatabase(connId, cur.db);
-      useStore.getState().setCurrentDb(connId, cur.db);
+      await ipc.useDatabase(connId, db);
+      useStore.getState().setCurrentDb(connId, db);
       return true;
     } catch (e) {
       setExecError(asErrorOut(e));
@@ -715,7 +712,7 @@ function StudioInner() {
         release();
         execId = explain === undefined ? await ipc.execute(connId, sql, onEvent) : await ipc.explain(connId, sql, explain, onEvent);
       }
-      useStore.getState().startExecution(tabId, execId, "sticky", sql, base, bound?.spans);
+      useStore.getState().startExecution(tabId, execId, "sticky", sql, base, bound?.spans, explain);
       setResultsCollapsed((c) => (c[tabId] ? { ...c, [tabId]: false } : c));
       // Only executions that really started go into the history: a rejected
       // execute (or one blocked by the prod gate) is not history.
@@ -737,6 +734,17 @@ function StudioInner() {
     }
   }, []);
 
+  /// The tab's connection can take an execution: sticky free, alive, on
+  /// database `db` (the tab's if missing). `false` = a banner said why.
+  const connReady = useCallback(async (connId: number, tabId: string, db?: string | null): Promise<boolean> => {
+    if (!(await stickyReady(connId))) return false;
+    if (!(await ensureLive(connId))) return false;
+    const tabDb = useStore.getState().tabs.find((x) => x.id === tabId)?.db ?? null;
+    if (!(await syncDb(connId, db ?? tabDb))) return false;
+    editorRef.current?.clearError();
+    return true;
+  }, [ensureLive, stickyReady, syncDb]);
+
   /// `mode`: "current" = selection or statement under the cursor,
   /// "selection" = selection or everything, "all" = the whole text (⇧⌘↩ /
   /// "Run all"). Without one, what the setting says ⌘↵ does. `toFile`: the
@@ -752,10 +760,7 @@ function StudioInner() {
     const connId = tab.connId;
     // §9.5.1: a run releases the results the pending edits belong to.
     if (!(await guardUnsaved([tab.id]))) return null;
-    if (!(await stickyReady(connId))) return null;
-    if (!(await ensureLive(connId))) return null;
-    if (!(await syncDb(connId, tab.id))) return null;
-    editorRef.current?.clearError();
+    if (!(await connReady(connId, tab.id))) return null;
     flushAutosave();
     const toRun = await editorRef.current?.sqlToRun(mode);
     if (!toRun || !toRun.sql.trim()) return null;
@@ -771,7 +776,63 @@ function StudioInner() {
     if (!sent) return null;
     const bound: Bound | undefined = sent.spans.length > 0 ? { written: toRun.sql, spans: sent.spans } : undefined;
     return { tab, connId, sql: sent.sql, base: toRun.offset, bound };
-  }, [ensureLive, stickyReady, syncDb]);
+  }, [connReady]);
+
+  /// Refresh (§9.5.9): the statement whose result is on screen runs again
+  /// as it ran, whatever the editor says now. Only a read: a key that
+  /// re-reads must never write twice.
+  const refreshing = useRef(false);
+  const refreshResult = useCallback(async () => {
+    if (refreshing.current) return;
+    const tab = activeTab(useStore.getState());
+    if (!tab || tab.kind !== "sql" || tab.connId === null || tab.pinShown !== null) return;
+    if (tab.running && !tab.statements.some(isPaused)) return;
+    const connId = tab.connId;
+    const index = tab.selected;
+    const st = tab.statements[index];
+    if (!st || st.startedAt === null || st.outcome?.kind === "exported") return;
+    // It would stop the script, and the statements left would never run.
+    if (tab.running && tab.statements.some((s) => s.errorPaused || s.startedAt === null)) {
+      setExecError(asErrorOut(t("The script has not finished: let it end or stop it, then refresh.")));
+      return;
+    }
+    refreshing.current = true;
+    try {
+      const [classes, ranges] = await Promise.all([ipc.classifySql(connId, tab.execSql), ipc.splitSql(connId, tab.execSql)]);
+      const { char_offset, char_len } = ranges[index];
+      const sql = Array.from(tab.execSql).slice(char_offset, char_offset + char_len).join("");
+      if (tab.execExplain === null && classes[index]?.class !== "read") {
+        setExecError(asErrorOut(t("Refresh runs again only queries that read data. To repeat this one, use Run.")));
+        return;
+      }
+      // The database it was read from: where the execution started, or where
+      // the last `USE` before the statement went.
+      const db = classes
+        .slice(0, index)
+        .reduce((at, c, i) => (tab.statements[i]?.outcome?.kind === "failed" ? at : (c.use_database ?? at)), tab.execDb);
+      // Only the edits on these rows are at stake, not those on another
+      // result of the script. Saved ones are not in the rows on screen.
+      const edited = (x: TabUi) => x.edit?.resultId === st.resultId && unsavedCount(x) > 0;
+      const stale = edited(tab);
+      if (stale && !(await guardUnsaved([tab.id], false, true))) return;
+      if (!(await connReady(connId, tab.id, db))) return;
+      // The checks take a moment: another run may have replaced the results.
+      const now = useStore.getState().tabs.find((x) => x.id === tab.id);
+      if (!now || now.connId !== connId || now.execId !== tab.execId || stickyRunningTab(useStore.getState(), connId)) return;
+      // Or a cell of these rows is being edited: the same place would be
+      // another record in the new ones.
+      if (overTab() || edited(now)) return;
+      setExecError(null);
+      const onEvent = (ev: ExecEvent) => useStore.getState().handleEvent(connId, ev);
+      const execId =
+        tab.execExplain === null ? await ipc.execute(connId, sql, onEvent) : await ipc.explain(connId, sql, tab.execExplain, onEvent);
+      useStore.getState().startRefresh(tab.id, execId, index, stale);
+    } catch (e) {
+      setExecError(asErrorOut(e));
+    } finally {
+      refreshing.current = false;
+    }
+  }, [connReady]);
 
   /// "Explain plan" (§9.5.5) of the statement at the cursor, or the
   /// selection. Nothing is written: ANALYZE is refused for a write.
@@ -993,6 +1054,17 @@ function StudioInner() {
   useAction("tab.mru", () => (cycleMru(), true));
   useAction("tab.prev", () => (cyclePositional(-1), true));
   useAction("tab.next", () => (cyclePositional(1), true));
+  // ⌘1…⌘8 by place in the bar, ⌘9 the last one. Not while something that
+  // belongs to the tab in front is open.
+  useEffect(() => {
+    const go = (place: number | "last") => () => {
+      if (!overTab()) activatePosition(place);
+      return true;
+    };
+    const off = TAB_PLACES.map((id, i) => bindAction(id, go(i)));
+    off.push(bindAction("tab.go_last", go("last")));
+    return () => off.forEach((f) => f());
+  }, []);
   // Like VSCode: shows/hides the sidebar.
   useAction("sidebar.toggle", () => (toggleSidebar(), true));
   useAction("palette.toggle", () => (setPaletteOpen((v) => !v), true));
@@ -1027,13 +1099,12 @@ function StudioInner() {
     return true;
   });
   // Closes the active tab, through the unsaved-changes guard. Same
-  // exemptions as the middle click (pinned, running). Not while a dialog,
-  // the palette or a cell editor (Glide's #portal) is open: the tab behind
-  // it would go.
+  // exemptions as the middle click (pinned, running). Not while something
+  // is open over it: the tab behind it would go.
   useAction("tab.close", () => {
     const s = useStore.getState();
     const tab = s.connPage === null ? activeTab(s) : undefined;
-    if (!tab || tab.pinned || tab.running || document.querySelector(".dialog-overlay, .cmdk-overlay, #portal textarea")) return true;
+    if (!tab || tab.pinned || tab.running || overTab()) return true;
     void closeTabsGuarded([tab.id]);
     return true;
   });
@@ -1058,6 +1129,14 @@ function StudioInner() {
   });
   // SQL files (§9.5.2). Not while a dialog or the palette is open.
   const fileKeysFree = () => !document.querySelector(".dialog-overlay, .cmdk-overlay");
+  // Always handled on a SQL tab: in the webview F5/⌘R would reload the app.
+  // Not over a cell editor: its text is not a pending edit yet, and the new
+  // rows would come under it.
+  useAction("run.refresh", () => {
+    if (activeTab(useStore.getState())?.kind !== "sql") return false;
+    if (!page && !overTab()) void refreshResult();
+    return true;
+  });
   useAction("file.open", () => fileKeysFree() && (void openSqlFile(), true));
   useAction("file.save", () => fileKeysFree() && saveActiveFile());
   useAction("file.save_as", () => fileKeysFree() && saveActiveFile(true));
@@ -1443,8 +1522,8 @@ function StudioInner() {
         {profile ? (
           <button
             className={"profile-pill" + (profile.is_production ? " prod" : "")}
-            title={t("Databases and tables of the connection")}
-            onClick={() => activeConn && store.openConnPage(activeConn.connId)}
+            title={t("Databases of the connection")}
+            onClick={() => activeConn && openDatabaseList(activeConn.connId)}
           >
             <span className="swatch" style={{ background: connColor(profile) }} />
             {profile.name}
@@ -1627,7 +1706,7 @@ function StudioInner() {
                   " · " +
                   t("{n} tabs", { n: nTabs })
                 }
-                onClick={() => store.openConnPage(c.connId)}
+                onClick={() => openDatabaseList(c.connId)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setAvArmed(false);
@@ -2011,8 +2090,8 @@ function StudioInner() {
                     <>
                       <div className="result-bar">
                         <span className="writes-to" role="status">
-                          {t("Pinned result, run at {time}: read-only, it stays until you unpin it or close the tab.", {
-                            time: new Date(shownPin.ranAt).toLocaleTimeString(locale()),
+                          {t("Pinned result, {run}: read-only, it stays until you unpin it or close the tab.", {
+                            run: runLabel(shownPin.ranAt),
                           })}
                         </span>
                       </div>
@@ -2068,7 +2147,12 @@ function StudioInner() {
             {sel.streaming || (tab && tableMayHaveMore(tab)) ? "+" : ""} · {(sel.layoutBytes / 1048576).toFixed(1)} MB
           </span>
         )}
-        {sel && sel.elapsedMs > 0 && <span>{(sel.elapsedMs / 1000).toFixed(2)} s</span>}
+        {sel && sel.startedAt !== null && (
+          <span>
+            {runLabel(sel.startedAt)}
+            {sel.elapsedMs > 0 && ` · ${(sel.elapsedMs / 1000).toFixed(2)} s`}
+          </span>
+        )}
         {store.connections.length > 0 && (
           <span className="statusbar-conns">
             {t("{n} open connections", { n: profileConns(store.connections).length })}:{" "}
@@ -2232,7 +2316,7 @@ function StudioInner() {
           // list is the natural starting point, or the database that was
           // being looked at last time.
           const opened = out.profile.id !== null ? savedOpenedDb(out.profile.id) : null;
-          if (opened !== null) openedDbByConn.set(out.conn_id, opened);
+          if (opened !== null) useStore.getState().setOpenedDb(out.conn_id, opened);
           useStore.getState().openConnPage(out.conn_id);
           // §16: per-connection overrides this build could not apply, once.
           if (out.warnings && out.warnings.length > 0) {
@@ -2473,6 +2557,7 @@ function ScriptPane({ tab, onSelect }: { tab: TabUi; onSelect: (i: number) => vo
               <th>#</th>
               <th>Statement</th>
               <th>{t("Outcome")}</th>
+              <th>{t("Run at")}</th>
               <th>{t("Time")}</th>
             </tr>
           </thead>
@@ -2489,6 +2574,7 @@ function ScriptPane({ tab, onSelect }: { tab: TabUi; onSelect: (i: number) => vo
                   <td className="num">{i + 1}</td>
                   <td className="mono">{stmtSnippet(tab.execSql, tab.statements, i, 90)}</td>
                   <td className={st.outcome || st.running ? "" : "muted"}>{stmtOutcome(st)}</td>
+                  <td className="num">{st.startedAt !== null && runTime(st.startedAt)}</td>
                   <td className="num">{fmtElapsed(st.elapsedMs)}</td>
                 </tr>
               );
@@ -2507,9 +2593,10 @@ function scriptTable(tab: TabUi): string {
     String(i + 1),
     stmtSnippet(tab.execSql, tab.statements, i, Infinity),
     st.outcome?.kind === "failed" ? `${t("Error")}: ${st.outcome.error.message}` : stmtOutcome(st),
+    st.startedAt !== null ? runTime(st.startedAt) : "",
     fmtElapsed(st.elapsedMs),
   ]);
-  return toDelimited([["#", "Statement", t("Outcome"), t("Time")], ...rows]);
+  return toDelimited([["#", "Statement", t("Outcome"), t("Run at"), t("Time")], ...rows]);
 }
 
 /// "Export all" of a script with at least two result sets: every result in
@@ -2642,12 +2729,12 @@ function PinButton({ tab, shown }: { tab: TabUi; shown: PinnedResult | null }) {
 function PinTab({ tab, pin, active }: { tab: TabUi; pin: PinnedResult; active: boolean }) {
   const showPin = useStore((s) => s.showPin);
   const unpin = useStore((s) => s.unpin);
-  const time = new Date(pin.ranAt).toLocaleTimeString(locale());
+  const run = runLabel(pin.ranAt);
   return (
     <button
       className={"stmt-tab pinned" + (active ? " active" : "")}
       onClick={() => showPin(tab.id, pin.id)}
-      title={`${t("Pinned result, run at {time}", { time })}\n${condense(pin.sql, 400)}`}
+      title={`${t("Pinned result, {run}", { run })}\n${condense(pin.sql, 400)}`}
     >
       <span className="stmt-tab-n">
         <IconPin />

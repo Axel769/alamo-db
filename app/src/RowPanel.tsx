@@ -7,6 +7,7 @@ import { locale, t } from "./i18n";
 import { ColumnOut, ipc, isDefaultCell, PendingValue } from "./ipc";
 import { cacheFor, useFullValue } from "./rowCache";
 import { IconX } from "./icons";
+import { isPageReload } from "./keymap";
 import { useDragSize } from "./dragSize";
 import { isLong, nullText } from "./display";
 import { useSettings } from "./settings";
@@ -234,6 +235,8 @@ export default function RowPanel({
                   onBlur={() => finish(true)}
                   onKeyDown={(e) => {
                     e.stopPropagation();
+                    // Stopped here, it would not reach the guard of main.tsx.
+                    if (isPageReload(e.nativeEvent)) e.preventDefault();
                     if (e.key !== "Enter" && e.key !== "Escape") return;
                     e.preventDefault();
                     finish(e.key === "Enter");

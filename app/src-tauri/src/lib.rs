@@ -2390,6 +2390,8 @@ struct StatementClassOut {
     irreversible: bool,
     /// `UPDATE`/`DELETE` without WHERE: confirmed on every profile.
     unfiltered: bool,
+    /// MySQL `USE`: the database it moves to (§9.5.9).
+    use_database: Option<String>,
 }
 
 /// Boundaries of a statement in the editor text, in characters (code
@@ -2560,7 +2562,7 @@ async fn classify_sql(
     conn_id: u64,
     sql: String,
 ) -> Result<Vec<StatementClassOut>, String> {
-    use alamo_core::classify::{classify_statement, Rules, StatementClass};
+    use alamo_core::classify::{classify_statement, use_database, Rules, StatementClass};
     let session = state.session(conn_id)?;
     let caps = session.capabilities();
     let rules = Rules::from(&caps);
@@ -2582,6 +2584,7 @@ async fn classify_sql(
                     is_write: info.class.counts_as_write(),
                     irreversible: info.irreversible,
                     unfiltered: info.unfiltered,
+                    use_database: use_database(&stmt.sql, rules),
                 }
             })
             .collect(),
@@ -3158,6 +3161,36 @@ fn get_cell_full(
         .result(result_id)
         .ok_or_else(|| format!("unknown result_id: {result_id}"))?;
     Ok(live.cell_full(row, col))
+}
+
+/// Full values of the cells `(row, column)`, in the same order: what the grid's
+/// Cmd+C did not find whole in the window (§4.7).
+#[tauri::command]
+async fn get_cells_full(
+    state: State<'_, AppState>,
+    conn_id: u64,
+    result_id: u64,
+    cells: Vec<(u64, usize)>,
+) -> Result<Vec<Option<String>>, String> {
+    let live = state
+        .session(conn_id)?
+        .result(result_id)
+        .ok_or_else(|| format!("unknown result_id: {result_id}"))?;
+    tokio::task::spawn_blocking(move || {
+        cells
+            .into_iter()
+            .map(|(row, col)| live.cell_full(row, col))
+            .collect()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// Text to the clipboard outside a copy event, where the webview refuses it.
+#[tauri::command]
+async fn clipboard_write(app: AppHandle, text: String) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -4027,6 +4060,8 @@ pub fn run(context: tauri::Context<tauri::Wry>, extensions: Extensions) {
             fetch_window,
             sort_result,
             get_cell_full,
+            get_cells_full,
+            clipboard_write,
             release_result,
             bench_run_query,
             report_ready,

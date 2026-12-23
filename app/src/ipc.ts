@@ -485,6 +485,8 @@ export type StatementClassOut = {
   irreversible: boolean;
   /// UPDATE/DELETE without WHERE: confirmed on every profile.
   unfiltered: boolean;
+  /// MySQL `USE`: the database it moves to.
+  use_database: string | null;
 };
 
 /// Boundaries of a statement in the editor text, in characters (code points).
@@ -996,6 +998,10 @@ export const ipc = {
   ) => invoke<number>("copy_result_cells", { connId, resultId, range, opts }),
   getCellFull: (connId: number, resultId: number, row: number, col: number) =>
     invoke<string | null>("get_cell_full", { connId, resultId, row, col }),
+  /// Whole values of the cells `[row, col]`, in the same order.
+  getCellsFull: (connId: number, resultId: number, cells: [number, number][]) =>
+    invoke<(string | null)[]>("get_cells_full", { connId, resultId, cells }),
+  clipboardWrite: (text: string) => invoke<void>("clipboard_write", { text }),
   releaseResult: (connId: number, resultId: number) =>
     invoke<void>("release_result", { connId, resultId }),
 };

@@ -119,14 +119,16 @@ export function StatementPane({
     gridHost.current?.querySelector<HTMLElement>('canvas[tabindex="0"]')?.focus();
   // Paged SQL tab (row pause): scrolling to the bottom asks
   // for the next page. One request per page: `asked` remembers at how many
-  // rows it was already asked.
-  const asked = useRef<number | null>(null);
+  // rows of which result it was already asked (a refresh changes the result
+  // under the same pane, §9.5.9).
+  const asked = useRef<string | null>(null);
   const execId = tab.execId;
   const sqlNextPage =
     !onNearEnd && st.budgetPaused && st.budgetByRows && connId !== null && execId !== null
       ? () => {
-          if (asked.current === st.rows) return;
-          asked.current = st.rows;
+          const page = `${st.resultId}:${st.rows}`;
+          if (asked.current === page) return;
+          asked.current = page;
           void ipc.budgetMore(connId, execId);
         }
       : undefined;

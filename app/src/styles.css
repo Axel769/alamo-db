@@ -39,7 +39,7 @@ body,
 
 .msg {
   padding: 2rem;
-  font-size: 14px;
+  font-size: var(--text-lg);
 }
 
 .msg-error {
@@ -62,7 +62,7 @@ body,
   color: #eee;
   padding: 12px 16px;
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--text-md);
   line-height: 1.5;
   white-space: pre;
   font-family: ui-monospace, monospace;
@@ -156,7 +156,7 @@ body,
   align-items: center;
   gap: 9px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   text-align: left;
   padding: 7px 9px;
   border: none;
@@ -201,7 +201,7 @@ body,
 }
 
 .settings-nav-count {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -229,7 +229,7 @@ body,
 .settings-search input {
   flex: 1;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 6px 0;
   border: none;
   background: none;
@@ -254,7 +254,7 @@ body,
 
 .settings-section-head h3 {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -284,13 +284,13 @@ body,
   display: flex;
   flex-direction: column;
   gap: 2px;
-  font-size: 13px;
+  font-size: var(--text-md);
   min-width: 0;
 }
 
 .setting-default,
 .setting-help {
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.4;
   color: var(--cell-muted-fg);
 }
@@ -298,7 +298,7 @@ body,
 .setting-row select,
 .setting-row input {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 5px 8px;
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
@@ -329,21 +329,21 @@ body,
 }
 
 .setting-invalid {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--ui-danger);
   max-width: 240px;
   text-align: right;
 }
 
 .settings-empty {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
   padding: 12px 0;
 }
 
 /* Values of settings.json this build could not take (§16): told once. */
 .settings-issues {
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--state-modified);
@@ -364,7 +364,7 @@ body,
 }
 
 .shortcuts-context-head {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -450,7 +450,7 @@ body,
   background: color-mix(in oklch, var(--conn) 18%, transparent);
   color: var(--chrome-fg);
   font: inherit;
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 700;
   line-height: 1;
   cursor: pointer;
@@ -465,7 +465,7 @@ body,
   border: 1px dashed var(--chrome-muted);
   background: none;
   color: var(--chrome-muted);
-  font-size: 14px;
+  font-size: var(--text-lg);
   font-weight: 400;
 }
 
@@ -527,7 +527,7 @@ body,
   gap: 6px;
   padding: 4px 6px 4px 10px;
   border-top: 1px solid var(--cell-border);
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -536,7 +536,7 @@ body,
   background: none;
   color: inherit;
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--text-xs);
   padding: 2px 6px;
   border-radius: 4px;
 }
@@ -575,7 +575,7 @@ body,
 /* Section label inside a panel (open/profiles, days). */
 .panel-section {
   padding: 8px 10px 2px;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -589,7 +589,7 @@ body,
   align-items: center;
   justify-content: space-between;
   padding: 6px 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   border-bottom: 1px solid var(--cell-divider);
 }
@@ -608,7 +608,7 @@ body,
   min-width: 0;
   box-sizing: border-box;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 4px 24px 4px 8px;
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
@@ -625,7 +625,7 @@ body,
   background: none;
   color: var(--cell-muted-fg);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--text-xs);
   padding: 2px;
 }
 
@@ -658,7 +658,7 @@ body,
   flex: 1;
   overflow-y: auto;
   padding: 4px 0;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 
 .tree-node {
@@ -670,11 +670,11 @@ body,
      count and the star; the <button> rows were already border-box. */
   box-sizing: border-box;
   width: 100%;
-  padding: 2px 8px;
+  padding: 1px 8px;
   border: none;
   background: none;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   text-align: left;
   cursor: pointer;
@@ -716,7 +716,7 @@ body,
   width: 12px;
   flex: none;
   color: var(--cell-muted-fg);
-  font-size: 10px;
+  font-size: var(--text-xs);
 }
 
 .tree-label {
@@ -731,13 +731,13 @@ body,
 
 .tree-label.mono {
   font-family: ui-monospace, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .tree-count {
   margin-left: auto;
   color: var(--cell-muted-fg);
-  font-size: 11px;
+  font-size: var(--text-xs);
   flex: none;
 }
 
@@ -773,7 +773,7 @@ body,
 .tree-note {
   padding: 2px 10px;
   color: var(--cell-muted-fg);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .tree-note.nested {
@@ -791,7 +791,7 @@ body,
   flex-direction: column;
   gap: 4px;
   padding: 4px 10px 6px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   /* The server message can be long, without spaces (host names): it wraps. */
   overflow-wrap: anywhere;
 }
@@ -802,7 +802,7 @@ body,
 
 .catalog-error.page {
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: var(--text-md);
   background: var(--state-modified);
 }
 
@@ -837,14 +837,14 @@ body,
 .col-pk {
   width: 12px;
   flex: none;
-  font-size: 10px;
+  font-size: var(--text-xs);
   color: var(--type-numeric);
 }
 
 .col-type {
   margin-left: auto;
   color: var(--cell-muted-fg);
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-family: ui-monospace, monospace;
   flex: none;
   max-width: 90px;
@@ -883,7 +883,7 @@ body,
   border-left: 1px solid var(--cell-divider);
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 0 10px;
   color: var(--cell-muted-fg);
   cursor: pointer;
@@ -918,7 +918,7 @@ body,
   border: none;
   background: none;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   padding: 5px 8px;
   border-radius: 4px;
   color: var(--cell-fg);
@@ -932,7 +932,7 @@ body,
 }
 
 .tab-list-kind {
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
   padding: 2px 4px;
   border-radius: 3px;
@@ -953,7 +953,7 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -978,7 +978,7 @@ body,
   border: none;
   background: none;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 5px 10px;
   border-radius: 4px;
   color: var(--cell-fg);
@@ -1002,7 +1002,7 @@ body,
 }
 
 .tab-pin {
-  font-size: 10px;
+  font-size: var(--text-xs);
   line-height: 1;
 }
 
@@ -1012,7 +1012,7 @@ body,
   gap: 6px;
   max-width: 180px;
   padding: 4px 8px 4px 12px;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   border: 1px solid var(--cell-border);
   border-bottom: none;
   border-radius: 6px 6px 0 0;
@@ -1025,24 +1025,14 @@ body,
   position: relative;
 }
 
-.tab.active {
-  background: var(--cell-panel-bg);
-  color: var(--cell-fg);
-}
-
-/* Connection (profile) color on the top edge: with several connections
-   open you can see at a glance which one the tab belongs to. */
-.tab {
-  border-top: 2px solid color-mix(in oklch, var(--conn, var(--cell-border)) 55%, transparent);
-}
-
-.tab.active {
-  border-top-color: var(--conn, var(--cell-border));
-}
-
 .tab.off {
   font-style: italic;
   opacity: 0.6;
+}
+
+/* In front, its title must read on the connection's colour. */
+.tab.off.active {
+  opacity: 1;
 }
 
 .tab-text {
@@ -1052,10 +1042,10 @@ body,
   line-height: 1.15;
 }
 
-/* Database/schema the tab works on. */
+/* State of a connection label ("disconnected"), after its name. */
 .tab-sub {
   font-family: ui-monospace, monospace;
-  font-size: 10px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1073,7 +1063,7 @@ body,
   border: none;
   border-radius: 6px 6px 0 0;
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--cell-fg);
   background: color-mix(in oklch, var(--conn) 18%, transparent);
@@ -1095,12 +1085,6 @@ body,
 .tab-group.off {
   color: var(--cell-muted-fg);
   background: var(--state-alt);
-}
-
-/* Active label = the connection page is being viewed. */
-.tab-group.active {
-  background: color-mix(in oklch, var(--conn) 34%, var(--cell-panel-bg));
-  box-shadow: inset 0 2px 0 var(--conn);
 }
 
 .tab-group-off {
@@ -1129,7 +1113,6 @@ body,
   height: auto;
   border-radius: 1px;
   background: var(--conn, var(--cell-fg));
-  opacity: 1;
 }
 
 .tab.drop-before::before {
@@ -1152,7 +1135,7 @@ body,
 }
 
 /* Tab title cut in the middle (titleParts): the head gives way first, down
-   to a lone "…" (Inter's is 6.8px at 13px); only then the tail is cut at the
+   to a lone "…" (Inter's is about half an em); only then the tail is cut at the
    end. At the floor this leaves "…routes", not "gt_ro…". */
 .tab .tab-title {
   display: flex;
@@ -1178,7 +1161,7 @@ body,
   border: none;
   background: none;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   line-height: 1;
   padding: 0 2px;
   color: var(--cell-muted-fg);
@@ -1206,7 +1189,7 @@ body,
 
 /* Tab type icon (§9.5: heterogeneous tabs told apart by icon). */
 .tab-icon {
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 600;
   line-height: 1;
   padding: 2px 4px;
@@ -1219,7 +1202,7 @@ body,
   border: none;
   background: none;
   font: inherit;
-  font-size: 15px;
+  font-size: var(--text-lg);
   padding: 2px 8px;
   color: var(--cell-muted-fg);
   cursor: pointer;
@@ -1270,13 +1253,13 @@ body,
 }
 
 .conn-label {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--chrome-muted);
 }
 
 .btn {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 4px 12px;
   border-radius: 6px;
   border: 1px solid var(--cell-divider);
@@ -1356,7 +1339,7 @@ body,
   gap: 6px;
   padding: 5px 8px 5px 12px;
   border-bottom: 1px solid var(--cell-border);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .row-panel-title {
@@ -1403,7 +1386,7 @@ body,
   margin: -2px 0;
   padding: 1px 4px;
   font-family: ui-monospace, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-fg);
   background: var(--state-normal);
   border: 1px solid var(--cell-selection-border);
@@ -1412,7 +1395,7 @@ body,
 }
 
 .row-field-key {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1421,14 +1404,14 @@ body,
 .row-field-key small {
   display: block;
   font-family: ui-monospace, monospace;
-  font-size: 10px;
+  font-size: var(--text-xs);
   opacity: 0.8;
 }
 
 .row-field-val {
   margin: 0;
   font-family: ui-monospace, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-fg);
   white-space: pre-wrap;
   word-break: break-word;
@@ -1470,7 +1453,7 @@ body,
   padding: 0;
   border: none;
   background: none;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
   white-space: nowrap;
   cursor: pointer;
@@ -1483,7 +1466,7 @@ body,
 }
 
 .row-link-to {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
   white-space: nowrap;
 }
@@ -1502,7 +1485,7 @@ body,
   border-radius: 5px;
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-fg);
   text-align: left;
   cursor: pointer;
@@ -1522,7 +1505,7 @@ body,
 
 .table-nav-trail {
   margin-left: 4px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   white-space: nowrap;
 }
@@ -1539,7 +1522,7 @@ body,
 .hint {
   padding: 1.5rem;
   color: var(--cell-muted-fg);
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 /* Badge of decision 10 (§7.3): local sort on an incomplete result set. It
@@ -1550,7 +1533,7 @@ body,
   bottom: 12px;
   z-index: 3;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   border-radius: 6px;
   border: 1px solid var(--cell-border);
   background: var(--state-modified);
@@ -1581,7 +1564,7 @@ body,
   flex-wrap: wrap;
   gap: 8px;
   padding: 4px 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   border-bottom: 1px solid var(--cell-border);
   background: var(--cell-header-bg);
 }
@@ -1611,7 +1594,7 @@ body,
 
 .subtab {
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   padding: 3px 12px;
   border: none;
   border-radius: 5px;
@@ -1628,7 +1611,7 @@ body,
 /* Connection context in the toolbar: current database of the sticky. */
 .db-badge {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-fg);
   background: var(--state-alt);
   border: 1px solid var(--cell-border);
@@ -1645,7 +1628,7 @@ body,
 /* On MySQL the context can be changed: select dressed like the badge. */
 .db-select {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-fg);
   background: var(--state-alt);
   border: 1px solid var(--cell-border);
@@ -1666,7 +1649,7 @@ body,
   gap: 6px;
   padding: 5px 8px;
   border-bottom: 1px solid var(--cell-border);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* Hand-written WHERE bar: full row, above the chips. */
@@ -1680,7 +1663,7 @@ body,
 
 .where-kw {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   color: var(--cell-muted-fg);
 }
@@ -1711,7 +1694,7 @@ body,
 
 .where-hint {
   flex: none;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
   white-space: nowrap;
 }
@@ -1729,7 +1712,7 @@ body,
 /* "+ Filter": select disguised as a button (column list). */
 .filter-add {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 2px 6px;
   border: 1px dashed var(--cell-divider);
   border-radius: 999px;
@@ -1757,7 +1740,7 @@ body,
   align-items: center;
   gap: 4px;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
 }
 
@@ -1775,7 +1758,7 @@ body,
   max-height: 260px;
   overflow: auto;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-word;
@@ -1812,7 +1795,7 @@ body,
 .query-chip select,
 .query-chip input {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   border: 1px solid var(--cell-border);
   border-radius: 4px;
   background: var(--state-normal);
@@ -1829,7 +1812,7 @@ body,
   border: none;
   background: none;
   color: var(--cell-muted-fg);
-  font-size: 14px;
+  font-size: var(--text-lg);
   line-height: 1;
   padding: 0 4px;
   cursor: pointer;
@@ -1847,7 +1830,7 @@ body,
   background: none;
   color: var(--cell-muted-fg);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 0 4px;
   border-radius: 4px;
   cursor: pointer;
@@ -1928,7 +1911,7 @@ body,
 
 .sort-panel-head {
   padding: 8px 8px 3px;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -1941,7 +1924,7 @@ body,
   gap: 8px;
   padding: 3px 6px;
   border-radius: 5px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .sort-panel-row:hover {
@@ -1987,7 +1970,7 @@ body,
   flex: none;
   margin-left: auto;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -2005,7 +1988,7 @@ body,
   border: none;
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   cursor: pointer;
 }
@@ -2054,7 +2037,7 @@ body,
   background: none;
   padding: 0 2px;
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   cursor: pointer;
   border-radius: 3px;
@@ -2088,7 +2071,7 @@ body,
 /* Non-clickable heading of the context menu on the header. */
 .tab-menu-label {
   padding: 5px 10px 3px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   border-bottom: 1px solid var(--cell-border);
   margin-bottom: 3px;
@@ -2124,7 +2107,7 @@ body,
 
 .structure-table {
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .structure-table th {
@@ -2188,7 +2171,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--cell-muted-fg);
 }
@@ -2205,7 +2188,7 @@ body,
 
 .struct-field {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 400;
   color: var(--cell-fg);
   padding: 5px 8px;
@@ -2216,7 +2199,7 @@ body,
 }
 
 .struct-name .struct-field {
-  font-size: 16px;
+  font-size: var(--text-xl);
   font-weight: 500;
   width: 14em;
   border-color: var(--cell-divider);
@@ -2231,14 +2214,14 @@ body,
 }
 
 .struct-value {
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 400;
   color: var(--cell-fg);
   padding: 5px 0;
 }
 
 .struct-name .struct-value {
-  font-size: 16px;
+  font-size: var(--text-xl);
   font-weight: 500;
 }
 
@@ -2277,7 +2260,7 @@ body,
 
 .struct-head h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--text-lg);
   font-weight: 600;
 }
 
@@ -2287,7 +2270,7 @@ body,
 }
 
 .struct-note {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -2296,7 +2279,7 @@ body,
 }
 
 .struct-empty {
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
   padding: 12px 14px;
   border: 1px dashed var(--cell-divider);
@@ -2312,7 +2295,7 @@ body,
   border-collapse: separate;
   border-spacing: 0;
   overflow: clip;
-  font-size: 13px;
+  font-size: var(--text-md);
   border: 1px solid var(--cell-border);
   border-radius: 8px;
   background: var(--cell-panel-bg);
@@ -2320,7 +2303,7 @@ body,
 
 .struct-table th {
   text-align: left;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--cell-muted-fg);
   padding: 7px 8px;
@@ -2368,7 +2351,7 @@ body,
 .struct-select,
 .struct-add {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: inherit;
   padding: 3px 6px;
   border: 1px solid transparent;
@@ -2399,7 +2382,7 @@ body,
 .struct-select.mono,
 .struct-table .mono {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 
 .struct-table .muted,
@@ -2475,7 +2458,7 @@ body,
 
 .struct-null {
   font: inherit;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   white-space: nowrap;
   padding: 2px 8px;
@@ -2503,13 +2486,13 @@ body,
 }
 
 .struct-was {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
   padding-left: 7px;
 }
 
 .struct-tag {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 700;
   letter-spacing: 0.03em;
   white-space: nowrap;
@@ -2583,7 +2566,7 @@ body,
 }
 
 .struct-kind {
-  font-size: 12px;
+  font-size: var(--text-sm);
   white-space: nowrap;
 }
 
@@ -2603,7 +2586,7 @@ body,
 }
 
 .struct-fk-name {
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -2631,7 +2614,7 @@ body,
 
 .struct-sql-head h3 {
   margin: 0;
-  font-size: 13.5px;
+  font-size: var(--text-md);
   font-weight: 600;
 }
 
@@ -2640,7 +2623,7 @@ body,
 }
 
 .struct-chip-count {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   padding: 2px 8px;
   border-radius: 999px;
@@ -2652,7 +2635,7 @@ body,
   margin: 0;
   padding: 12px 14px;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
@@ -2675,7 +2658,7 @@ body,
   margin-left: 6px;
   padding: 0 6px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 600;
   background: var(--cell-selection-border);
   color: var(--state-normal);
@@ -2713,12 +2696,12 @@ body,
 
 .ddl-head h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-lg);
   font-weight: 600;
 }
 
 .ddl-head .muted {
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
   line-height: 1.45;
 }
@@ -2749,7 +2732,7 @@ body,
 }
 
 .ddl-chip {
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   padding: 3px 10px;
   border-radius: 999px;
@@ -2821,7 +2804,7 @@ body,
 }
 
 .tree-menu-note {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   padding: 2px 10px 6px;
 }
@@ -2854,7 +2837,7 @@ body,
   margin: 0;
   padding: 10px 14px;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   line-height: 1.5;
   white-space: pre;
   user-select: text;
@@ -2901,7 +2884,7 @@ body,
 
 .stmt-tab {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 3px 10px;
   border: 1px solid var(--cell-border);
   border-bottom: none;
@@ -2934,7 +2917,7 @@ body,
 
 .stmt-tab-n {
   flex-shrink: 0;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -2945,7 +2928,7 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: ui-monospace, monospace;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 .stmt-tab-badge {
@@ -2998,11 +2981,11 @@ body,
 }
 .crash-screen h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--text-xl);
 }
 .crash-screen p {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
 }
 .crash-detail {
@@ -3011,7 +2994,7 @@ body,
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
   background: var(--state-alt);
-  font: 12px ui-monospace, monospace;
+  font: var(--text-sm) ui-monospace, monospace;
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
@@ -3027,7 +3010,7 @@ body,
   align-items: center;
   gap: 10px;
   padding: 8px 12px;
-  font-size: 13px;
+  font-size: var(--text-md);
   border-bottom: 1px solid var(--cell-border);
 }
 
@@ -3048,11 +3031,11 @@ body,
    one page to the next. */
 .banner.pages-bar {
   padding: 3px 12px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .banner-note {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -3062,7 +3045,7 @@ body,
   background: var(--state-error);
   border-bottom: 1px solid var(--cell-divider);
   cursor: pointer;
-  font-size: 13px;
+  font-size: var(--text-md);
   /* A 2 KB message (a trigger's RAISE, a long DETAIL) must not run past
      the pane: it shrinks to the pane and scrolls, and leaves half of it to
      the grid when there is one. */
@@ -3104,7 +3087,7 @@ body,
 
 .error-code {
   font-family: ui-monospace, monospace;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -3123,7 +3106,7 @@ body,
 
 .error-context {
   margin: 6px 0 0;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   white-space: pre-wrap;
 }
@@ -3136,13 +3119,13 @@ body,
 
 .notice {
   padding: 3px 12px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-family: ui-monospace, monospace;
 }
 
 .notice .sev {
   color: var(--cell-muted-fg);
-  font-size: 10px;
+  font-size: var(--text-xs);
   margin-right: 6px;
 }
 
@@ -3154,7 +3137,7 @@ body,
   display: flex;
   gap: 16px;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--chrome-fg);
   background: var(--chrome-bg-deep);
 }
@@ -3180,7 +3163,7 @@ body,
 
 .btn.small {
   padding: 2px 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .btn.danger {
@@ -3194,7 +3177,7 @@ body,
   padding: 3px 10px;
   border-radius: 999px;
   border: 1px solid var(--cell-divider);
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .profile-pill.prod {
@@ -3205,7 +3188,7 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 700;
   text-transform: uppercase;
   color: var(--cell-prod);
@@ -3218,7 +3201,7 @@ body,
 
 /* Read-only (§9.7 point 4): informative, not an alarm — no red. */
 .ro-tag {
-  font-size: 10px;
+  font-size: var(--text-xs);
   font-weight: 700;
   text-transform: uppercase;
   color: var(--cell-muted-fg);
@@ -3244,7 +3227,7 @@ body,
 
 /* Badge in the toolbar: pill like .db-badge, colors progressing with the timer. */
 .txn-badge {
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 3px 10px;
   border-radius: 999px;
   background: var(--state-alt);
@@ -3254,7 +3237,7 @@ body,
 
 button.txn-badge {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: inherit;
   cursor: pointer;
 }
@@ -3272,13 +3255,13 @@ button.txn-badge {
 
 .txn-log pre {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .txn-log .muted {
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 /* Manual commit switched on (§9.7): the toolbar button stays pressed. */
@@ -3305,7 +3288,7 @@ button.txn-badge {
 /* Row estimate from EXPLAIN in the confirmation dialogs (§9.7): one line
    under the SQL. The warn fires when the estimate diverges from the expectation. */
 .explain-estimate {
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
 }
 
@@ -3322,7 +3305,7 @@ button.txn-badge {
 .gate-list .mono,
 .update-dialog .gate-list li {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 
 /* --------------------------------------------------------- export (dec. 11) */
@@ -3331,7 +3314,7 @@ button.txn-badge {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -3339,7 +3322,7 @@ button.txn-badge {
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
 }
 
@@ -3347,7 +3330,7 @@ button.txn-badge {
 .export-dialog input[type="text"],
 .export-dialog input:not([type]) {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 5px 8px;
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
@@ -3357,7 +3340,7 @@ button.txn-badge {
 }
 
 .export-dialog .export-note {
-  font-size: 12px;
+  font-size: var(--text-sm);
   max-width: 420px;
 }
 
@@ -3371,7 +3354,7 @@ button.txn-badge {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   cursor: pointer;
 }
@@ -3419,7 +3402,7 @@ button.txn-badge {
   padding-left: 12px;
   text-align: right;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   white-space: nowrap;
   overflow: hidden;
@@ -3444,7 +3427,7 @@ button.txn-badge {
 .transfer-pass input {
   flex: 1 1 200px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 5px 8px;
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
@@ -3454,7 +3437,7 @@ button.txn-badge {
 
 .transfer-hint {
   flex-basis: 100%;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -3469,7 +3452,7 @@ button.txn-badge {
   background: none;
   padding: 0;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   cursor: pointer;
 }
@@ -3499,14 +3482,14 @@ ul.transfer-hint {
   border-radius: 6px;
   background: var(--state-alt);
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-fg);
 }
 
 /* "already present" / "renamed" in the import preview. */
 .transfer-tag {
   flex: none;
-  font-size: 11px;
+  font-size: var(--text-xs);
   padding: 0 6px;
   border-radius: 4px;
   border: 1px solid var(--cell-divider);
@@ -3517,7 +3500,7 @@ ul.transfer-hint {
    the name's position. */
 .transfer-warn {
   padding: 0 6px 4px 50px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: oklch(70% 0.14 70);
   word-break: break-all;
 }
@@ -3552,7 +3535,7 @@ ul.transfer-hint {
 }
 
 .update-dialog .update-target {
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .update-dialog .update-target .muted {
@@ -3565,7 +3548,7 @@ ul.transfer-hint {
 }
 
 .update-dialog .update-change {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
 }
 
@@ -3597,13 +3580,13 @@ ul.transfer-hint {
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
   background: var(--state-alt);
-  font-size: 13px;
+  font-size: var(--text-md);
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .app-update-error {
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--ui-danger);
 }
 
@@ -3615,7 +3598,7 @@ ul.transfer-hint {
 }
 
 .small-dialog .dialog-body {
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 /* Query parameters (§9.5.4): name, kind, value per row. */
@@ -3636,7 +3619,7 @@ ul.transfer-hint {
 .params-row select,
 .params-row input {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 5px 8px;
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
@@ -3651,7 +3634,7 @@ ul.transfer-hint {
 
 .params-help {
   margin-top: 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 
 .small-dialog .quit-pending .muted {
@@ -3669,7 +3652,7 @@ ul.transfer-hint {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .quit-pending li {
@@ -3732,7 +3715,7 @@ ul.transfer-hint {
   align-items: center;
   justify-content: space-between;
   padding: 12px 16px;
-  font-size: 14px;
+  font-size: var(--text-lg);
   font-weight: 600;
   border-bottom: 1px solid var(--cell-divider);
 }
@@ -3768,7 +3751,7 @@ ul.transfer-hint {
   align-items: center;
   gap: 8px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   text-align: left;
   padding: 6px 8px;
   border: none;
@@ -3809,14 +3792,14 @@ ul.transfer-hint {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
 .profile-form input,
 .profile-form select {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 5px 8px;
   border: 1px solid var(--cell-divider);
   border-radius: 6px;
@@ -3840,7 +3823,7 @@ ul.transfer-hint {
 
 .profile-form .form-hint {
   margin-top: -4px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   line-height: 1.4;
   color: var(--cell-muted-fg);
 }
@@ -3849,7 +3832,7 @@ ul.transfer-hint {
   margin-top: 6px;
   padding-top: 10px;
   border-top: 1px solid var(--cell-divider);
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--cell-fg);
 }
@@ -3858,7 +3841,7 @@ ul.transfer-hint {
   flex-direction: row;
   align-items: center;
   gap: 6px;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   padding-bottom: 6px;
 }
@@ -3866,7 +3849,7 @@ ul.transfer-hint {
 .form-row.swatches {
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -3926,7 +3909,7 @@ ul.transfer-hint {
   align-items: center;
   gap: 10px;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   border-bottom: 1px solid var(--cell-border);
   background: var(--cell-header-bg);
 }
@@ -3994,7 +3977,7 @@ ul.transfer-hint {
 .inspect-null {
   color: var(--cell-null-fg);
   font-family: ui-monospace, monospace;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-style: italic;
 }
 
@@ -4022,7 +4005,7 @@ ul.transfer-hint {
   border: none;
   background: none;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   text-align: left;
   cursor: pointer;
@@ -4055,7 +4038,7 @@ ul.transfer-hint {
   background: none;
   color: var(--cell-muted-fg);
   cursor: pointer;
-  font-size: 11px;
+  font-size: var(--text-xs);
   padding: 3px 8px;
   /* Visible only on hover: the list stays clean. */
   visibility: hidden;
@@ -4098,7 +4081,7 @@ ul.transfer-hint {
 
 .hist-time {
   flex: none;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
   font-variant-numeric: tabular-nums;
 }
@@ -4110,7 +4093,7 @@ ul.transfer-hint {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: ui-monospace, monospace;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 /* ------------------------------------------------------------ ⌘K palette */
@@ -4143,7 +4126,7 @@ ul.transfer-hint {
   flex: none;
   padding: 13px 16px;
   font: inherit;
-  font-size: 15px;
+  font-size: var(--text-lg);
   color: var(--cell-fg);
   background: none;
   border: none;
@@ -4168,7 +4151,7 @@ ul.transfer-hint {
   border-radius: 6px;
   background: none;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   text-align: left;
   cursor: pointer;
@@ -4182,7 +4165,7 @@ ul.transfer-hint {
   flex: none;
   width: 20px;
   text-align: center;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -4195,7 +4178,7 @@ ul.transfer-hint {
 .cmdk-sub {
   margin-left: auto;
   flex: none;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -4204,7 +4187,7 @@ ul.transfer-hint {
   display: flex;
   gap: 16px;
   padding: 5px 14px;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
   border-top: 1px solid var(--cell-border);
   background: var(--cell-header-bg);
@@ -4238,19 +4221,19 @@ ul.transfer-hint {
   display: grid;
   place-items: center;
   font-weight: 700;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .conn-page-title h2 {
   margin: 0;
-  font-size: 17px;
+  font-size: var(--text-xl);
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
 .conn-page-ro {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 999px;
@@ -4260,7 +4243,7 @@ ul.transfer-hint {
 
 /* Channel security indicator (connection page). */
 .conn-sec {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 999px;
@@ -4277,7 +4260,7 @@ ul.transfer-hint {
 
 .conn-page-sub {
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -4304,7 +4287,7 @@ ul.transfer-hint {
   width: 320px;
   padding: 5px 9px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   background: var(--state-normal);
   border: 1px solid var(--cell-divider);
@@ -4321,7 +4304,7 @@ ul.transfer-hint {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .conn-page-col {
@@ -4329,7 +4312,7 @@ ul.transfer-hint {
   align-items: baseline;
   gap: 8px;
   padding: 3px 6px;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 
 .conn-page-side-actions {
@@ -4337,12 +4320,12 @@ ul.transfer-hint {
 }
 
 .conn-page-count {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
 .conn-page-sys {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -4357,7 +4340,7 @@ ul.transfer-hint {
   border: none;
   background: none;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 3px 10px;
   color: var(--cell-muted-fg);
   cursor: pointer;
@@ -4390,7 +4373,7 @@ ul.transfer-hint {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 
 .conn-page-table th {
@@ -4459,7 +4442,7 @@ ul.transfer-hint {
 .conn-page-cur,
 .conn-page-use {
   margin-left: 8px;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 999px;
@@ -4491,7 +4474,7 @@ ul.transfer-hint {
 
 .conn-page-side h3 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--text-lg);
   font-family: ui-monospace, monospace;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4499,7 +4482,7 @@ ul.transfer-hint {
 
 .conn-page-meta {
   margin: 3px 0 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -4518,7 +4501,7 @@ ul.transfer-hint {
   border: none;
   background: none;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   text-align: left;
   border-radius: 4px;
@@ -4530,7 +4513,7 @@ ul.transfer-hint {
 }
 
 .conn-page-hint {
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
 }
 
@@ -4542,6 +4525,8 @@ ul.transfer-hint {
 
 .form-sections {
   display: flex;
+  /* A large interface text (§9.6.2) takes a second line, not the edge. */
+  flex-wrap: wrap;
   gap: 2px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--cell-border);
@@ -4558,7 +4543,7 @@ ul.transfer-hint {
   margin-bottom: -1px;
   background: none;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
   cursor: pointer;
 }
@@ -4574,7 +4559,7 @@ ul.transfer-hint {
 }
 
 .form-section-badge {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 400;
   padding: 0 6px;
   border-radius: 999px;
@@ -4775,6 +4760,12 @@ select:focus-visible {
   background: var(--ui-hover);
 }
 
+.tab-close:disabled {
+  background: none;
+  opacity: 0.35;
+  cursor: default;
+}
+
 .tab-new {
   display: inline-flex;
   align-items: center;
@@ -4788,10 +4779,6 @@ select:focus-visible {
 
 .tab-group {
   transition: background-color var(--ui-ease);
-}
-
-.tab-group:hover:not(.off) {
-  background: color-mix(in oklab, var(--conn) 28%, transparent);
 }
 
 /* Activity bar and list items: hover with a background, not just a color change. */
@@ -4863,7 +4850,7 @@ select:focus-visible {
 .connect-dialog .dialog-title {
   flex: none;
   padding: 14px 18px;
-  font-size: 15px;
+  font-size: var(--text-lg);
 }
 
 .dialog-title-actions {
@@ -4873,7 +4860,7 @@ select:focus-visible {
 
 .dialog-sub {
   margin-left: 10px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   font-weight: 400;
   color: var(--cell-muted-fg);
 }
@@ -4906,7 +4893,7 @@ select:focus-visible {
   width: 100%;
   padding: 5px 9px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   background: var(--state-normal);
   border: 1px solid var(--ui-border);
@@ -4942,14 +4929,14 @@ select:focus-visible {
   background: color-mix(in oklab, var(--conn) 18%, transparent);
   display: grid;
   place-items: center;
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 700;
 }
 
 .profile-av.big {
   width: 40px;
   height: 40px;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .profile-text {
@@ -4965,7 +4952,7 @@ select:focus-visible {
 }
 
 .profile-host {
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4999,12 +4986,12 @@ select:focus-visible {
 
 .welcome-name {
   margin-top: 6px;
-  font-size: 15px;
+  font-size: var(--text-lg);
   font-weight: 600;
 }
 
 .welcome-text {
-  font-size: 12.5px;
+  font-size: var(--text-md);
   line-height: 1.4;
   color: var(--cell-muted-fg);
 }
@@ -5038,7 +5025,7 @@ select:focus-visible {
   gap: 6px;
   padding: 7px 8px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
   background: none;
   border: 1px dashed var(--ui-border-strong);
@@ -5066,7 +5053,7 @@ select:focus-visible {
 
 .profile-transfer button {
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 2px 4px;
   color: var(--cell-muted-fg);
   background: none;
@@ -5110,7 +5097,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 16px;
+  font-size: var(--text-xl);
   font-weight: 600;
 }
 
@@ -5126,7 +5113,7 @@ select:focus-visible {
   grid-template-columns: 110px 1fr;
   gap: 6px 12px;
   margin: 0 0 6px;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 
 .profile-summary dt {
@@ -5180,7 +5167,7 @@ select:focus-visible {
   border-radius: 6px;
   background: var(--cell-header-bg);
   font-family: ui-monospace, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
@@ -5211,7 +5198,7 @@ select:focus-visible {
 
 .btn {
   padding: 5px 11px;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 
 .btn.small {
@@ -5249,7 +5236,7 @@ select:focus-visible {
 .conn-av {
   width: 32px;
   height: 32px;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .side-panel.floating {
@@ -5266,19 +5253,14 @@ select:focus-visible {
 }
 
 .tabbar {
-  height: 40px;
-  padding: 0 6px 0 0;
-  gap: 3px;
+  height: 28px;
+  padding: 0 4px 0 0;
+  gap: 1px;
   align-items: stretch;
 }
 
-/* Tabs are pills raised from the strip; the connection labels and the
-   database markers (further down) are full-height blocks. */
-.tab,
-.tab-new {
-  margin-top: 6px;
-}
-
+/* Tabs, connection labels and database markers are full-height blocks: the
+   one in front is filled (`.active`, further down), the others are quiet. */
 .tab,
 .tab-group {
   position: relative;
@@ -5287,31 +5269,30 @@ select:focus-visible {
   flex: none;
   margin: 0;
   border: none;
-  border-radius: 8px 8px 0 0;
+  border-radius: 0;
   background: transparent;
 }
 
 .tab {
-  gap: 7px;
-  max-width: 240px;
-  padding: 0 8px 0 12px;
-  font-size: 13px;
+  gap: 4px;
+  max-width: 200px;
+  padding: 0 3px 0 7px;
+  font-size: var(--text-md);
 }
 
 /* Full bar (§9.5): the tabs shrink, the title cut with "…", down to a
    floor where icon, the last word of a name of about eight letters
-   ("…services") and × still fit (106px of content, 127 with the padding);
-   past it the strip scrolls. The active tab shrinks too: if it stayed whole, every click
-   would push its neighbors around. The ▾ list has the full names. */
+   ("…services": 4.7em) and × still fit; past it the strip scrolls. The active tab
+   shrinks too: if it stayed whole, every click would push its neighbors
+   around. The ▾ list has the full names. */
 .tab {
   flex: 0 1 auto;
-  min-width: 106px;
+  min-width: calc(34px + 4.7em);
 }
 
 /* A title under the floor ("SQL 3", `.short` from the TabBar) gets a tab
-   as wide as its text, × right after it, never cut; a longer one shrinks
-   to the floor and is cut with "…". Any slack left goes to the title, so
-   the × sits at the right edge, not in the middle of the tab. */
+   as wide as its text, never cut; a longer one shrinks to the floor and is
+   cut with "…". */
 .tab.short {
   min-width: min-content;
 }
@@ -5319,6 +5300,37 @@ select:focus-visible {
 .tab-text {
   flex: 1 1 auto;
 }
+
+/* Repeated on every tab: small. */
+.tabbar .tab-icon svg.lucide,
+.tab-db svg.lucide,
+.tabbar .tab-close svg.lucide {
+  width: 12px;
+  height: 12px;
+}
+
+/* The × shows on the tab or database in front, on the others while the
+   pointer is on them; its room is always there, or the tabs would move.
+   Transparent and not hidden: after a close the next tab's × is hit at once,
+   before the pointer moves. */
+.tabbar .tab-close {
+  padding: 4px 1px;
+  opacity: 0;
+}
+
+.tabbar .tab-close:focus-visible,
+.tab:hover > .tab-close,
+.tab.active > .tab-close,
+.tab-db:hover > .tab-close,
+.tab-db.active > .tab-close {
+  opacity: 1;
+}
+
+.tab-db:hover > .tab-close:disabled,
+.tab-db.active > .tab-close:disabled {
+  opacity: 0.35;
+}
+
 
 .tab-icon,
 .tab-close,
@@ -5328,100 +5340,17 @@ select:focus-visible {
   flex: none;
 }
 
-/* The short bar at the top is the connection color. */
-.tab::before,
-.tab-group::before {
-  content: "";
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  top: 4px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--conn, var(--cell-border));
-  opacity: 0.5;
-}
-
-/* The label is full height: the bar sits higher and the two text lines
-   are pushed under it, otherwise it was painted over the ascenders. */
-.tab-group::before {
-  top: 5px;
-}
-
-.tab.active {
-  background: var(--cell-panel-bg);
-}
-
-.tab.active::before,
-.tab-group::before {
-  opacity: 1;
-}
-
-/* With many tabs open the active one must stand out: on the others the
-   strip is a thin hint and the text is dimmed; the active one has the full
-   strip and marked sides. No bold: it widens the title and would make the
-   neighboring tabs jump on every change. */
-.tab:not(.active)::before {
-  height: 2px;
-  opacity: 0.35;
-}
-
-/* Drop indicator while dragging: a full-height line at the edge, not the
-   connection bar (same pseudo-element, these win over the bar rules). */
-.tab.drop-before::before,
-.tab.drop-after::before {
-  top: -2px;
-  bottom: 0;
-  height: auto;
-  width: 2px;
-  opacity: 1;
-  border-radius: 1px;
-}
-
-.tab.drop-before::before {
-  left: -3px;
-  right: auto;
-}
-
-.tab.drop-after::before {
-  left: auto;
-  right: -3px;
-}
-
 .tab:not(.active) .tab-title,
 .tab:not(.active) .tab-icon {
   color: color-mix(in oklab, var(--cell-muted-fg) 85%, var(--cell-header-bg));
-}
-
-.tab:not(.active) .tab-sub {
-  color: color-mix(in oklab, var(--cell-muted-fg) 70%, var(--cell-header-bg));
 }
 
 .tab:not(.active):hover .tab-title {
   color: var(--cell-fg);
 }
 
-.tab.active {
-  box-shadow: 0 0 0 1px var(--cell-border);
-}
-
-/* The active tab merges with the content: it covers the border under the bar. */
-.tab.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 1px;
-  background: var(--cell-panel-bg);
-}
-
 .tab:hover:not(.active) {
   background: var(--ui-hover);
-}
-
-.tab.off::before {
-  background: var(--cell-divider);
 }
 
 /* Connection label: the "tab" that opens the group. */
@@ -5432,21 +5361,28 @@ select:focus-visible {
   position: sticky;
   left: 0;
   z-index: 2;
-  gap: 8px;
-  max-width: 260px;
-  padding: 8px 14px 0 12px;
-  font-size: 13px;
+  gap: 7px;
+  max-width: 220px;
+  padding: 0 9px;
+  font-size: var(--text-md);
   font-weight: 400;
   text-align: left;
   background: color-mix(in oklab, var(--conn) 13%, var(--cell-header-bg));
 }
 
+/* A long name gives way, never the dot, the prod tag or the state. */
 .tab-group .tab-title {
+  min-width: 0;
   font-weight: 700;
 }
 
-/* Production label: red bar and dot whatever the profile colour, red name. */
-.tab-group.prod::before,
+.tab-group .tab-group-dot,
+.tab-group .prod-tag,
+.tab-group .tab-sub {
+  flex: none;
+}
+
+/* Production label: red dot whatever the profile colour, red name. */
 .tab-group.prod .tab-group-dot {
   background: var(--cell-prod);
 }
@@ -5455,21 +5391,12 @@ select:focus-visible {
   color: var(--cell-prod);
 }
 
-.tab-group.active {
-  background: color-mix(in oklab, var(--conn) 26%, var(--cell-panel-bg));
-  box-shadow: none;
-}
-
-.tab-group:hover:not(.off) {
+.tab-group:hover:not(.off):not(.active) {
   background: color-mix(in oklab, var(--conn) 20%, var(--cell-header-bg));
 }
 
 .tab-group.off {
   background: var(--state-alt);
-}
-
-.tab-group.off::before {
-  background: var(--cell-divider);
 }
 
 .tab-group-dot {
@@ -5479,22 +5406,19 @@ select:focus-visible {
 }
 
 /* Database (schema on PG) marker: opens every run of adjacent tabs on the
-   same database; a click shows the database's tables. Not a tab: no
-   stripe, a faint tint of the connection. */
+   same database; a click selects it and shows its tables, the × closes its
+   tabs. A faint tint of the connection tells it from a tab. */
 .tab-db {
   display: flex;
   align-items: center;
   flex: none;
-  gap: 5px;
-  max-width: 200px;
-  padding: 0 9px 0 8px;
+  max-width: 180px;
+  padding-right: 3px;
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-fg);
   background: color-mix(in oklab, var(--conn) 6%, var(--cell-header-bg));
   white-space: nowrap;
-  border: none;
-  cursor: pointer;
   /* Pinned beside the label (pinMarkers), the run's tabs slide below it:
      opaque background, above the tabs, under the labels. */
   position: relative;
@@ -5507,9 +5431,23 @@ select:focus-visible {
 
 .tab-db.pinned {
   box-shadow:
-    3px 0 0 var(--cell-header-bg),
-    4px 0 0 var(--cell-border),
-    7px 0 6px -4px rgb(0 0 0 / 0.25);
+    1px 0 0 var(--cell-border),
+    4px 0 6px -4px rgb(0 0 0 / 0.25);
+}
+
+/* The name, all of the marker but the ×. */
+.tab-db-open {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 4px 0 7px;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
 }
 
 .tab-db svg.lucide {
@@ -5528,21 +5466,21 @@ select:focus-visible {
 }
 
 .tab-new {
-  padding: 0 12px;
+  padding: 0 9px;
   border-radius: 8px 8px 0 0;
 }
 
 .tab-sub {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
 }
 
 /* ---- status bar */
 .statusbar {
   align-items: center;
-  height: 28px;
+  height: 24px;
   box-sizing: border-box;
   padding: 0 12px;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
 }
 
 /* ---- filter labels: pills in the accent */
@@ -5552,7 +5490,7 @@ select:focus-visible {
 
 /* ---- mock title bar: commands in the center, connection on the right */
 .toolbar {
-  min-height: 44px;
+  min-height: 38px;
   box-sizing: border-box;
   gap: 10px;
   padding: 0 12px;
@@ -5567,7 +5505,7 @@ select:focus-visible {
   max-width: 40vw;
   padding: 5px 8px 5px 10px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--chrome-muted);
   background: var(--chrome-field);
   border: 1px solid var(--chrome-line);
@@ -5594,7 +5532,7 @@ select:focus-visible {
 
 .cmd-box kbd,
 .query-bar kbd {
-  font: 11px ui-monospace, monospace;
+  font: var(--text-xs) ui-monospace, monospace;
   padding: 1px 5px;
   border: 1px solid var(--ui-border-strong);
   border-radius: 4px;
@@ -5646,7 +5584,7 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
   letter-spacing: 0.01em;
   color: var(--chrome-fg);
@@ -5667,7 +5605,7 @@ button.profile-pill {
   align-items: center;
   gap: 6px;
   font: inherit;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--chrome-fg);
   padding: 3px 11px;
@@ -5749,7 +5687,7 @@ button.profile-pill:hover {
   height: 100%;
   padding: 0 10px;
   font: inherit;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   background: none;
   border: none;
@@ -5797,7 +5735,7 @@ button.profile-pill:hover {
   height: 18px;
   padding: 0 7px;
   font: inherit;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
   background: none;
   border: 1px solid transparent;
@@ -5870,7 +5808,7 @@ button.profile-pill:hover {
 }
 
 .run-menu kbd {
-  font: 11px ui-monospace, monospace;
+  font: var(--text-xs) ui-monospace, monospace;
   color: var(--cell-muted-fg);
 }
 
@@ -5881,7 +5819,7 @@ button.profile-pill:hover {
   gap: 6px;
   padding: 3px 4px 3px 10px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   background: color-mix(in oklab, var(--conn) 13%, transparent);
   white-space: nowrap;
 }
@@ -5913,34 +5851,46 @@ button.profile-pill:hover {
   box-shadow: inset 3px 0 0 var(--cell-selection-border);
 }
 
-/* Tab bar: the connection label in the foreground is full and has its own
-   line underneath; the others stay faint. */
+/* Tab bar: one thing at a time is in front (a tab, a database or a
+   connection) and it alone is filled, with the connection's colour and the
+   full text colour; the others are dimmed. No bold: it widens the title and
+   would make the neighbouring tabs jump on every change. */
 .tab-group:not(.active) {
   background: color-mix(in oklab, var(--conn) 9%, var(--cell-header-bg));
 }
 
-.tab-group.active {
-  background: color-mix(in oklab, var(--conn) 30%, var(--cell-panel-bg));
+.tab-group:not(.active):not(.prod) .tab-title,
+.tab-db:not(.active):not(:hover) .tab-db-name {
+  color: var(--cell-muted-fg);
 }
 
-/* Labels and markers stay full height and square: the tabs scrolling
-   under the pinned ones never show through (rounded corners would leave
-   gaps), and the 3px gap after a block is painted too, by the shadow. */
-.tab-group,
+.tab.active,
 .tab-group.active,
-.tab-db {
-  border-radius: 0;
-  box-shadow: 3px 0 0 var(--cell-header-bg);
+.tab-db.active {
+  color: var(--cell-fg);
+  background: color-mix(in oklab, var(--conn) 48%, var(--cell-panel-bg));
 }
 
-.tab-group.active::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -1px;
-  height: 2px;
-  background: var(--conn);
+/* Red on the connection's colour would not read: on production the fill is
+   red and the text is not. */
+.tab.prod.active,
+.tab-group.prod.active,
+.tab-db.prod.active {
+  background: color-mix(in oklab, var(--cell-prod) 48%, var(--cell-panel-bg));
+}
+
+.tab-group.prod.active .tab-title,
+.tab-group.prod.active .prod-tag,
+.active > .tab-close,
+.tab-db.active svg.lucide {
+  color: var(--cell-fg);
+}
+
+/* The tabs scrolling under the pinned labels and markers never show
+   through: the 1px gap after a block is painted too, by the shadow. */
+.tab-group,
+.tab-db {
+  box-shadow: 1px 0 0 var(--cell-header-bg);
 }
 
 /* Dot of the connection being worked on: filled, not just the halo; the
@@ -6012,7 +5962,7 @@ button.profile-pill:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 15px;
+  font-size: var(--text-lg);
   font-weight: 600;
   color: var(--ui-danger);
 }
@@ -6020,7 +5970,7 @@ button.profile-pill:hover {
 .confirm-list {
   margin: 10px 0 14px;
   padding-left: 18px;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   line-height: 1.6;
   color: var(--cell-muted-fg);
 }
@@ -6029,7 +5979,7 @@ button.profile-pill:hover {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: var(--text-md);
   color: var(--cell-muted-fg);
 }
 
@@ -6041,7 +5991,7 @@ button.profile-pill:hover {
 
 .confirm-label input {
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   padding: 6px 9px;
   color: var(--cell-fg);
   background: var(--state-normal);
@@ -6074,7 +6024,7 @@ button.profile-pill:hover {
 }
 
 .pending-count {
-  font-size: 12px;
+  font-size: var(--text-sm);
   padding: 2px 8px;
   border-radius: 4px;
   background: var(--state-modified);
@@ -6111,14 +6061,14 @@ button.profile-pill:hover {
   float: right;
   margin-left: 16px;
   color: var(--cell-muted-fg);
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 .more-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   margin-right: 8px;
 }
 
@@ -6159,7 +6109,7 @@ button.profile-pill:hover {
 .conn-page-col-type {
   flex: none;
   font-family: ui-monospace, monospace;
-  font-size: 11.5px;
+  font-size: var(--text-sm);
   color: var(--cell-muted-fg);
 }
 
@@ -6179,7 +6129,7 @@ button.profile-pill:hover {
   background: none;
   color: var(--cell-fg);
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   cursor: pointer;
 }
 .db-picker-btn:hover:not(:disabled) {
@@ -6225,7 +6175,7 @@ button.profile-pill:hover {
   flex: none;
   padding: 9px 12px;
   font: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   background: none;
   border: none;
@@ -6246,7 +6196,7 @@ button.profile-pill:hover {
   background: none;
   color: var(--cell-fg);
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
@@ -6346,7 +6296,7 @@ button.profile-pill:hover {
   align-items: center;
   gap: 10px;
   padding: 1.5rem;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
 }
 .running-notice .elapsed {
@@ -6372,7 +6322,7 @@ button.profile-pill:hover {
    switch. */
 .conn-page-crumb .db-picker-btn {
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--text-md);
   font-weight: 600;
   border: 1px solid var(--ui-border, var(--cell-border));
 }
@@ -6401,7 +6351,7 @@ button.profile-pill:hover {
 .sort-menu-pop {
   width: 320px;
   padding: 4px;
-  font-size: 12px;
+  font-size: var(--text-sm);
 }
 .sort-menu-current {
   padding: 6px 10px;
@@ -6465,7 +6415,7 @@ button.profile-pill:hover {
 }
 
 .profile-sub {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
@@ -6491,7 +6441,7 @@ button.profile-pill:hover {
 
 .ssh-facts code {
   font-family: ui-monospace, SFMono-Regular, monospace;
-  font-size: 12px;
+  font-size: var(--text-sm);
   user-select: all;
 }
 
@@ -6510,7 +6460,7 @@ button.profile-pill:hover {
   padding: 8px 10px;
   border: 1px solid var(--cell-divider);
   border-radius: 8px;
-  font-size: 13px;
+  font-size: var(--text-md);
   color: var(--cell-fg);
   cursor: pointer;
 }
@@ -6557,12 +6507,12 @@ button.profile-pill:hover {
 
 .tls-mode-label code,
 .profile-summary .tls-id {
-  font-size: 11px;
+  font-size: var(--text-xs);
   color: var(--cell-muted-fg);
 }
 
 .tls-mode-tag {
-  font-size: 10.5px;
+  font-size: var(--text-xs);
   font-weight: 400;
   padding: 0 6px;
   border-radius: 999px;
@@ -6576,7 +6526,7 @@ button.profile-pill:hover {
 }
 
 .tls-mode-desc {
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.35;
   color: var(--cell-muted-fg);
 }
@@ -6592,7 +6542,7 @@ button.profile-pill:hover {
 }
 
 .profile-form .form-error {
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-prod);
 }
 
@@ -6600,7 +6550,7 @@ button.profile-pill:hover {
 .profile-summary.cert-facts,
 .profile-summary.tls-facts {
   grid-template-columns: 100px 1fr;
-  font-size: 12.5px;
+  font-size: var(--text-md);
 }
 
 .profile-summary dd.warn {
@@ -6626,7 +6576,7 @@ button.profile-pill:hover {
   background: var(--cell-panel-bg);
   color: var(--cell-fg);
   box-shadow: var(--shadow-pop);
-  font-size: 12px;
+  font-size: var(--text-sm);
   line-height: 1.35;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -6744,7 +6694,7 @@ button.profile-pill:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }
 
 /* ------------------------------------------------- execution plan (§9.5.5) */
@@ -6754,7 +6704,7 @@ button.profile-pill:hover {
   align-items: center;
   gap: 10px;
   padding: 6px 12px;
-  font-size: 12px;
+  font-size: var(--text-sm);
   border-bottom: 1px solid var(--cell-border);
 }
 
@@ -6772,7 +6722,7 @@ button.profile-pill:hover {
 .plan-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--text-sm);
   color: var(--cell-fg);
 }
 
@@ -6832,7 +6782,7 @@ button.profile-pill:hover {
 }
 
 .plan-badge {
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: normal;
   padding: 0 6px;
   border-radius: 8px;
@@ -6870,5 +6820,5 @@ button.profile-pill:hover {
 .plan-share-text {
   position: relative;
   padding: 0 4px;
-  font-size: 11px;
+  font-size: var(--text-xs);
 }

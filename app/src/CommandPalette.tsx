@@ -11,6 +11,7 @@ import { t } from "./i18n";
 import { keyHint } from "./keymap";
 import { ipc } from "./ipc";
 import { activeTab, profileConns, useStore } from "./store";
+import { openDatabaseList } from "./databases";
 import { activateTab, makePermanent, newSqlTab, openTablePreview } from "./tabs";
 import { IconDatabase, IconExport, IconFolderOpen, IconFormat, IconPlan, IconHistory, IconImport, IconKey, IconPlug, IconPlus, IconSave, IconSettings, IconSql, IconTable } from "./icons";
 import { openSqlFile, openSqlFilePath, recentFiles, saveActiveFile, splitPath } from "./sqlFiles";
@@ -148,8 +149,8 @@ export default function CommandPalette({ onClose, onOpenDialog, onPanel, onSetti
           group: "",
           icon: <IconPlug size={14} />,
           title: c.profile.name,
-          sub: t("open — databases and tables"),
-          run: act(() => store.openConnPage(c.connId)),
+          sub: t("open — its databases"),
+          run: act(() => openDatabaseList(c.connId)),
         },
       })),
       ...(profiles.data ?? [])

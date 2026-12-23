@@ -31,7 +31,9 @@ export default function SqlResultPane({
   // at a time (they are keyed by its table).
   const otherResult = tab.edit !== null && tab.edit.resultId !== st.resultId ? tab.edit : null;
   const otherIndex = otherResult ? tab.statements.findIndex((s) => s.resultId === otherResult.resultId) : -1;
-  const blocked = readOnlyProfile || arriving || otherResult !== null;
+  // Being refreshed (§9.5.9): these rows are about to go.
+  const leaving = tab.refresh?.next?.index === st.index;
+  const blocked = readOnlyProfile || arriving || leaving || otherResult !== null;
   // After a save the grid shows what was typed, not what the server
   // stored (§9.5.1): said once, until the next change or result.
   const [saved, setSaved] = useState<number | null>(null);

@@ -467,6 +467,13 @@ first thing that can be spilled to disk.
 
 IPC sends only the prefix; `get_cell_full` reads from the arena.
 
+**A copy is never cut.** Cmd+C writes the clipboard inside the copy event, from
+the row cache, as long as every selected cell is whole there. When one is not
+(beyond the 4 KB of the window, or in a row never on screen) the missing values
+are read with `get_cells_full` and the text is written from Rust
+(`clipboard_write`): after an await the webview refuses its own clipboard. A
+later copy overtakes one still reading; a failure shows on the grid.
+
 ### 4.8 Addressing, sorting, accounting
 
 - **Global row → (chunk, offset)**: binary search on `row_starts`. Once per
@@ -894,13 +901,18 @@ editor) in the same strip, differentiated by icon.
   replaced by the next click; a double click makes it permanent. Without it, after ten
   minutes of exploration there are 40 open tabs.
 - **Overflow dropdown**, pin, "close the others".
-- Keyboard navigation: `Ctrl+Tab` in MRU order, `Ctrl+PgUp/PgDn` positional.
+- Keyboard navigation: `Ctrl+Tab` in MRU order, `Ctrl+PgUp/PgDn` positional, `Mod+1…8` the tab
+  at that place counted across the whole bar, `Mod+9` the last one (2026-12-22).
 - Closing the active tab goes back along the same MRU, which also records the
   connection page (not a tab): a table opened from the page closes back to the
   page, not to the leftmost tab. `Ctrl+Tab` skips the page entries.
-- **Every tab shows the connection colour** (border or dot). With heterogeneous tabs
-  mixed together, without this the user loses track of which connection each one points to —
-  and it is the point where the "prod" colour (§9.7) really starts to work.
+- **The connection colour is on the label, on the markers and on what is in front.** Without
+  it, with several connections open, the user loses track of which one a tab points to, and it
+  is the point where the "prod" colour (§9.7) really starts to work. Until 2026-12-22 every tab
+  had a coloured line on top: a mark repeated on all of them no longer said which one was
+  active. Now only the tab, database or connection in front is filled with the colour (red for a
+  production connection), one style for the three, and the rest is dimmed. The tabs that are
+  not in front are told by their label, which stays at the left edge while the strip scrolls.
 - Disambiguated title: `table_name @ profile` when there are homonyms across schemas or
   connections.
 - Tabs belong to a *tab group*: in v1 there is a single group (no split panes),
@@ -914,6 +926,25 @@ editor) in the same strip, differentiated by icon.
   "all SQL left, all tables right" split a database in two as soon as it had both kinds.
   Connection groups keep the order they entered the bar in while they are there (an open
   connection or a tab); one that left it comes back at the end, as a new arrival.
+- **Closing from a menu has the scope of what was clicked** (2026-12-22): a tab's menu acts on
+  the whole bar (others, left, right, all), a database marker's on its connection, a connection
+  label's on whole connections. For five days the tab's menu stayed inside its connection: with
+  several connections open, emptying the bar took one menu per connection. The guard against
+  closing too much is the unsaved-work question, the pin and the running tabs being spared.
+  The × on a database marker is that menu's "Close the database's tabs", in one click.
+- **The connection's label and the database markers are selectable, one level each**
+  (2026-12-22): the label always shows the list of databases, a marker that database's tables
+  (on PostgreSQL its schemas), and the one in front is highlighted. Before, the label brought
+  back whichever of the two was seen last, with the label highlighted for both: a click on the
+  connection did not say what it would show. A database opened from the list has its marker even
+  with no tab, and keeps it until it is closed (×, or a menu entry that closes several things):
+  one provisional marker per connection, replaced by the next as for the preview tab, was tried
+  and dropped the same day, because the database being compared with another vanished. A marker
+  without tabs stays where it was (`dbSlots.ts`), and its first tab opens there: for this the
+  store remembers the order of all the databases in the bar (`dbOrder`), apart from which ones
+  are open. Derived from the open ones alone, a marker jumped when another was clicked. What
+  a connection's page has open lives in the store (`openedDb`, `enteredDb`): bar and page read
+  the same state.
 
 ##### Rejected alternative: two separate rows
 
@@ -1222,6 +1253,33 @@ adds a second way of saving to learn.
   profile is connected to it); another one is dropped from the profile's
   connection after Alamo's own connection to it is closed, or the server refuses.
 
+#### 9.5.9 Refreshing a result (decided 2026-12-23)
+
+F5 (or Mod+R) on a SQL tab reads again the result on screen: its statement alone, as it
+ran (parameter values included), not the one at the cursor and not the rest of the
+script, whose results stay. Run is for what the editor says now; refresh is for what
+the grid shows.
+
+- **Only reads** (`classify_sql`, §9.7.3): a key pressed to look again must not insert
+  twice or commit. Anything else, unknown statements included, is refused with a
+  message that points to Run. That is also why it needs no production confirmation. A
+  plan (§9.5.5) is explained again, with ANALYZE if it had it.
+- **The old rows stay until the first new ones** (`TabUi.refresh`), read-only and with
+  the time they were read; an error takes their place, a cancel leaves them (unless edits
+  on them were saved just before: they would show the old values). Not until
+  the columns: servers send those before a slow query has any row. A pinned
+  result is kept as in a run (§9.5.7); a kept one on screen is not refreshed.
+- **On the database it was read from** (`TabUi.execDb`, and the `USE`s before the
+  statement in its script), even if the tab has moved to another one since: with
+  databases that share a schema the rows would change without a sign. The tab stays on
+  its own database, and the next Run goes back to it. The rest of the session (`SET`,
+  temporary tables) is as it is now.
+- **Not while its script is unfinished** (waiting on an error, or with statements still
+  to run): freeing the connection would end it. A single query paused on its pages is
+  stopped, as by a Run.
+- It is not recorded in the history: the query is already there.
+- The key is always handled on a SQL tab: the webview would reload the app.
+
 ### 9.6 Colouring by data type
 
 **Decision: text tint**, not background.
@@ -1446,9 +1504,26 @@ are distinguished from each other, nor the fatigue in aggregate. These remain to
 |---|---|
 | Grid and SQL editor | **Monospace on all cells** |
 | Chrome (tabs, tree, dialogs, menus) | **Bundled Inter** — identical rendering on Windows and macOS |
-| Default density | **Compact 26px** (presets: 26 / 30 / 36) |
-| Cell text size | **13px, independent of density and adjustable** |
-| SQL editor text size | 14px |
+| Default density | **Dense 22px** (presets: 22 / 26 / 30), header 2px more — 26px until 2026-12-22 |
+| Cell text size | **12px, independent of density and adjustable** — 13px until 2026-12-22 |
+| SQL editor text size | 13px — 14px until 2026-12-22 |
+
+**Interface text** (2026-12-22): one setting, `appearance.ui_font_size` (12px, 11–16), and five
+sizes derived from it in `tokens.css` (`--text-xs` … `--text-xl`: whole pixels, never under 10).
+The style sheet had 14 different pixel sizes, which no setting could move. No size is written in
+pixels any more, except for the two 9px glyphs, which are marks and not text. The page zoom of
+the webview was rejected: it scales the canvas grid and the editor too, which have their own
+settings, and gives back in padding what it saves in text.
+
+**Denser by default** (2026-12-22, real use): people who work in this kind of tool all day
+want more rows and more names on screen, and find the larger sizes in Settings if they need
+them. The tab bar went from 40 to 28px with the connection label on one line (name, then prod
+or disconnected when it applies; the engine is in the tooltip). Most of a tab's width was the
+padding around its name: icon, × and gaps are as small as they stay clickable. The × shows on
+the tab in front, and on the others under the pointer; its room is always there, so a tab does
+not change width when it is activated. Putting the × in the place of the type icon saved 14px
+more and was tried for a day: the icon is what tells a table from a query, and a click on it
+closed the tab.
 
 **Why the text size is separate from density:** density serves those who want more rows on
 screen, text size serves those who do not see well. Two different needs, two different controls.
@@ -1462,6 +1537,10 @@ cell at zero cost.**
 With a monospace font: `column width = len_p95 × advance + padding`. One
 multiplication, **no `measureText` on any cell**. With a proportional font you would have to
 sample and measure, with an approximate outcome anyway.
+
+The header counts for its name alone: the sort arrow gets its room when the column is sorted
+(2026-12-22). Kept free in every header, it made `error` or `source` half as wide again as
+their content.
 
 → Statistics in `ColumnMeta` (§4.3): **`len_p95`** (percentile, not maximum: a single
 5000-character cell would produce an absurd column) and **`is_ascii`**.
@@ -2178,7 +2257,7 @@ become unreachable**.
 | 9d | ~~Visual validation~~ | **CLOSED** (2026-07-30): §9.10 executed, mocks A/B/D approved — iter. 4 tokens confirmed | ✅ |
 | 10 | ~~Sort and filter: local or re-query?~~ | **CLOSED** (2026-07-30): staged. **M2**: local only on a permutation (§4.8), header click; on a truncated result set an explicit badge "only the N downloaded rows are sorted" (§7.3). **M3+**: server re-query as a separate action in the context menu, never the same gesture as the local sort. **Revised 2026-10-15** (real use): in the **table tab** the header click sorts **on the server** (Shift+click adds the column: multi-column `ORDER BY`, priority shown in the header), the local sort stays in the header menu ("Sort only the downloaded rows", ⇡/⇣ mark). The local sort on click led to sorting 1,000 rows out of 17,000 without noticing. In **SQL tabs** the click remains the local sort (the user's SQL is not rewritten, §5.2). The two gestures stay distinct per tab. **Revised 2026-12-02**: in both tabs the sort zone (and the right click) opens the header menu instead of sorting: a click must not re-query a large table by itself, and the gesture is the same everywhere, and the local sort is removed from the table tab: two sorts with different meanings on the same grid were confusing and the server one already covers it | ✅ |
 | 11 | **Copy formats** — TSV for Excel, CSV, JSON, `INSERT`; with or without header | Grid semantics | Medium |
-| 12 | **Selection model** — cells, rows, columns, multiple ranges | Grid semantics | Medium |
+| 12 | ~~Selection model~~ | **CLOSED** (2026-12-22): cells, rows, columns, several rectangles. ⌘/Ctrl+press on an unselected cell adds a rectangle; on a selected one it takes out the cells up to the release, always computed from the selection at the press. Rectangles and whole rows are split into the rectangles that remain (`rects.ts`), so copy, paste and edits need no exceptions; columns from the header stay columns with a list of cells taken out, because rows loaded later belong to them and Delete must not touch the rows | ✅ |
 | 13 | **Split panes in v1?** (side-by-side comparison of two tables) | The tab group model allows it, the implementation does not | Low |
 | 14 | **UI language** — IT, EN, both? If i18n is planned it must be set up from the start | Touches every string if added later | Medium |
 | 15 | **Telemetry yes/no** | For a tool that connects to corporate DBs, "no telemetry" is a marketing feature | Medium |

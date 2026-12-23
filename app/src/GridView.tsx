@@ -1,7 +1,6 @@
 // Read-only grid on a result set of the registry (§8, §9.2, §9.6).
 import { MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  CellArray,
   CompactSelection,
   DataEditor,
   DataEditorRef,
@@ -20,19 +19,23 @@ import "@glideapps/glide-data-grid/dist/index.css";
 import { ColumnOut, DEFAULT_CELL, ExportFormat, ipc, OrderBy, PendingValue, WindowOut } from "./ipc";
 import { locale, t } from "./i18n";
 import { BLOCK, cacheFor } from "./rowCache";
+import { inRect, rectBetween, rowRects, subtractRect } from "./rects";
 import { NewRowSlot, rowLayout } from "./rowLayout";
 import { pasteValues, separatorOf, toDelimited } from "./delimited";
 import { tokens } from "./theme";
 import { useSettings } from "./settings";
 import { clampText, DataSettings, displayText, isLong, nullText } from "./display";
-import { gridFont, gridRowHeight } from "./appearance";
+import { asErrorOut } from "./errors";
+import { gridFont, gridHeaderHeight, gridRowHeight } from "./appearance";
 import { isMac, isSelectAll, isTextField, keyHint, selectAllScope, useAction } from "./keymap";
 import { ExportDialog } from "./ExportDialog";
 
-const HEADER_HEIGHT = 28;
-/// Right end of the header that sorts (the arrows): a click
-/// there sorts, a click on the rest of the header selects the column.
+/// Right end of the header that sorts: a click there opens the sort menu, a
+/// click on the rest of the header selects the column. Wider under a mark
+/// that is wider ("↓10", `markZone`).
 const SORT_ZONE = 24;
+/// Space between the sort mark and the right edge of the header.
+const MARK_RIGHT = 6;
 /// Right end of a foreign-key cell with the link arrow: a click there opens
 /// the linked record, a click on the rest of the cell selects it.
 const LINK_ZONE = 18;
@@ -174,6 +177,16 @@ const GRID_KEYBINDINGS = { copy: false, cut: false, paste: false };
 type ColumnCuts = ReadonlyMap<number, ReadonlySet<number>>;
 const NO_CUTS: ColumnCuts = new Map();
 
+/// A press with ⌘/Ctrl held. What it does is decided on its first cell and
+/// holds until the release: "add" is Glide's own (one more rectangle);
+/// "toggle", from a selected cell, takes the cells between it and the pointer
+/// out of the selection (`back`: puts them in again), always from the
+/// selection as it was at the press.
+type MultiPress =
+  | { kind: "undecided" }
+  | { kind: "add" }
+  | { kind: "toggle"; from: Item; back: boolean; selection: GridSelection; cuts: ColumnCuts };
+
 /// The key that adds to a selection, the same one Glide reads.
 const isMultiKey = (e: { metaKey: boolean; ctrlKey: boolean }) => (isMac ? e.metaKey : e.ctrlKey);
 
@@ -191,8 +204,6 @@ const selectedRects = (cur: NonNullable<GridSelection["current"]>): readonly Rec
   cur.range,
   ...cur.rangeStack,
 ];
-const inRect = (r: Rectangle, col: number, row: number) =>
-  col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
 
 /// Text of a sparse selection: one line per row from `from`
 /// to `to` with at least one selected cell, the columns side by side; a
@@ -212,6 +223,10 @@ function sparseLines(
   }
   return lines;
 }
+
+/// Whole values read for a copy, by `cellKey` (`null` = NULL).
+type WholeCells = Map<string, string | null>;
+const cellKey = (row: number, col: number) => `${row}:${col}`;
 
 export default function GridView({
   connId,
@@ -256,10 +271,10 @@ export default function GridView({
   }, [selection.columns]);
   /// ⌘/Ctrl held on the press in progress. Read from the capture phase:
   /// Glide changes the selection on mouse down, on `window`, afterwards.
-  const multiPress = useRef(false);
+  const multiPress = useRef<MultiPress | null>(null);
   // On the next tick: Glide's click, on the same mouse up, reads the flag.
   useEffect(() => {
-    const end = () => window.setTimeout(() => (multiPress.current = false));
+    const end = () => window.setTimeout(() => (multiPress.current = null));
     window.addEventListener("mouseup", end);
     return () => window.removeEventListener("mouseup", end);
   }, []);
@@ -276,6 +291,7 @@ export default function GridView({
   const appearance = useSettings((s) => s.settings.appearance);
   const settings = useSettings((s) => s.settings);
   const rowHeight = gridRowHeight(settings);
+  const headerHeight = gridHeaderHeight(settings);
   const font = `${appearance.grid_font_size}px ${gridFont(settings)}`;
   // Data settings (§8.2, §16): the drawn text only; `loc` follows the UI
   // language. A change re-creates the cell memo: nothing is fetched again.
@@ -334,30 +350,37 @@ export default function GridView({
   // survives reloads (new resultId) and tab switches — a widened UUID stays
   // widened after the UPDATE that reloads the grid.
   const savedWidths = widthsFor(widthKey ?? `conn:${connId}`);
-  // Content-fitted widths (first rows): like the manual ones, per column
-  // name and outside React — a reload does not make the grid jump. Per
-  // font too: a new text size measures again.
-  const fitWidths = fitWidthsFor(`${widthKey ?? `conn:${connId}`}@${font}`);
+  // Longest value of the first rows, in characters: like the manual widths,
+  // per column name and outside React — a reload does not make the grid jump.
+  const fitChars = fitCharsFor(widthKey ?? `conn:${connId}`);
   const [widthEpoch, setWidthEpoch] = useState(0);
+  const serverOrder = serverSort?.order;
   const gridColumns = useMemo<GridColumn[]>(
-    () =>
-      columns.map((c) => ({
-        title: c.name,
-        width:
-          savedWidths.get(c.name) ??
-          fitWidths.get(c.name) ??
-          Math.min(320, Math.max(70, 24 + c.name.length * 8, widthHint(c))),
-      })),
+    () => {
+      const cw = monoCharWidth(font);
+      return columns.map((c, i) => {
+        const chars = fitChars.get(c.name);
+        const mark = headerMark(c.name, i, sort, serverOrder).trim();
+        return {
+          title: c.name,
+          width:
+            savedWidths.get(c.name) ??
+            (chars !== undefined
+              ? fitWidth(c.name, mark, chars, linkCols?.has(i) === true, cw)
+              : Math.min(320, Math.max(70, 24 + c.name.length * 8, widthHint(c)))),
+        };
+      });
+    },
     // widthEpoch: bumped on resize — the map is mutable, an identity is needed.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [columns, savedWidths, fitWidths, widthEpoch]
+    [columns, savedWidths, fitChars, widthEpoch, font, sort, serverOrder, linkCols]
   );
 
   // Sort mark drawn in the sort zone of the header (not in the title: the
   // zone is also the click target); on hover an empty "⇅" shows where to
-  // click. Default drawing first, then the zone is painted over so a long
-  // name never runs under the mark.
-  const serverOrder = serverSort?.order;
+  // click. Default drawing first, then the mark's place is painted over so a
+  // long name never runs under it. A sorted column has room for both
+  // (`fitWidth`); the "⇅" covers the end of a tight name while hovered.
   const drawHeader = useCallback(
     (
       args: {
@@ -376,17 +399,19 @@ export default function GridView({
       const mark = headerMark(name, columnIndex, sort, serverOrder).trim();
       if (mark === "" && !isHovered) return;
       ctx.save();
-      ctx.fillStyle = isHovered ? theme.bgHeaderHovered : theme.bgHeader;
-      ctx.fillRect(rect.x + rect.width - SORT_ZONE, rect.y, SORT_ZONE, rect.height);
+      const shown = mark === "" ? "⇅" : mark;
       ctx.font = `${theme.headerFontStyle} ${theme.fontFamily}`;
+      const zone = markZone(font, shown);
+      ctx.fillStyle = isHovered ? theme.bgHeaderHovered : theme.bgHeader;
+      ctx.fillRect(rect.x + rect.width - zone, rect.y, zone, rect.height);
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";
       ctx.fillStyle = theme.textHeader;
       if (mark === "") ctx.globalAlpha = 0.45;
-      ctx.fillText(mark === "" ? "⇅" : mark, rect.x + rect.width - 6, rect.y + rect.height / 2 + 1);
+      ctx.fillText(shown, rect.x + rect.width - MARK_RIGHT, rect.y + rect.height / 2 + 1);
       ctx.restore();
     },
-    [columns, sort, serverOrder]
+    [columns, sort, serverOrder, font]
   );
 
   const onColumnResize = useCallback(
@@ -444,11 +469,12 @@ export default function GridView({
   // Shift extends); on the sort zone the menu opens.
   const onHeaderClicked = useCallback(
     (col: number, e: HeaderClickedEventArgs) => {
-      if (e.localEventX < e.bounds.width - SORT_ZONE) return;
+      const mark = headerMark(columns[col]?.name ?? "", col, sort, serverOrder).trim();
+      if (e.localEventX < e.bounds.width - Math.max(SORT_ZONE, markZone(font, mark))) return;
       e.preventDefault();
       openHeaderMenu(col, e.bounds);
     },
-    [openHeaderMenu]
+    [openHeaderMenu, columns, sort, serverOrder, font]
   );
 
   // Stream grown with the view active: the permutation covers only the rows
@@ -631,12 +657,12 @@ export default function GridView({
   // not yet have a fitted width are measured.
   useEffect(() => {
     const w = cache.peekBlock(0);
-    if (w && fitColumns(columns, w, fitWidths, font, data, loc)) setWidthEpoch((e) => e + 1);
-  }, [cache, columns, fitWidths, font, data, loc]);
+    if (w && fitColumns(columns, w, fitChars, data, loc)) setWidthEpoch((e) => e + 1);
+  }, [cache, columns, fitChars, data, loc]);
 
   useEffect(() => {
     cache.onBlock = (_b, w) => {
-      if (w.row_start === 0 && fitColumns(columns, w, fitWidths, font, data, loc)) setWidthEpoch((e) => e + 1);
+      if (w.row_start === 0 && fitColumns(columns, w, fitChars, data, loc)) setWidthEpoch((e) => e + 1);
       // A block may arrive again with changed values (rows re-read after a
       // save): the memo of those rows is no longer valid.
       // Memo and Glide count screen rows, the block view rows.
@@ -650,7 +676,7 @@ export default function GridView({
       }
       if (cells.length > 0) gridRef.current?.updateCells(cells);
     };
-  }, [cache, cellMemo, columns, fitWidths, layout]);
+  }, [cache, cellMemo, columns, fitChars, layout]);
 
   // The grid got shorter (the cell panel opens under it, the window
   // shrinks): the selected cell, on screen before, must stay on screen —
@@ -663,7 +689,7 @@ export default function GridView({
     const cell = selection.current?.cell;
     if (height >= was || !cell) return;
     const top = regionRef.current.y;
-    const rowsBefore = Math.floor((was - HEADER_HEIGHT) / rowHeight);
+    const rowsBefore = Math.floor((was - headerHeight) / rowHeight);
     if (cell[1] < top || cell[1] >= top + rowsBefore) return;
     requestAnimationFrame(() => gridRef.current?.scrollTo(cell[0], cell[1], "vertical"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -710,6 +736,9 @@ export default function GridView({
       const memo = cellMemo.get(key);
       if (memo !== undefined) return memo;
       const meta = columns[col];
+      // Glide reads the cell under the pointer while it renders: with the
+      // pointer still and a result with fewer columns, one that is gone.
+      if (!meta) return LOADING;
       const alignRight = meta.semantic_class === "numeric" || meta.numeric_text;
       if (isExtra(row)) {
         // New row: only pending values, on a "new" (green) background.
@@ -980,33 +1009,83 @@ export default function GridView({
     [linkCols, isExtra, layout, deletedAt, cache, pendingAt]
   );
 
-  /// ⌘/Ctrl+click on a cell of a selected column: out of the selection, or
-  /// back in. The current cell does not stay on a cell taken out.
-  const toggleColumnCell = useCallback(
-    ([col, row]: Item) => {
-      multiPress.current = false;
-      const out = new Set(cuts.get(col));
-      if (!out.delete(row)) out.add(row);
-      const next = new Map(cuts);
-      if (out.size > 0) next.set(col, out);
-      else next.delete(col);
-      setCuts(next);
-      const cur = selection.current?.cell;
-      if (!cur || cur[0] !== col || cur[1] !== row || !out.has(row)) return;
-      let to = row + 1;
-      while (out.has(to)) to++;
-      if (to >= displayRows) {
-        to = row - 1;
-        while (out.has(to)) to--;
+  /// The pointer of a "toggle" press is on this cell (see `MultiPress`).
+  const toggleTo = useCallback(
+    (press: Extract<MultiPress, { kind: "toggle" }>, to: Item) => {
+      const area = rectBetween(press.from, to);
+      const { columns: cols, rows: wholeRows, current } = press.selection;
+      let cell: Item | undefined;
+      if (cols.length > 0) {
+        // Whole columns stay columns, with cells taken out.
+        const next = new Map(press.cuts);
+        for (let c = area.x; c < area.x + area.width; c++) {
+          if (!cols.hasIndex(c)) continue;
+          const out = new Set(next.get(c));
+          for (let r = area.y; r < area.y + area.height; r++) {
+            if (press.back) out.delete(r);
+            else out.add(r);
+          }
+          if (out.size > 0) next.set(c, out);
+          else next.delete(c);
+        }
+        setCuts(next);
+        // The current cell does not stay on one taken out.
+        const [col, row] = current?.cell ?? [];
+        const out = col === undefined ? undefined : next.get(col);
+        if (col === undefined || row === undefined || !out?.has(row)) {
+          setSelection(press.selection);
+          return;
+        }
+        let y = row + 1;
+        while (out.has(y)) y++;
+        if (y >= displayRows) {
+          y = row - 1;
+          while (out.has(y)) y--;
+        }
+        if (y < 0) return;
+        cell = [col, y];
+        setSelection({
+          ...press.selection,
+          current: { cell, range: { x: col, y, width: 1, height: 1 }, rangeStack: [] },
+        });
+      } else {
+        const rects = subtractRect(current ? selectedRects(current) : rowRects(wholeRows, columns.length), area);
+        // The last cells stay: an empty selection would leave no cursor.
+        if (rects.length === 0) return;
+        const i = current ? rects.findIndex((r) => inRect(r, current.cell[0], current.cell[1])) : -1;
+        const range = rects[Math.max(i, 0)];
+        cell = i >= 0 && current ? current.cell : [range.x, range.y];
+        setSelection({
+          columns: CompactSelection.empty(),
+          rows: CompactSelection.empty(),
+          current: { cell, range, rangeStack: rects.filter((r) => r !== range) },
+        });
       }
-      if (to < 0) return;
-      setSelection({
-        ...selection,
-        current: { cell: [col, to], range: { x: col, y: to, width: 1, height: 1 }, rangeStack: [] },
-      });
-      onInspect?.(toModelRow(to), col);
+      onInspect?.(toModelRow(cell[1]), cell[0]);
     },
-    [cuts, selection, displayRows, onInspect, toModelRow]
+    [columns.length, displayRows, onInspect, toModelRow]
+  );
+  /// First cell of a press with ⌘/Ctrl: selected = a "toggle" starts there.
+  /// `true` = the press is ours and Glide's selection is not to be taken.
+  const multiPressOn = useCallback(
+    (cell: Item, to: Item): boolean => {
+      if (multiPress.current?.kind === "undecided") {
+        const [col, row] = cell;
+        const inColumn = selection.columns.hasIndex(col);
+        const rects = selection.columns.length === 0 && selection.current ? selectedRects(selection.current) : [];
+        // A lone cell has nothing to give up: a drag from it adds.
+        const lone = rects.length === 1 && rects[0].width === 1 && rects[0].height === 1;
+        const selected =
+          inColumn || selection.rows.hasIndex(row) || (!lone && rects.some((r) => inRect(r, col, row)));
+        multiPress.current = selected
+          ? { kind: "toggle", from: cell, back: inColumn && cuts.get(col)?.has(row) === true, selection, cuts }
+          : { kind: "add" };
+      }
+      if (multiPress.current?.kind !== "toggle") return false;
+      toggleTo(multiPress.current, to);
+      return true;
+    },
+    [selection, cuts, toggleTo]
   );
 
   /// Value compared by the equal-values highlight (§9.6.1): the canonical
@@ -1108,13 +1187,13 @@ export default function GridView({
     ([col, row]: Item, e: CellClickedEventArgs) => {
       if (!onFollowLink || e.localEventX < e.bounds.width - LINK_ZONE || !linkAt(row, col)) {
         // ⌘+click on the current cell: Glide does not report a change.
-        if (multiPress.current && selection.columns.hasIndex(col)) toggleColumnCell([col, row]);
+        if (multiPress.current?.kind === "undecided") multiPressOn([col, row], [col, row]);
         return;
       }
       e.preventDefault();
       onFollowLink(layout.baseAt(row), col, e.metaKey || e.ctrlKey);
     },
-    [onFollowLink, linkAt, layout, selection.columns, toggleColumnCell]
+    [onFollowLink, linkAt, layout, multiPressOn]
   );
 
   // Context menu on the grid (decision 11): formatted copy of the selection
@@ -1191,9 +1270,14 @@ export default function GridView({
     return { x: 0, y: 0, width: columns.length, height: displayRows };
   }, [selection, columns.length, displayRows, cuts]);
 
+  /// Why the last copy failed, on the grid until the next copy or selection.
+  const [copyError, setCopyError] = useState<string | null>(null);
+  useEffect(() => setCopyError(null), [selection]);
+  const copyTurn = useRef(0);
   const copyAs = useCallback(
     (format: ExportFormat) => {
       setCellMenu(null);
+      setCopyError(null);
       const r = copyRect();
       if (!r) return;
       // The new rows are not on the server: only the real ones are copied,
@@ -1213,50 +1297,39 @@ export default function GridView({
           },
           { format, headers: copy.headers, table_name: exportName ?? "export", quote_all: copy.quote === "always" }
         )
-        .catch((e) => console.error(e));
+        .catch((e: unknown) => setCopyError(asErrorOut(e).message));
     },
     [connId, resultId, copyRect, layout, displayRows, exportName, copy]
   );
 
-  // Text of the cells of a rectangle, SYNCHRONOUS from the cache: the
-  // clipboard is written inside the copy event (setData), navigator.clipboard
-  // in the WKWebView dies silently. The cells of the selection are already
-  // in cache (prefetch on selection change, below); a missing cell comes out
-  // empty and is requested — the next Cmd+C finds it. NULL copies empty.
-  // Beyond 4 KB the window is truncated (§4.7): the full value is copied
-  // from the inspection panel. Formats and headers with the export
-  // (decision 11, M4).
-  const cellStrings = useCallback(
-    (sel: Rectangle): string[][] => {
-      const out: string[][] = [];
-      for (let r = sel.y; r < sel.y + sel.height; r++) {
-        const line: string[] = [];
-        for (let c = sel.x; c < sel.x + sel.width; c++) {
-          // What is on screen: the pending value of an edited cell or a
-          // new row before the database's one (NULL and DEFAULT copy empty).
-          const p = pendingValue(r, c);
-          if (p !== undefined) {
-            line.push(typeof p === "string" ? p : "");
-            continue;
-          }
-          const v = cellAt(r, c);
-          if (v === undefined) requestRow(r);
-          line.push(v === undefined || v.isNull ? "" : v.v);
-        }
-        out.push(line);
-      }
-      return out;
+  // Text of a cell for the copy, SYNCHRONOUS from the cache: the clipboard is
+  // written inside the copy event (setData), navigator.clipboard in the
+  // WKWebView dies silently. NULL copies empty. The cache may not have the
+  // whole value: beyond 4 KB the window is truncated (§4.7), and rows never
+  // on screen are not there. Those cells go into `gaps`, for the caller to
+  // read into `whole`: the copy never gives a piece as if it were the value.
+  const copyCell = useCallback(
+    (row: number, col: number, whole: WholeCells, gaps: Item[]): string => {
+      // What is on screen: the pending value of an edited cell or a new row
+      // before the database's one (NULL and DEFAULT copy empty).
+      const p = pendingValue(row, col);
+      if (p !== undefined) return typeof p === "string" ? p : "";
+      const v = cellAt(row, col);
+      if (v && !v.truncated) return v.isNull ? "" : v.v;
+      const full = whole.get(cellKey(row, col));
+      if (full === undefined) gaps.push([col, row]);
+      return full ?? "";
     },
-    [cellAt, requestRow, pendingValue]
+    [cellAt, pendingValue]
   );
-  const getCellsForSelection = useCallback(
-    (sel: Rectangle): CellArray =>
-      cellStrings(sel).map((line) =>
-        line.map(
-          (s): GridCell => ({ kind: GridCellKind.Text, data: s, displayData: s, allowOverlay: false })
-        )
-      ),
-    [cellStrings]
+  /// Reads the `gaps` of a copy into `whole`.
+  const readWhole = useCallback(
+    async (gaps: readonly Item[], whole: WholeCells) => {
+      const cells = gaps.map(([col, row]): [number, number] => [layout.baseAt(row), col]);
+      const values = await ipc.getCellsFull(connId, resultId, cells);
+      gaps.forEach(([col, row], i) => whole.set(cellKey(row, col), values[i]));
+    },
+    [connId, resultId, layout]
   );
 
   // Copy (Cmd+C) and paste (Cmd+V) are handled by us, with plain text
@@ -1276,21 +1349,16 @@ export default function GridView({
       if (copy.headers) lines.unshift(cols.map((c) => columns[c].name));
       return toDelimited(lines, separatorOf(copy), copy.quote === "always");
     };
-    const cellText = (row: number, col: number) => cellStrings({ x: col, y: row, width: 1, height: 1 })[0][0];
-    const onCopy = (e: ClipboardEvent) => {
+    /// Text of the selection, `null` = nothing selected.
+    const copyText = (whole: WholeCells, gaps: Item[]): { text: string; single: boolean } | null => {
       const cur = selection.current;
-      if (!focused() || e.clipboardData === null) return;
+      const cellText = (row: number, col: number) => copyCell(row, col, whole, gaps);
       // Whole rows selected from the number (no current cell): all the
       // columns of each one, one line per row.
       if (!cur && selection.rows.length > 0) {
-        const lines: string[][] = [];
-        for (const row of selection.rows) {
-          lines.push(...cellStrings({ x: 0, y: row, width: columns.length, height: 1 }));
-        }
-        lastSingleCopy = null;
-        e.clipboardData.setData("text/plain", delimited(lines, columns.map((_, i) => i)));
-        e.preventDefault();
-        return;
+        const cols = columns.map((_, i) => i);
+        const lines = [...selection.rows].map((row) => cols.map((c) => cellText(row, c)));
+        return { text: delimited(lines, cols), single: false };
       }
       // Whole columns selected from the header: every downloaded row, the
       // selected columns side by side (also non-adjacent ones). A cell taken
@@ -1298,38 +1366,51 @@ export default function GridView({
       if (selection.columns.length > 0) {
         const cols = [...selection.columns];
         const lines = sparseLines(0, displayRows, cols, (r, c) => !cuts.get(c)?.has(r), cellText);
-        lastSingleCopy = null;
-        e.clipboardData.setData("text/plain", delimited(lines, cols));
-        e.preventDefault();
-        return;
+        return { text: delimited(lines, cols), single: false };
       }
-      if (!cur) return;
-      // Cells added with ⌘/Ctrl+click: the rows and columns they touch.
-      if (cur.rangeStack.length > 0) {
-        const rects = selectedRects(cur);
-        const cols = [...new Set(rects.flatMap((r) => Array.from({ length: r.width }, (_, i) => r.x + i)))].sort(
-          (a, b) => a - b
-        );
-        const from = Math.min(...rects.map((r) => r.y));
-        const to = Math.max(...rects.map((r) => r.y + r.height));
-        const lines = sparseLines(from, to, cols, (r, c) => rects.some((rect) => inRect(rect, c, r)), cellText);
-        lastSingleCopy = null;
-        e.clipboardData.setData("text/plain", delimited(lines, cols));
-        e.preventDefault();
-        return;
-      }
-      const cells = cellStrings(cur.range);
+      if (!cur) return null;
       // A single cell: the value as it is, without quotes (a multi-line
       // JSON must be pasted elsewhere identical). The delimited text is
       // only for rectangles, where separators and newlines part the cells.
-      const single = cells.length === 1 && cells[0].length === 1;
-      const r = cur.range;
-      const text = single
-        ? cells[0][0]
-        : delimited(cells, Array.from({ length: r.width }, (_, i) => r.x + i));
-      lastSingleCopy = single ? text : null;
-      e.clipboardData.setData("text/plain", text);
+      const { x, y, width, height } = cur.range;
+      if (cur.rangeStack.length === 0 && width === 1 && height === 1) return { text: cellText(y, x), single: true };
+      // Also cells added with ⌘/Ctrl+click: the rows and columns they touch.
+      const rects = selectedRects(cur);
+      const cols = [...new Set(rects.flatMap((r) => Array.from({ length: r.width }, (_, i) => r.x + i)))].sort(
+        (a, b) => a - b
+      );
+      const from = Math.min(...rects.map((r) => r.y));
+      const to = Math.max(...rects.map((r) => r.y + r.height));
+      const lines = sparseLines(from, to, cols, (r, c) => rects.some((rect) => inRect(rect, c, r)), cellText);
+      return { text: delimited(lines, cols), single: false };
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      // Any copy, also outside the grid, overtakes one still reading.
+      const turn = ++copyTurn.current;
+      if (!focused() || e.clipboardData === null) return;
+      const whole: WholeCells = new Map();
+      let gaps: Item[] = [];
+      let out = copyText(whole, gaps);
+      if (out === null) return;
       e.preventDefault();
+      setCopyError(null);
+      if (gaps.length === 0) {
+        lastSingleCopy = out.single ? out.text : null;
+        e.clipboardData.setData("text/plain", out.text);
+        return;
+      }
+      void (async () => {
+        // Again if the cache lost other cells in the meantime.
+        while (out !== null && gaps.length > 0) {
+          await readWhole(gaps, whole);
+          if (turn !== copyTurn.current) return;
+          gaps = [];
+          out = copyText(whole, gaps);
+        }
+        if (out === null) return;
+        await ipc.clipboardWrite(out.text);
+        lastSingleCopy = out.single ? out.text : null;
+      })().catch((err: unknown) => setCopyError(asErrorOut(err).message));
     };
     const canPaste = () =>
       editable &&
@@ -1376,7 +1457,7 @@ export default function GridView({
       window.removeEventListener("beforepaste", onBeforePaste);
       window.removeEventListener("paste", onPaste);
     };
-  }, [selection, cellStrings, editable, onPasteCells, onEditCells, pasteAt, editRect, editColumns, columns, displayRows, cuts, copy]);
+  }, [selection, copyCell, readWhole, editable, onPasteCells, onEditCells, pasteAt, editRect, editColumns, columns, displayRows, cuts, copy]);
 
   return (
     <>
@@ -1385,11 +1466,16 @@ export default function GridView({
           {t("only the {n} fetched rows are sorted", { n: baseRows.toLocaleString(locale()) })}
         </div>
       )}
+      {copyError !== null && (
+        <div className="sort-badge" role="alert">
+          {t("Copy failed: {reason}", { reason: copyError })}
+        </div>
+      )}
       <div
         ref={wrapRef}
         data-grid
         style={{ display: "contents" }}
-        onMouseDownCapture={(e) => (multiPress.current = e.button === 0 && isMultiKey(e))}
+        onMouseDownCapture={(e) => (multiPress.current = e.button === 0 && isMultiKey(e) ? { kind: "undecided" } : null)}
       >
       <DataEditor
         ref={gridRef}
@@ -1398,7 +1484,6 @@ export default function GridView({
         getCellContent={getCellContent}
         drawCell={drawCell}
         drawHeader={drawHeader}
-        getCellsForSelection={getCellsForSelection}
         keybindings={GRID_KEYBINDINGS}
         onCellEdited={editable ? onCellEdited : undefined}
         onCellActivated={onCellActivated}
@@ -1413,27 +1498,27 @@ export default function GridView({
           openHeaderMenu(col, e.bounds);
         }}
         rowHeight={rowHeight}
-        headerHeight={HEADER_HEIGHT}
+        headerHeight={headerHeight}
         smoothScrollX
         smoothScrollY
         // "clickable-number": same row number, but the click selects the
         // whole row (with "number" Glide ignores the click). Cmd+click adds,
         // Shift+click extends.
         rowMarkers="clickable-number"
-        // ⌘/Ctrl+click (and drag) on cells adds them to the selection:
-        // the previous rectangles go into `rangeStack`.
+        // ⌘/Ctrl+click (and drag) on cells adds them to the selection: the
+        // previous rectangles go into `rangeStack`. From a selected cell it
+        // takes them out (`MultiPress`).
         rangeSelect="multi-rect"
         width={width}
         height={height}
         theme={glideTheme}
         gridSelection={selection}
         onGridSelectionChange={(s) => {
-          // ⌘/Ctrl+click on a cell of a selected column: the selection stays
-          // the column, without that cell (or with it again).
-          if (multiPress.current && s.current && selection.columns.hasIndex(s.current.cell[0])) {
-            toggleColumnCell(s.current.cell);
-            return;
-          }
+          // ⌘/Ctrl on a selected cell: it leaves the selection (or comes
+          // back). The rest of the drag comes from onItemHovered: Glide
+          // counts it from the current cell, not from the one pressed.
+          if (multiPress.current?.kind === "toggle") return;
+          if (s.current && multiPressOn(s.current.cell, s.current.cell)) return;
           // Post-commit auto-advance: the selection is brought back to the
           // cell just edited (see onCellEdited).
           const keep = keepSelection.current;
@@ -1476,6 +1561,10 @@ export default function GridView({
           if (s.current) selectionChanged(s.current.cell, s.current.range);
           // Whole rows: same prefetch, for Cmd+C.
           for (const row of s.rows) requestRow(row);
+        }}
+        onItemHovered={(e) => {
+          if (e.kind === "cell" && e.buttons !== 0 && multiPress.current?.kind === "toggle")
+            toggleTo(multiPress.current, [Math.max(e.location[0], 0), e.location[1]]);
         }}
         onVisibleRegionChanged={(r) => {
           regionRef.current = { y: r.y, height: r.height };
@@ -1795,65 +1884,85 @@ export function commitCellEditor(): boolean {
 
 // Fitted width: the column widens up to the longest value of the first
 // rows (and the name), but not beyond FIT_MAX — from there the text is cut.
-const FIT_MIN = 60;
+// FIT_MIN leaves the name something to click beside the sort zone.
+const FIT_MIN = 50;
 const FIT_MAX = 420;
+/// Glide's cell padding, 8 px on each side, and the column's border.
+const CELL_PAD = 17;
 
-const fitWidthsByKey = new Map<string, Map<string, number>>();
+const fitCharsByKey = new Map<string, Map<string, number>>();
 
-function fitWidthsFor(key: string): Map<string, number> {
-  let m = fitWidthsByKey.get(key);
+function fitCharsFor(key: string): Map<string, number> {
+  let m = fitCharsByKey.get(key);
   if (!m) {
     m = new Map();
-    fitWidthsByKey.set(key, m);
+    fitCharsByKey.set(key, m);
   }
   return m;
 }
 
-/// Width of one character of the grid font (monospace: the same for all).
-/// Measured once per font (`size family`, the setting), in bold like the
-/// header.
-const charWidths = new Map<string, number>();
+/// Width that fits the name and `chars` characters of value, `cw` px each.
+/// The sort mark gets its room only while the column is sorted: kept free in
+/// every header, it was the widest part of the short columns.
+function fitWidth(name: string, mark: string, chars: number, link: boolean, cw: number): number {
+  const header = (name.length + mark.length) * cw + (mark ? CELL_PAD + MARK_RIGHT - 2 : CELL_PAD);
+  const value = chars * cw + CELL_PAD + (link ? LINK_ZONE : 0);
+  return Math.ceil(Math.min(FIT_MAX, Math.max(FIT_MIN, header, value)));
+}
 
-function monoCharWidth(font: string): number {
-  let w = charWidths.get(font);
+/// Width of a text of the header, in bold. Measured once per font (`size
+/// family`, the setting).
+const textWidths = new Map<string, number>();
+
+function headerTextWidth(font: string, text: string): number {
+  const key = `${font}\u0000${text}`;
+  let w = textWidths.get(key);
   if (w === undefined) {
     const ctx = document.createElement("canvas").getContext("2d");
     if (ctx) {
       ctx.font = `500 ${font}`;
-      w = ctx.measureText("0".repeat(20)).width / 20;
+      w = ctx.measureText(text).width;
     } else {
-      w = 8;
+      w = text.length * 8;
     }
-    charWidths.set(font, w);
+    textWidths.set(key, w);
   }
   return w;
 }
 
-/// Measures the columns without a fitted width from block `w`. Returns
-/// whether it added any (a re-render is needed).
+/// Width of one character of the grid font (monospace: the same for all).
+function monoCharWidth(font: string): number {
+  return headerTextWidth(font, "0".repeat(20)) / 20;
+}
+
+/// Room the sort mark takes at the right end of the header, over the name.
+function markZone(font: string, mark: string): number {
+  return Math.ceil(headerTextWidth(font, mark)) + MARK_RIGHT + 2;
+}
+
+/// Measures the columns not measured yet from block `w`. Returns whether it
+/// added any (a re-render is needed).
 function fitColumns(
   columns: ColumnOut[],
   w: WindowOut,
   into: Map<string, number>,
-  font: string,
   data: DataSettings,
   loc: string
 ): boolean {
   if (w.row_end <= w.row_start) return false;
-  const cw = monoCharWidth(font);
   const nul = nullText(data).length;
   let added = false;
   for (const col of w.columns) {
     const meta = columns[col.index];
     if (!meta || into.has(meta.name)) continue;
-    // +2: room for the sort arrow in the header. The text is measured as it
-    // is drawn (`displayText`: newlines as "↵", dates and numbers formatted).
-    let chars = meta.name.length + 2;
+    // The text is measured as it is drawn (`displayText`: newlines as "↵",
+    // dates and numbers formatted).
+    let chars = 0;
     for (let i = 0; i < col.values.length; i++) {
       const n = col.nulls[i] ? nul : displayText(meta, col.values[i], data, loc).length + (col.truncated[i] ? 1 : 0);
       if (n > chars) chars = n;
     }
-    into.set(meta.name, Math.round(Math.min(FIT_MAX, Math.max(FIT_MIN, chars * cw + 24))));
+    into.set(meta.name, chars);
     added = true;
   }
   return added;

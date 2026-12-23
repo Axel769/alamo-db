@@ -11,6 +11,7 @@ import { create } from "zustand";
 import {
   BoundSpan, CellAssign, ParamValue, PendingValue, PlanOut, emptyTableQuery, ErrorOut, ExecEvent, ColumnOut, ConnSecurity, ipc, OrderBy, OutcomeOut, Profile, TableDef, TableMoreOut, TableQuery, TxnState, ResultSourceOut,
 } from "./ipc";
+import { barOrder, distinctDbs, emptyDbs, slotOf, withMarkers } from "./dbSlots";
 import { canSwitchDb } from "./engines";
 import { dropEffective, executionFor } from "./settings";
 import { dropCache } from "./rowCache";
@@ -22,6 +23,9 @@ export type StatementUi = {
   charOffset: number | null;
   running: boolean;
   outcome: OutcomeOut | null;
+  /// When it started (Date.now()); null while it waits its turn, and for
+  /// good if it is skipped.
+  startedAt: number | null;
   elapsedMs: number;
   notices: ErrorOut[];
   resultId: number | null;
@@ -62,12 +66,35 @@ export function statementText(sql: string, sts: StatementUi[], i: number): strin
   return Array.from(sql).slice(from, next ?? undefined).join("");
 }
 
+/// Statement `i` as a kept result, if it is pinned.
+function keptPin(t: TabUi, i: number): PinnedResult[] {
+  const st = t.statements[i];
+  return st.pinned && st.resultId !== null && st.startedAt !== null
+    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: st.startedAt }]
+    : [];
+}
+
+/// Refresh (§9.5.9) runs one statement alone: its events, numbered from
+/// zero, as those of statement `index` at `offset` of the text on screen.
+function eventAt(ev: ExecEvent, index: number, offset: number): ExecEvent {
+  if (!("index" in ev)) return ev;
+  if (ev.type !== "statement_finished" || ev.outcome.kind !== "failed") return { ...ev, index };
+  const error = ev.outcome.error;
+  const at = error.statement_char_offset;
+  return {
+    ...ev,
+    index,
+    outcome: { kind: "failed", error: { ...error, statement_index: index, statement_char_offset: at === null ? null : at + offset } },
+  };
+}
+
 function emptyStatement(index: number): StatementUi {
   return {
     index,
     charOffset: null,
     running: false,
     outcome: null,
+    startedAt: null,
     elapsedMs: 0,
     notices: [],
     resultId: null,
@@ -141,7 +168,7 @@ export function profileConns(conns: ConnUi[]): ConnUi[] {
 
 /// Database of the profile's connection on PG: without one in the profile,
 /// PG connects to the user's namesake.
-export function profileDatabase(conn: ConnUi): string {
+export function profileDatabase(conn: Pick<ConnUi, "profile">): string {
   return conn.profile.database.trim() || conn.profile.username;
 }
 
@@ -166,6 +193,16 @@ export function hasDbFilter(conn: ConnUi): boolean {
 /// The profile's connection a connection belongs to (itself for a profile's).
 export function rootConnId(conns: ConnUi[], connId: number | null): number | null {
   return conns.find((c) => c.connId === connId)?.parent ?? connId;
+}
+
+/// Connection already open on `db` for the profile's connection `rootId`,
+/// if any.
+export function openConnFor(conns: ConnUi[], rootId: number, db: string): number | undefined {
+  return conns.find(
+    (c) =>
+      (c.connId === rootId && profileDatabase(c) === db) ||
+      (c.parent === rootId && c.profile.database === db)
+  )?.connId;
 }
 
 /// Next pages of the table tab (the grid asks for them on reaching the
@@ -246,6 +283,10 @@ export type TabUi = {
   /// SQL of the current or last execution: the labels of the statement
   /// strip come from here (the editor may have changed in the meantime).
   execSql: string;
+  /// Database `execSql` started on: a refresh (§9.5.9) goes back to it.
+  execDb: string | null;
+  /// The execution is an "Explain plan" (§9.5.5), with ANALYZE if true.
+  execExplain: boolean | null;
   /// Offset (code point) of `execSql` in the editor text: errors arrive
   /// relative to the SQL sent and this is added to highlight them.
   execBase: number;
@@ -274,6 +315,11 @@ export type TabUi = {
   /// The parameter values in `execSql`: error positions, relative to the
   /// text sent, go back to the editor's text through them.
   execSpans: BoundSpan[];
+  /// The current execution re-reads one result (§9.5.9). `next` is the new
+  /// one until its first rows: up to then the old one stays on screen as it
+  /// was, and a cancel leaves it there. Not if it is `stale`: edits on it
+  /// were saved just before, and its rows do not have them.
+  refresh: { index: number; next: StatementUi | null; stale: boolean } | null;
 };
 
 /// The table as read and the edited copy (§9.5.8). `before` null: a table
@@ -362,6 +408,8 @@ export function emptyTab(
     pins: [],
     pinShown: null,
     execSql: "",
+    execDb: null,
+    execExplain: null,
     execBase: 0,
     pending: {},
     newRows: [],
@@ -371,6 +419,7 @@ export function emptyTab(
     file: null,
     params: {},
     execSpans: [],
+    refresh: null,
   };
 }
 
@@ -390,9 +439,21 @@ type Store = {
   /// tab: it is not a tab — it has no editor, results nor persistence — but
   /// in the bar it lives on the group label. `null` = the tab is shown.
   connPage: number | null;
-  /// Bumped when something outside the page (the tab bar's database
-  /// marker) sets the database it shows: the mounted page re-reads it.
-  connPageNav: number;
+  /// What each connection's page has open: a database on MySQL, a schema on
+  /// PG. Absent = the list of them. It outlives the page, which unmounts when
+  /// a tab is activated: coming back one finds the tables one started from,
+  /// and a new SQL tab opened from the page is born on that database.
+  openedDb: Record<number, string>;
+  /// PG (§3.3), by profile's connection: the server's database the page has
+  /// entered, on that database's connection. Absent = the server's list.
+  enteredDb: Record<number, string>;
+  /// By profile's connection: databases opened on its page and not closed
+  /// since. Each has its marker in the tab bar, with or without tabs.
+  openDbs: Record<number, string[]>;
+  /// By profile's connection: its databases, with tabs or opened, in the
+  /// order the bar has them. It gives a marker without tabs its place
+  /// (`dbSlots.ts`); kept up to date by the subscription below the store.
+  dbOrder: Record<number, string[]>;
   /// MRU order, most recent first (§9.5): tab ids, and the connection
   /// pages (`pageMru`) that were in front, so closing a tab goes back to
   /// the page it was opened from. Ctrl+Tab skips the pages.
@@ -416,10 +477,19 @@ type Store = {
   /// Updates the transaction state from the backend (§9.7).
   setTxnState: (connId: number, st: TxnState) => void;
   setConnectError: (err: ErrorOut | null) => void;
-  /// Shows the page of an open connection (which becomes the current one).
-  /// `nav`: the caller has just set the database it shows (bumps
-  /// `connPageNav`, the mounted page re-reads it).
-  openConnPage: (connId: number, nav?: boolean) => void;
+  /// Shows the page of an open connection (which becomes the current one),
+  /// at the level it was left at.
+  openConnPage: (connId: number) => void;
+  /// Database (PG: schema) the page of this connection has open; `null` =
+  /// back to the list. Remembered per profile.
+  setOpenedDb: (connId: number, name: string | null) => void;
+  /// The same one level up, for the profile's connection `rootId`: the
+  /// database its marker in the tab bar stands for (`pageDatabase`). PG: its
+  /// connection must be open already.
+  setPageDb: (rootId: number, db: string | null) => void;
+  /// Closes a database opened on the page: its marker goes, unless it has
+  /// tabs, and a page that was on it goes back to the list.
+  forgetDb: (rootId: number, db: string) => void;
   hydrate: (tabs: TabUi[], activeTabId: string, nextTabId: number) => void;
   addTab: (tab: TabUi) => void;
   activateTab: (id: string) => void;
@@ -468,7 +538,9 @@ type Store = {
     out: TableMoreOut | null,
     error: ErrorOut | null
   ) => void;
-  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[]) => void;
+  startExecution: (tabId: string, execId: number, lane?: Lane, sql?: string, base?: number, spans?: BoundSpan[], explain?: boolean | null) => void;
+  /// Execution `execId` runs statement `index` of the tab again, alone.
+  startRefresh: (tabId: string, execId: number, index: number, stale: boolean) => void;
   setParams: (id: string, params: Record<string, ParamValue>) => void;
   /// Stop or Cancel sent for `execId`: see `TabUi.stoppingSince`. The
   /// pause is over (no more pages are asked for).
@@ -484,18 +556,20 @@ type Store = {
 
 let nextPinId = 1;
 
-/// Database (or schema) opened in each connection's page: the page unmounts
-/// when a tab is activated, but coming back one must find the table list
-/// one started from; and a new SQL tab opened from the page is born on that
-/// database. In memory only, outside the reactive store.
-export const openedDbByConn = new Map<number, string>();
+/// Database the page of a profile's connection is on, `null` when it shows
+/// the list of databases: which of the two is selected in the tab bar.
+export function pageDatabase(s: Pick<Store, "openedDb" | "enteredDb">, root: ConnUi): string | null {
+  return (root.oneDbPerConn ? s.enteredDb : s.openedDb)[root.connId] ?? null;
+}
 
-/// PG (§3.3): profile's connections whose page shows the schemas of their
-/// own database instead of the server's databases (the user entered it).
-/// The page of another database's connection always shows its schemas.
-export const pgDbEntered = new Set<number>();
+/// Connection the page of a profile's connection is on: on PG that of the
+/// database entered.
+function pageConn(s: Pick<Store, "connections" | "enteredDb">, rootId: number): number {
+  const db = s.enteredDb[rootId];
+  return (db !== undefined ? openConnFor(s.connections, rootId, db) : undefined) ?? rootId;
+}
 
-/// The same, remembered per profile across startups: on reconnecting, the
+/// `openedDb`, remembered per profile across startups: on reconnecting, the
 /// page restarts from the database that was being looked at. Local
 /// preference, like `alamo.lastDb`.
 const OPENED_DB_KEY = "alamo.openedDb";
@@ -514,7 +588,7 @@ export function savedOpenedDb(profileId: number): string | null {
   return typeof v === "string" && v !== "" ? v : null;
 }
 
-export function rememberOpenedDb(profileId: number, name: string | null): void {
+function rememberOpenedDb(profileId: number, name: string | null): void {
   try {
     const m = openedDbMap();
     if (name === null) delete m[String(profileId)];
@@ -526,7 +600,7 @@ export function rememberOpenedDb(profileId: number, name: string | null): void {
 }
 
 /// Filter of the connection page, per level (database list or tables of a
-/// database): survives the tab switch like `openedDbByConn`. Key:
+/// database): survives the tab switch like `openedDb`. Key:
 /// `pageFilterKey`.
 export const pageFilterByConn = new Map<string, string>();
 
@@ -566,12 +640,39 @@ function regroup(tabs: TabUi[], groupOrder: number[]): TabUi[] {
   return order.flatMap((k) => by.get(k) ?? []);
 }
 
+/// Databases of the tabs of a profile's connection, in bar order.
+export function groupDbs(root: ConnUi, tabs: TabUi[]): string[] {
+  const switchDb = canSwitchDb(root.profile.dialect);
+  return tabs.filter((t) => tabGroup(t) === root.profile.id).map((t) => tabDatabase(t, switchDb, root.currentDb));
+}
+
+/// Index in `tabs` for the first tab of database `db`.
+function newBlockAt(s: Pick<Store, "connections" | "dbOrder">, tabs: TabUi[], tab: TabUi, db: string): number {
+  const rootId = rootConnId(s.connections, tab.connId);
+  const root = s.connections.find((c) => c.connId === rootId);
+  if (!root) return tabs.length;
+  const next = tabs.filter((t) => tabGroup(t) === tabGroup(tab))[slotOf(db, groupDbs(root, tabs), s.dbOrder[root.connId] ?? [])];
+  return next ? tabs.indexOf(next) : tabs.length;
+}
+
+/// The databases of a profile's connection open without tabs, by slot.
+export function markersOf(s: Pick<Store, "tabs" | "openDbs" | "dbOrder">, root: ConnUi): Map<number, string[]> {
+  return emptyDbs(groupDbs(root, s.tabs), s.openDbs[root.connId] ?? [], s.dbOrder[root.connId] ?? []);
+}
+
+/// `openDbs` with `db` opened on the page of connection `rootId`.
+function withOpenDb(s: Pick<Store, "openDbs">, rootId: number, db: string): Record<number, string[]> {
+  const opened = s.openDbs[rootId] ?? [];
+  return opened.includes(db) ? s.openDbs : { ...s.openDbs, [rootId]: [...opened, db] };
+}
+
 /// Bar with `tab` added (§9.5): inside its connection's group, in the block
 /// of its database — an SQL tab after the block's last SQL tab or at its
 /// start, a table after the block's last tab. A database without tabs
-/// starts a block at the end of the group. No other open tab moves.
+/// starts a block where its marker is, or at the end of the group. No other
+/// open tab moves.
 export function placeTab(
-  s: Pick<Store, "connections" | "groupOrder">,
+  s: Pick<Store, "connections" | "groupOrder" | "dbOrder">,
   tabs: TabUi[],
   tab: TabUi
 ): { tabs: TabUi[]; groupOrder: number[] } {
@@ -587,7 +688,7 @@ export function placeTab(
   const sql = block.filter((i) => tabs[i].kind === "sql");
   const at =
     block.length === 0
-      ? tabs.length
+      ? newBlockAt(s, tabs, tab, db)
       : tab.kind === "sql"
         ? sql.length > 0
           ? sql[sql.length - 1] + 1
@@ -638,8 +739,18 @@ function touchMru(mru: string[], id: string): string[] {
   return [id, ...mru.filter((x) => x !== id)];
 }
 
-/// MRU entry of a connection page: tab ids are numbers, no clash.
-const pageMru = (connId: number) => `page:${connId}`;
+/// MRU entry of the page of a profile's connection, whatever it shows: tab
+/// ids are numbers, no clash.
+const pageMru = (rootId: number) => `page:${rootId}`;
+
+/// Copies of a per-connection record: without some keys, or with one set
+/// (`null` removes it).
+function without<T>(record: Record<number, T>, gone: (key: number) => boolean): Record<number, T> {
+  return Object.fromEntries(Object.entries(record).filter(([k]) => !gone(Number(k))));
+}
+function withEntry(record: Record<number, string>, key: number, value: string | null): Record<number, string> {
+  return value === null ? without(record, (k) => k === key) : { ...record, [key]: value };
+}
 
 // invoke/channel race: events travel on a channel separate from the
 // `invoke` response, so for instantaneous queries (e.g. immediate error)
@@ -650,6 +761,16 @@ const pageMru = (connId: number) => `page:${connId}`;
 const pendingEvents = new Map<string, ExecEvent[]>();
 const PENDING_CAP = 8;
 
+/// The events that arrived before the execId was registered on the tab.
+function replayQueued(s: Store, tabId: string, execId: number): void {
+  const connId = s.tabs.find((t) => t.id === tabId)?.connId;
+  if (connId === null || connId === undefined) return;
+  const key = `${connId}:${execId}`;
+  const queued = pendingEvents.get(key);
+  pendingEvents.delete(key);
+  queued?.forEach((ev) => s.handleEvent(connId, ev));
+}
+
 export const useStore = create<Store>((set, get) => ({
   connections: [],
   activeConnId: null,
@@ -658,7 +779,10 @@ export const useStore = create<Store>((set, get) => ({
   groupOrder: [],
   activeTabId: "",
   connPage: null,
-  connPageNav: 0,
+  openedDb: {},
+  enteredDb: {},
+  openDbs: {},
+  dbOrder: {},
   mru: [],
   nextTabId: 1,
 
@@ -708,8 +832,17 @@ export const useStore = create<Store>((set, get) => ({
       dropEffective(gone);
       const connections = s.connections.filter((c) => !gone.has(c.connId));
       const roots = profileConns(connections);
+      const closed = s.connections.find((c) => c.connId === connId);
       return {
         connections,
+        openedDb: without(s.openedDb, (id) => gone.has(id)),
+        openDbs: without(s.openDbs, (id) => gone.has(id)),
+        // Another database of a PG server closed on its own (dropped): the
+        // page is not on it any more.
+        enteredDb: without(
+          s.enteredDb,
+          (id) => gone.has(id) || (id === closed?.parent && s.enteredDb[id] === closed.profile.database)
+        ),
         // A profile without tabs leaves the bar with its connection.
         groupOrder: liveGroups(s.groupOrder, connections, s.tabs),
         connPage: s.connPage !== null && gone.has(s.connPage) ? null : s.connPage,
@@ -732,6 +865,7 @@ export const useStore = create<Store>((set, get) => ({
                 selected: 0,
                 pins: [],
                 pinShown: null,
+                refresh: null,
               }
             : t
         ),
@@ -799,17 +933,53 @@ export const useStore = create<Store>((set, get) => ({
 
   setConnectError: (err) => set({ connectError: err }),
 
-  openConnPage: (connId, nav = false) =>
-    set((s) =>
-      s.connections.some((c) => c.connId === connId)
-        ? {
-            connPage: connId,
-            activeConnId: connId,
-            mru: touchMru(s.mru, pageMru(connId)),
-            ...(nav ? { connPageNav: s.connPageNav + 1 } : {}),
-          }
-        : {}
-    ),
+  openConnPage: (connId) =>
+    set((s) => {
+      if (!s.connections.some((c) => c.connId === connId)) return {};
+      const rootId = rootConnId(s.connections, connId) ?? connId;
+      const page = pageConn(s, rootId);
+      return { connPage: page, activeConnId: page, mru: touchMru(s.mru, pageMru(rootId)) };
+    }),
+
+  setOpenedDb: (connId, name) =>
+    set((s) => {
+      const conn = s.connections.find((c) => c.connId === connId);
+      if (!conn) return {};
+      // Remembered only for the profile's own database: the schemas of the
+      // server's others do not exist there (§3.3).
+      if (conn.profile.id !== null && conn.parent === null) rememberOpenedDb(conn.profile.id, name);
+      return {
+        openedDb: withEntry(s.openedDb, connId, name),
+        // On PG this is a schema: the bar has the databases.
+        ...(name !== null && !conn.oneDbPerConn ? { openDbs: withOpenDb(s, connId, name) } : {}),
+      };
+    }),
+
+  setPageDb: (rootId, db) => {
+    const s = get();
+    const root = s.connections.find((c) => c.connId === rootId);
+    if (!root?.oneDbPerConn) {
+      s.setOpenedDb(rootId, db);
+      return;
+    }
+    const enteredDb = withEntry(s.enteredDb, rootId, db);
+    // The page in front follows: each database has its own connection.
+    const front = s.connPage !== null && rootConnId(s.connections, s.connPage) === rootId;
+    const page = pageConn({ connections: s.connections, enteredDb }, rootId);
+    set({
+      enteredDb,
+      ...(db !== null ? { openDbs: withOpenDb(s, rootId, db) } : {}),
+      ...(front ? { connPage: page, activeConnId: page } : {}),
+    });
+  },
+
+  forgetDb: (rootId, db) => {
+    const s = get();
+    const root = s.connections.find((c) => c.connId === rootId);
+    if (!root) return;
+    set({ openDbs: { ...s.openDbs, [rootId]: (s.openDbs[rootId] ?? []).filter((d) => d !== db) } });
+    if (pageDatabase(s, root) === db) s.setPageDb(rootId, null);
+  },
 
   hydrate: (tabs, activeTabId, nextTabId) =>
     set({
@@ -863,9 +1033,9 @@ export const useStore = create<Store>((set, get) => ({
       const activeTabId = mru.find((x) => tabs.some((t) => t.id === x)) ?? tabs[0]?.id ?? "";
       const back = mru.find((x) => x === activeTabId || s.connections.some((c) => x === pageMru(c.connId)));
       const page = s.connPage === null ? s.connections.find((c) => back === pageMru(c.connId)) : undefined;
-      return page
-        ? { tabs, mru, groupOrder, activeTabId, connPage: page.connId, activeConnId: page.connId }
-        : { tabs, mru, groupOrder, activeTabId };
+      if (!page) return { tabs, mru, groupOrder, activeTabId };
+      const connPage = pageConn(s, page.connId);
+      return { tabs, mru, groupOrder, activeTabId, connPage, activeConnId: connPage };
     }),
 
   makePermanent: (id) =>
@@ -994,7 +1164,16 @@ export const useStore = create<Store>((set, get) => ({
       const tabs = s.tabs.filter((t) => t.id !== id);
       const at = tabs.findIndex((t) => t.id === target) + (side === "after" ? 1 : 0);
       tabs.splice(at, 0, from);
-      return { tabs: regroup(tabs, s.groupOrder) };
+      const moved = regroup(tabs, s.groupOrder);
+      const root = profileConns(s.connections).find((c) => c.profile.id === tabGroup(from));
+      if (!root) return { tabs: moved };
+      // Only the dragged tab moves: the markers without tabs stay where they
+      // are, not after the database that preceded them.
+      const dbs = groupDbs(root, s.tabs);
+      const own = s.tabs.filter((t) => tabGroup(t) === root.profile.id).map((t, i) => ({ id: t.id, db: dbs[i] }));
+      const bar = withMarkers(own, markersOf(s, root), (db) => ({ id: "", db })).filter((x) => x.id !== id);
+      bar.splice(bar.findIndex((x) => x.id === target) + (side === "after" ? 1 : 0), 0, own.find((x) => x.id === id)!);
+      return { tabs: moved, dbOrder: { ...s.dbOrder, [root.connId]: distinctDbs(bar.map((x) => x.db)) } };
     }),
   setPinned: (id, pinned) =>
     set((s) => ({
@@ -1027,7 +1206,7 @@ export const useStore = create<Store>((set, get) => ({
       }),
     })),
 
-  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0, spans = []) => {
+  startExecution: (tabId, execId, _lane = "sticky", sql = "", base = 0, spans = [], explain = null) => {
     set((s) => ({
       tabs: s.tabs.map((t) =>
         t.id === tabId
@@ -1039,31 +1218,40 @@ export const useStore = create<Store>((set, get) => ({
               startedAt: Date.now(),
               stoppingSince: null,
               // The pinned results of the previous run are kept (§9.5.7).
-              pins: [
-                ...t.pins,
-                ...t.statements.flatMap((st, i) =>
-                  st.pinned && st.resultId !== null
-                    ? [{ id: nextPinId++, st: { ...st, pinned: false }, sql: statementText(t.execSql, t.statements, i), ranAt: t.startedAt ?? Date.now() }]
-                    : []
-                ),
-              ],
+              pins: [...t.pins, ...t.statements.flatMap((_, i) => keptPin(t, i))],
               pinShown: null,
               statements: [],
               selected: 0,
               execSql: sql,
+              execDb: s.connections.find((c) => c.connId === t.connId)?.currentDb ?? null,
+              execExplain: explain,
               execBase: base,
               execSpans: spans,
+              refresh: null,
             }
           : t
       ),
     }));
-    // Replays the events that arrived before the execId was registered.
-    const connId = get().tabs.find((t) => t.id === tabId)?.connId;
-    if (connId === null || connId === undefined) return;
-    const key = `${connId}:${execId}`;
-    const queued = pendingEvents.get(key);
-    pendingEvents.delete(key);
-    queued?.forEach((ev) => get().handleEvent(connId, ev));
+    replayQueued(get(), tabId, execId);
+  },
+
+  startRefresh: (tabId, execId, index, stale) => {
+    set((s) => ({
+      tabs: s.tabs.map((t) =>
+        t.id === tabId
+          ? {
+              ...t,
+              execId,
+              execState: "running",
+              running: true,
+              startedAt: Date.now(),
+              stoppingSince: null,
+              refresh: { index, stale, next: { ...emptyStatement(index), charOffset: t.statements[index].charOffset } },
+            }
+          : t
+      ),
+    }));
+    replayQueued(get(), tabId, execId);
   },
 
   markStopping: (connId, execId) =>
@@ -1115,16 +1303,16 @@ export const useStore = create<Store>((set, get) => ({
     }));
   },
 
-  handleEvent: (connId, ev) => {
+  handleEvent: (connId, sent) => {
     // §9.3: events of past executions or of closed tabs are ignored — but
     // those of an execution not yet registered must be queued (see
     // pendingEvents): they might belong to an execId whose invoke has not
     // resolved yet.
-    const tab = get().tabs.find((t) => t.connId === connId && t.execId === ev.exec_id);
+    const tab = get().tabs.find((t) => t.connId === connId && t.execId === sent.exec_id);
     if (!tab) {
-      const key = `${connId}:${ev.exec_id}`;
+      const key = `${connId}:${sent.exec_id}`;
       const q = pendingEvents.get(key) ?? [];
-      q.push(ev);
+      q.push(sent);
       pendingEvents.set(key, q);
       // The execIds of already closed tabs will never be replayed: the cap
       // throws away the oldest and keeps the map small.
@@ -1142,19 +1330,44 @@ export const useStore = create<Store>((set, get) => ({
       const t = { ...s.tabs[idx] };
       const statements = [...t.statements];
       t.statements = statements;
+      const refresh = t.refresh;
+      const ev = refresh ? eventAt(sent, refresh.index, statements[refresh.index]?.charOffset ?? 0) : sent;
+      const drop = (st: StatementUi): void => {
+        if (st.resultId === null) return;
+        void ipc.releaseResult(connId, st.resultId);
+        dropCache(connId, st.resultId);
+      };
       const at = (i: number): StatementUi => {
+        if (t.refresh?.next) {
+          const next = { ...t.refresh.next };
+          t.refresh = { ...t.refresh, next };
+          return next;
+        }
         while (statements.length <= i) statements.push(emptyStatement(statements.length));
         statements[i] = { ...statements[i] };
         return statements[i];
       };
       const byResult = (rid: number): StatementUi | undefined => {
+        if (t.refresh?.next?.resultId === rid) return at(t.refresh.index);
         const i = statements.findIndex((st) => st.resultId === rid);
         return i >= 0 ? at(i) : undefined;
+      };
+
+      /// The refreshed statement takes the place of the one on screen.
+      const swapIn = (): void => {
+        if (!t.refresh?.next) return;
+        const { index, next } = t.refresh;
+        const old = statements[index];
+        if (old.pinned) t.pins = [...t.pins, ...keptPin(t, index)];
+        else drop(old);
+        statements[index] = next;
+        t.refresh = { ...t.refresh, next: null };
       };
 
       const patch: Partial<Store> = {};
       switch (ev.type) {
         case "started": {
+          if (refresh) break;
           ev.char_offsets.forEach((offset, i) => {
             at(i).charOffset = offset;
           });
@@ -1162,12 +1375,9 @@ export const useStore = create<Store>((set, get) => ({
         }
         case "statement_started": {
           // Retry (§6.4): the same statement again, from a clean state.
-          const prev = statements[ev.index];
+          const prev = refresh ? undefined : statements[ev.index];
           if (prev?.outcome) {
-            if (prev.resultId !== null) {
-              void ipc.releaseResult(connId, prev.resultId);
-              dropCache(connId, prev.resultId);
-            }
+            drop(prev);
             statements[ev.index] = { ...emptyStatement(ev.index), charOffset: prev.charOffset };
           }
           statements.forEach((x, i) => {
@@ -1175,6 +1385,7 @@ export const useStore = create<Store>((set, get) => ({
           });
           const st = at(ev.index);
           st.running = true;
+          st.startedAt = Date.now();
           t.selected = ev.index;
           break;
         }
@@ -1202,6 +1413,7 @@ export const useStore = create<Store>((set, get) => ({
             st.layoutBytes = ev.layout_bytes;
             // New rows = the fetch restarted ("Continue"): banner gone.
             st.budgetPaused = false;
+            if (ev.rows > 0) swapIn();
           }
           break;
         }
@@ -1213,6 +1425,7 @@ export const useStore = create<Store>((set, get) => ({
             // A pause that crossed the Stop: the execution is ending.
             st.budgetPaused = !t.stoppingSince;
             st.budgetByRows = ev.by_rows;
+            swapIn();
           }
           break;
         }
@@ -1238,12 +1451,18 @@ export const useStore = create<Store>((set, get) => ({
           if (ev.outcome.kind === "cancelled") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "exported") st.rows = ev.outcome.rows;
           if (ev.outcome.kind === "failed") t.selected = ev.index;
+          // A cancel before the statement is sent makes it "skipped".
+          if (!["cancelled", "skipped"].includes(ev.outcome.kind) || t.refresh?.stale) swapIn();
           break;
         }
         case "finished": {
           t.running = false;
           t.stoppingSince = null;
           t.execState = ev.state;
+          // A refresh cancelled before its first row: the old rows stay.
+          if (t.refresh?.stale) swapIn();
+          else if (t.refresh?.next) drop(t.refresh.next);
+          t.refresh = null;
           // Execution dropped by Reconnect or Disconnect (§7.2): its open
           // statement got no `statement_finished`. Its rows stay, cancelled.
           t.statements.forEach((st, i) => {
@@ -1265,27 +1484,41 @@ export const useStore = create<Store>((set, get) => ({
     });
     // §9.7: at the end of an execution on the sticky (SQL tab) the
     // transaction state may have changed — asked of the backend, never polled.
-    if (ev.type === "finished" && tab.kind === "sql") {
+    if (sent.type === "finished" && tab.kind === "sql") {
       void ipc
         .txnState(connId)
         .then((st) => get().setTxnState(connId, st))
         .catch(() => {});
       // On MySQL a `USE` in the text changes the sticky's database: it is
       // re-read and becomes the database of the tab that executed (and of
-      // the connection, for new tabs).
+      // the connection, for new tabs). Not after a refresh (§9.5.9): it goes
+      // back to the database of the result, the tab stays on its own.
       const conn = get().connections.find((c) => c.connId === connId);
       if (canSwitchDb(conn?.profile.dialect)) {
         void ipc
           .currentDatabase(connId)
           .then((db) => {
             get().setCurrentDb(connId, db);
-            get().setTabDb(tab.id, db);
+            if (!tab.refresh) get().setTabDb(tab.id, db);
           })
           .catch(() => {});
       }
     }
   },
 }));
+
+// `dbOrder` follows every change of the tabs and of the open databases: a
+// database that loses its last tab still knows what it stood next to.
+useStore.subscribe((s, prev) => {
+  if (s.tabs === prev.tabs && s.openDbs === prev.openDbs && s.connections === prev.connections) return;
+  const dbOrder = Object.fromEntries(
+    profileConns(s.connections).map((c) => [
+      c.connId,
+      barOrder(groupDbs(c, s.tabs), s.openDbs[c.connId] ?? [], s.dbOrder[c.connId] ?? []),
+    ])
+  );
+  if (JSON.stringify(dbOrder) !== JSON.stringify(s.dbOrder)) useStore.setState({ dbOrder });
+});
 
 /// Last database used per profile (MySQL): on reconnection one restarts
 /// from there instead of from "no database". Local preference, like the theme.

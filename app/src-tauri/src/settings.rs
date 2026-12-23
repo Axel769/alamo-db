@@ -122,9 +122,10 @@ setting_enum!(ThemePref {
     Light = "light" => "Light",
     Dark = "dark" => "Dark",
 });
-// Row heights of §9.6.2: 26 px is the compact default, 30 px the roomier
-// preset; the text size is a separate setting on purpose (§9.6.2).
+// Row heights of §9.6.2: 22 px is the default, 26 and 30 px the roomier
+// presets; the text size is a separate setting on purpose (§9.6.2).
 setting_enum!(GridDensity {
+    Dense = "dense" => "Dense (22 px rows)",
     Compact = "compact" => "Compact (26 px rows)",
     Comfortable = "comfortable" => "Comfortable (30 px rows)",
 });
@@ -289,11 +290,13 @@ settings! {
     appearance: Appearance ("Appearance") {
         language: Language = Language::It, "Language";
         theme: ThemePref = ThemePref::System, "Theme";
+        ui_font_size: u32 [11..=16] = 12, "Interface text size (px)",
+            "Tabs, tree, menus and dialogs. The editor and the grid have their own size.";
         editor_font: String = MONO.into(), "Editor font";
-        editor_font_size: u32 [9..=32] = 14, "Editor text size (px)";
+        editor_font_size: u32 [9..=32] = 13, "Editor text size (px)";
         grid_font: String = MONO.into(), "Grid font";
-        grid_font_size: u32 [9..=24] = 13, "Grid text size (px)";
-        grid_density: GridDensity = GridDensity::Compact, "Grid density";
+        grid_font_size: u32 [9..=24] = 12, "Grid text size (px)";
+        grid_density: GridDensity = GridDensity::Dense, "Grid density";
         high_contrast_grid: bool = false, "High-contrast grid lines";
         highlight_equal_values: bool = true, "Highlight equal values in the column",
             "Clicking a cell tints the other cells of its column with the same value.";

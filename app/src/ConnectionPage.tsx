@@ -10,7 +10,7 @@
 // list and tree never wait for it.
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ProdTag } from "./ProdTag";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import CatalogError from "./CatalogError";
 import { locale, t } from "./i18n";
 import { tlsMode } from "./tlsModes";
@@ -18,18 +18,16 @@ import { tlsSummary } from "./TlsFacts";
 import { ipc, RelationOut, SchemaStatsOut } from "./ipc";
 import {
   ConnUi,
-  openedDbByConn,
+  openConnFor,
   pageFilterByConn,
   pageFilterKey,
   hasDbFilter,
-  pgDbEntered,
   profileDatabase,
-  rememberOpenedDb,
   rootConnId,
   tabDatabase,
   useStore,
 } from "./store";
-import { openConnFor, openDatabasePageOn } from "./databases";
+import { openDatabaseList, openDatabasePageOn } from "./databases";
 import { makePermanent, newSqlTab, newTableDraft, openTablePreview } from "./tabs";
 import { createDatabase, createSchema } from "./schemaActions";
 import { IconAlert, IconCheck, IconChevronLeft, IconCopy, IconKey, IconPlus, IconRefresh, IconStar, RelIcon } from "./icons";
@@ -46,7 +44,7 @@ type SortKey = "name" | "size" | "use";
 const DBS_LEVEL = "\u0001databases";
 
 /// Connections for which the user asked for sizes: the page unmounts
-/// when switching tabs, "already computed" must survive (like `openedDbByConn`).
+/// when switching tabs, "already computed" must survive (like `openedDb`).
 const statsWantedByConn = new Set<number>();
 
 function fmtSize(bytes: number | null | undefined): string {
@@ -81,20 +79,20 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
   // schemas of the connection's database.
   const switchDb = canSwitchDb(conn.profile.dialect);
   const tabs = useStore((s) => s.tabs);
-  const nav = useStore((s) => s.connPageNav);
   const [sort, setSort] = useState<SortKey>("name");
   const [showSystem, setShowSystem] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  /// Database (or schema) "opened" with a double click: the main list
-  /// shows its tables instead of the list of databases.
-  const [opened, setOpened] = useState<string | null>(() => openedDbByConn.get(conn.connId) ?? null);
+  /// Database (or schema) "opened" with a double click or from its marker in
+  /// the tab bar: the main list shows its tables instead of the list of
+  /// databases.
+  const opened = useStore((s) => s.openedDb[connId] ?? null);
   const [wantStats, setWantStats] = useState(() => statsWantedByConn.has(conn.connId));
   /// PG (§3.3): the page of a profile's connection starts from the server's
   /// databases; each one is entered on its own connection, whose page
   /// shows the schemas. `rootId`: the profile's connection.
   const rootId = rootConnId(useStore((s) => s.connections), connId) ?? connId;
-  const dbsLevel = (id: number) => conn.oneDbPerConn && conn.parent === null && !pgDbEntered.has(id);
-  const [dbList, setDbList] = useState(() => dbsLevel(conn.connId));
+  const entered = useStore((s) => s.enteredDb[connId]);
+  const dbList = conn.oneDbPerConn && conn.parent === null && entered !== profileDatabase(conn);
   const [dbError, setDbError] = useState<{ db: string; error: unknown } | null>(null);
   /// Favorites only: in the list the databases that are starred or hold
   /// starred tables (as in the tree), in the tables view the starred
@@ -107,15 +105,11 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
     setWantStats(true);
   };
   // The filter comes back as it was when re-entering the page (or the level).
-  const [filter, setFilterState] = useState(
-    () =>
-      pageFilterByConn.get(
-        pageFilterKey(conn.connId, dbsLevel(conn.connId) ? DBS_LEVEL : (openedDbByConn.get(conn.connId) ?? null))
-      ) ?? ""
-  );
-  const setFilter = (v: string, level: string | null = dbList ? DBS_LEVEL : opened) => {
-    if (v === "") pageFilterByConn.delete(pageFilterKey(connId, level));
-    else pageFilterByConn.set(pageFilterKey(connId, level), v);
+  const filterKey = pageFilterKey(connId, dbList ? DBS_LEVEL : opened);
+  const [filter, setFilterState] = useState("");
+  const setFilter = (v: string) => {
+    if (v === "") pageFilterByConn.delete(filterKey);
+    else pageFilterByConn.set(filterKey, v);
     setFilterState(v);
   };
   const [error, setError] = useState<string | null>(null);
@@ -161,18 +155,18 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
     staleTime: Infinity,
   });
 
-  useEffect(() => {
-    const level = openedDbByConn.get(connId) ?? null;
-    const dbs = dbsLevel(connId);
-    setDbList(dbs);
-    setDbError(null);
-    setFilterState(pageFilterByConn.get(pageFilterKey(connId, dbs ? DBS_LEVEL : level)) ?? "");
+  useLayoutEffect(() => {
     setSelected(null);
-    setOpened(level);
     setWantStats(statsWantedByConn.has(connId));
+  }, [connId]);
+  // Another level, from the page or from the tab bar. Before painting: the
+  // new list never shows through the filter of the old one.
+  useLayoutEffect(() => {
+    setDbError(null);
+    setFilterState(pageFilterByConn.get(filterKey) ?? "");
     setError(null);
     filterRef.current?.focus();
-  }, [connId, nav]);
+  }, [filterKey]);
 
   // ⌘F goes to the filter (list of databases, or tables of the open database),
   // with the text selected to rewrite it. The page is mounted only when
@@ -189,17 +183,7 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const enter = (name: string | null) => {
-    if (name === null) openedDbByConn.delete(connId);
-    else openedDbByConn.set(connId, name);
-    // Remembered per profile: only the profile's own database, the schemas
-    // of the others do not exist there (§3.3).
-    if (conn.profile.id !== null && conn.parent === null) rememberOpenedDb(conn.profile.id, name);
-    setOpened(name);
-    setFilterState(pageFilterByConn.get(pageFilterKey(connId, name)) ?? "");
-    setError(null);
-    filterRef.current?.focus();
-  };
+  const enter = (name: string | null) => useStore.getState().setOpenedDb(connId, name);
 
   /// Tabs open on that database (MySQL) or schema (PG, its tables).
   const inUse = (name: string): number =>
@@ -213,10 +197,7 @@ export default function ConnectionPage({ conn, onEditProfile, actions }: Props) 
     openDatabasePageOn(rootId, db).catch((error: unknown) => setDbError({ db, error }));
   };
   /// PG: back to the server's databases, on the profile's connection's page.
-  const backToDbs = () => {
-    pgDbEntered.delete(rootId);
-    useStore.getState().openConnPage(rootId, true);
-  };
+  const backToDbs = () => openDatabaseList(rootId);
   // Server's databases (PG): same query key as the tree.
   const dbs = useQuery({
     queryKey: ["databases", rootId],
