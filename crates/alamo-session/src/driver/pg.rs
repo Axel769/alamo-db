@@ -294,6 +294,7 @@ impl Connection for PgConn {
     fn own_session(&self) -> Option<OwnSession> {
         Some(OwnSession {
             server: None,
+            server_start: None,
             key: self.0.session_key()?,
         })
     }

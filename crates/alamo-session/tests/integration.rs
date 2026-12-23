@@ -8009,7 +8009,11 @@ fn stop_of(s: &ServerSessionOut, whole: bool) -> StopSession {
     StopSession {
         id: s.id,
         started: s.started.clone(),
+        user: s.user.clone(),
+        client: s.client.clone(),
         query: s.query.clone(),
+        seconds: s.seconds,
+        transaction: s.transaction_seconds.is_some(),
         whole,
         anyway: false,
     }
@@ -8127,6 +8131,44 @@ async fn stop_sessions_pg() {
     stop_refused(&limited, &admin, "SELECT pg_sleep(5)", "pg_signal_backend").await;
 }
 
+/// A session the user may not look into can still be closed, by who has the
+/// role for it.
+#[tokio::test]
+async fn stop_hidden_sessions_pg() {
+    let url = require_url!();
+    let admin = Session::connect(&url).await.expect("admin");
+    run_ok(
+        &admin,
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'alamo_signaller') THEN
+           CREATE ROLE alamo_signaller LOGIN PASSWORD 'alamo' IN ROLE pg_signal_backend;
+           CREATE ROLE alamo_hidden LOGIN PASSWORD 'alamo';
+         END IF; END $$",
+    )
+    .await;
+    let (_, rest) = url.split_once('@').expect("URL with credentials");
+    let victim = Session::connect(&format!("postgres://alamo_hidden:alamo@{rest}"))
+        .await
+        .expect("victim");
+    let limited = Session::connect(&format!("postgres://alamo_signaller:alamo@{rest}"))
+        .await
+        .expect("limited connection");
+    let id = victim.own_sessions()[0].key.id;
+    let find = |l: ServerSessionsOut| l.sessions.into_iter().find(|s| s.id == id);
+    let s = find(limited.server_sessions(&[], false).await.unwrap()).expect("in the list");
+    assert_eq!((s.state, &s.started), ("hidden", &None));
+    let out = limited.stop_server_session(&stop_of(&s, true), &[]).await;
+    assert_eq!(out.unwrap().outcome, "done");
+    let mut left = true;
+    for _ in 0..50 {
+        left = find(limited.server_sessions(&[], false).await.unwrap()).is_some();
+        if !left {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!left, "still connected");
+}
+
 /// `KILL` refused to who may see the sessions but not stop them; then with
 /// the procedures Amazon RDS has in its place.
 #[tokio::test]
@@ -8211,7 +8253,7 @@ async fn lock_queue(url: &str, alter_sql: &str, stuck_read: &str) -> Vec<(usize,
     }
     let list = me.server_sessions(&[], true).await.expect("sessions");
     let locks = list.locks.expect("locks asked for");
-    assert_eq!(locks.unread, None);
+    assert!(matches!(locks.unread, None | Some("not_kept")), "{locks:?}");
     let place = |id: u64| {
         queue
             .iter()
@@ -8289,6 +8331,55 @@ async fn lock_waits_mysql() {
          INSERT INTO alamo_locks VALUES (1, 1)",
     )
     .await;
+    // Who watches has PROCESS and nothing on performance_schema: MariaDB
+    // names who holds the row all the same, MySQL 8 says that it does not.
+    run_ok(
+        &admin,
+        "DROP USER IF EXISTS 'alamo_lock_watcher'@'%';
+         CREATE USER 'alamo_lock_watcher'@'%' IDENTIFIED BY 'alamo';
+         GRANT PROCESS ON *.* TO 'alamo_lock_watcher'@'%'",
+    )
+    .await;
+    let (_, rest) = url.split_once('@').expect("URL with credentials");
+    let server = rest.split_once('/').map_or(rest, |(s, _)| s);
+    let watcher = Session::connect(&format!("mysql://alamo_lock_watcher:alamo@{server}/"))
+        .await
+        .expect("limited connection");
+    let holder = Session::connect(&url).await.expect("holder");
+    let stuck = Session::connect(&url).await.expect("stuck");
+    run_ok(&holder, "BEGIN").await;
+    run_ok(&holder, "UPDATE alamo_locks SET v = 2 WHERE id = 1").await;
+    let (c, emit) = collector();
+    stuck
+        .execute(
+            "UPDATE alamo_locks SET v = 3 WHERE id = 1".into(),
+            FetchOptions::default(),
+            emit,
+        )
+        .expect("execute");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let locks = watcher
+        .server_sessions(&[], true)
+        .await
+        .unwrap()
+        .locks
+        .unwrap();
+    let stuck_id = stuck.own_sessions()[0].key.id;
+    let wait = locks.waits.iter().find(|w| w.waiting.id == stuck_id);
+    let wait = wait.expect("who waits for a row is there in any case");
+    let mariadb = admin
+        .server_version()
+        .is_some_and(|v| v.contains("MariaDB"));
+    if mariadb {
+        let holder_id = holder.own_sessions()[0].key.id;
+        assert_eq!(wait.blocking.as_ref().map(|b| b.id), Some(holder_id));
+    } else {
+        assert!(wait.blocking.is_none(), "{wait:?}");
+        assert_eq!(locks.unread, Some("performance_schema"));
+    }
+    run_ok(&holder, "ROLLBACK").await;
+    wait_done(&c).await;
+
     let pairs = lock_queue(
         &url,
         "ALTER TABLE alamo_locks ENGINE=InnoDB",

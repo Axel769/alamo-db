@@ -1,13 +1,13 @@
 //! Who waits for whose lock (§10.1): the row locks of InnoDB and the
 //! metadata locks of the server (a table being altered while in use).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use alamo_core::server_session::{LockWait, LockWaits, LocksUnread, SessionKey};
+use alamo_core::server_session::{LockWait, LockWaits, LocksUnread, SessionKey, LOCK_WAITS_CAP};
 use mysql_async::prelude::Queryable;
 use mysql_async::{Conn, Row};
 
-use crate::error::{rows_as, MyError};
+use crate::error::{row_as, rows_as, MyError};
 use crate::sessions::server_errno;
 
 /// `ER_SPECIFIC_ACCESS_DENIED_ERROR`, `ER_TABLEACCESS_DENIED_ERROR`.
@@ -16,24 +16,21 @@ const DENIED: [u16; 2] = [1227, 1142];
 const NO_TABLE: [u16; 2] = [1146, 1109];
 
 /// Where MySQL 8 tells the row lock waits, and where MariaDB and MySQL 5.7
-/// do. Waiting id, blocking id, table, index, mode. Limited: on one row each
-/// session waits for all those before it, a thousand make half a million.
+/// do. Waiting id, blocking id, table, index.
 const ROW_WAITS: &str = "SELECT r.PROCESSLIST_ID, b.PROCESSLIST_ID,
-        CONCAT(l.OBJECT_SCHEMA, '.', l.OBJECT_NAME), l.INDEX_NAME, l.LOCK_MODE
+        CONCAT(l.OBJECT_SCHEMA, '.', l.OBJECT_NAME), l.INDEX_NAME
      FROM performance_schema.data_lock_waits w
      JOIN performance_schema.threads r ON r.THREAD_ID = w.REQUESTING_THREAD_ID
      LEFT JOIN performance_schema.threads b ON b.THREAD_ID = w.BLOCKING_THREAD_ID
      LEFT JOIN performance_schema.data_locks l
           ON l.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID AND l.ENGINE = w.ENGINE
-     WHERE r.PROCESSLIST_ID IS NOT NULL
-     LIMIT 20000";
+     WHERE r.PROCESSLIST_ID IS NOT NULL";
 const ROW_WAITS_BEFORE_8: &str = "SELECT r.trx_mysql_thread_id, NULLIF(b.trx_mysql_thread_id, 0),
-        REPLACE(l.lock_table, '`', ''), l.lock_index, l.lock_mode
+        REPLACE(l.lock_table, '`', ''), l.lock_index
      FROM information_schema.INNODB_LOCK_WAITS w
      JOIN information_schema.INNODB_TRX r ON r.trx_id = w.requesting_trx_id
      LEFT JOIN information_schema.INNODB_TRX b ON b.trx_id = w.blocking_trx_id
-     LEFT JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id
-     LIMIT 20000";
+     LEFT JOIN information_schema.INNODB_LOCKS l ON l.lock_id = w.requested_lock_id";
 
 /// Every metadata lock on the objects somebody waits for.
 const METADATA: &str = "SELECT t.PROCESSLIST_ID, m.LOCK_STATUS = 'PENDING', m.LOCK_TYPE,
@@ -47,17 +44,15 @@ const METADATA: &str = "SELECT t.PROCESSLIST_ID, m.LOCK_STATUS = 'PENDING', m.LO
      JOIN performance_schema.threads t ON t.THREAD_ID = m.OWNER_THREAD_ID
      WHERE m.LOCK_STATUS IN ('PENDING', 'GRANTED')";
 
-/// The sessions that say they wait for a lock.
-const WAITING: &str = "SELECT ID FROM information_schema.PROCESSLIST
-     WHERE STATE LIKE 'Waiting for % lock' AND COMMAND <> 'Daemon'";
+/// The sessions that say they wait for one, whoever has it: of a row (those
+/// are "updating" like any other for `PROCESSLIST`), and of the rest.
+const WAITING_ROW: &str =
+    "SELECT trx_mysql_thread_id FROM information_schema.INNODB_TRX WHERE trx_state = 'LOCK WAIT'";
+const WAITING_OTHER: &str = "SELECT ID FROM information_schema.PROCESSLIST
+     WHERE COMMAND <> 'Daemon'
+       AND (STATE LIKE 'Waiting for % lock' OR STATE IN ('Waiting for table flush', 'User lock'))";
 
-type RowWait = (
-    u64,
-    Option<u64>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+type RowWait = (u64, Option<u64>, Option<String>, Option<String>);
 type MetadataRow = (
     Option<u64>,
     bool,
@@ -68,54 +63,96 @@ type MetadataRow = (
 );
 
 pub async fn lock_waits(conn: &mut Conn) -> Result<LockWaits, MyError> {
-    let mut unread = None;
-    let rows = match read::<RowWait>(conn, ROW_WAITS).await? {
+    // One more than the cap, to know that there were more.
+    let limit = format!(" LIMIT {}", LOCK_WAITS_CAP + 1);
+    let mut denied = None;
+    // Who may not read `performance_schema` is denied also the tables it does
+    // not have: only the old ones tell which server this is.
+    let mut rows = match read::<RowWait>(conn, &format!("{ROW_WAITS}{limit}")).await? {
         Read::Rows(rows) => rows,
-        Read::Denied => {
-            unread = Some(LocksUnread::PerformanceSchema);
-            Vec::new()
-        }
-        Read::NoTable => match read(conn, ROW_WAITS_BEFORE_8).await? {
+        first => match read(conn, &format!("{ROW_WAITS_BEFORE_8}{limit}")).await? {
             Read::Rows(rows) => rows,
             Read::Denied => {
-                unread = Some(LocksUnread::Process);
+                denied = Some(LocksUnread::Process);
                 Vec::new()
             }
-            Read::NoTable => Vec::new(),
+            Read::NoTable => {
+                if matches!(first, Read::Denied) {
+                    denied = Some(LocksUnread::PerformanceSchema);
+                }
+                Vec::new()
+            }
         },
     };
+    let cut = rows.len() > LOCK_WAITS_CAP;
+    rows.truncate(LOCK_WAITS_CAP);
     let mut waits: Vec<LockWait> = rows
         .into_iter()
-        .map(|(waiting, blocking, table, index, mode)| LockWait {
+        .map(|(waiting, blocking, table, index)| LockWait {
             waiting: key(waiting),
             blocking: blocking.map(key),
             object: table.map(|t| match index {
                 Some(i) => format!("{t} ({i})"),
                 None => t,
             }),
-            mode,
         })
         .collect();
     match read::<MetadataRow>(conn, METADATA).await? {
         Read::Rows(rows) => waits.extend(metadata_waits(&rows)),
-        Read::Denied => unread = unread.or(Some(LocksUnread::PerformanceSchema)),
+        Read::Denied => denied = denied.or(Some(LocksUnread::PerformanceSchema)),
         Read::NoTable => {}
     }
-    // Waiting, but for whom the server does not say: MariaDB with its
-    // performance_schema off, the default.
-    if let Read::Rows(ids) = read::<(u64,)>(conn, WAITING).await? {
+    let unnamed = add_unnamed(conn, &mut waits).await?;
+    let unread = match unnamed {
+        Unnamed::None => None,
+        Unnamed::Some if !performance_schema_on(conn).await? => Some(LocksUnread::NotKept),
+        Unnamed::Some => denied,
+        Unnamed::Unknown => Some(LocksUnread::Process),
+    };
+    Ok(LockWaits { waits, cut, unread })
+}
+
+/// Sessions that wait for somebody the queries did not name.
+enum Unnamed {
+    None,
+    Some,
+    /// Without `PROCESS` the server does not say who waits for a row.
+    Unknown,
+}
+
+async fn add_unnamed(conn: &mut Conn, waits: &mut Vec<LockWait>) -> Result<Unnamed, MyError> {
+    let named: HashSet<u64> = waits.iter().map(|w| w.waiting.id).collect();
+    let mut unnamed = Unnamed::None;
+    let mut add = |ids: Vec<(u64,)>| {
         for (id,) in ids {
-            if !waits.iter().any(|w| w.waiting.id == id) {
+            if !named.contains(&id) {
                 waits.push(LockWait {
                     waiting: key(id),
                     blocking: None,
                     object: None,
-                    mode: None,
                 });
+                unnamed = Unnamed::Some;
             }
         }
+    };
+    if let Read::Rows(ids) = read(conn, WAITING_OTHER).await? {
+        add(ids);
     }
-    Ok(LockWaits { waits, unread })
+    match read(conn, WAITING_ROW).await? {
+        Read::Rows(ids) => add(ids),
+        _ => unnamed = Unnamed::Unknown,
+    }
+    Ok(unnamed)
+}
+
+async fn performance_schema_on(conn: &mut Conn) -> Result<bool, MyError> {
+    let on = conn
+        .query_first::<Row, _>("SELECT @@performance_schema")
+        .await
+        .map_err(MyError::from)?
+        .map(row_as::<(i64,)>)
+        .transpose()?;
+    Ok(on.is_some_and(|(on,)| on != 0))
 }
 
 fn key(id: u64) -> SessionKey {
@@ -171,19 +208,20 @@ fn metadata_waits(rows: &[MetadataRow]) -> Vec<LockWait> {
                 if b.0 == w.0 || !stops {
                     continue;
                 }
-                let wait = LockWait {
+                waits.push(LockWait {
                     waiting: key(waiting),
                     blocking: b.0.map(key),
                     object: Some(object.clone()),
-                    mode: Some(w.2.clone()),
-                };
-                if !waits.contains(&wait) {
-                    waits.push(wait);
-                }
+                });
             }
         }
     }
-    waits.sort_by_key(|w| (w.waiting.id, w.blocking.as_ref().map(|b| b.id)));
+    waits.sort_by_key(|w| {
+        let blocking = w.blocking.as_ref().map(|b| b.id);
+        (w.waiting.id, blocking, w.object.clone())
+    });
+    // Two locks of one session on the same object are one reason to wait.
+    waits.dedup();
     waits
 }
 
@@ -221,10 +259,25 @@ fn excludes(held: &str, asked: &str) -> bool {
             "EXCLUSIVE",
         ],
         "SHARED_NO_READ_WRITE" => return !matches!(held, "SHARED" | "SHARED_HIGH_PRIO"),
+        // MariaDB's: the changes to tables go together, only a backup and the
+        // global read lock stop them.
+        _ if backup_change(asked) => return !backup_change(held),
         // EXCLUSIVE, or a kind this version does not know.
         _ => return true,
     };
     against.contains(&held)
+}
+
+fn backup_change(kind: &str) -> bool {
+    matches!(
+        kind,
+        "BACKUP_DML"
+            | "BACKUP_TRANS_DML"
+            | "BACKUP_SYS_DML"
+            | "BACKUP_DDL"
+            | "BACKUP_ALTER_COPY"
+            | "BACKUP_COMMIT"
+    )
 }
 
 /// `first`, still waiting, is served before `asked`.
@@ -236,6 +289,8 @@ fn goes_first(first: &str, asked: &str) -> bool {
             "SHARED_READ" | "SHARED_WRITE" | "SHARED_WRITE_LOW_PRIO" | "SHARED_READ_ONLY"
         ),
         "SHARED_NO_WRITE" => matches!(asked, "SHARED_WRITE" | "SHARED_WRITE_LOW_PRIO"),
+        // A global read lock or a backup, before new changes.
+        "SHARED" => asked == "INTENTION_EXCLUSIVE",
         "SHARED_READ_ONLY" => asked == "SHARED_WRITE_LOW_PRIO",
         "SHARED_WRITE" => asked == "SHARED_READ_ONLY",
         _ => false,
@@ -290,5 +345,11 @@ mod tests {
     fn global_read_lock_stops_the_writers() {
         assert!(excludes("SHARED", "INTENTION_EXCLUSIVE"));
         assert!(!excludes("INTENTION_EXCLUSIVE", "INTENTION_EXCLUSIVE"));
+        // Also while it still waits: the new writers queue behind it.
+        assert!(goes_first("SHARED", "INTENTION_EXCLUSIVE"));
+        // MariaDB's own names for the same.
+        assert!(excludes("BACKUP_FTWRL2", "BACKUP_DML"));
+        assert!(!excludes("BACKUP_TRANS_DML", "BACKUP_DML"));
+        assert!(excludes("BACKUP_DML", "BACKUP_FTWRL1"));
     }
 }

@@ -36,11 +36,12 @@ type ProcessRow = (
 
 pub async fn sessions(conn: &mut Conn) -> Result<ServerSessions, MyError> {
     let transactions = transactions(conn).await?;
-    // MySQL itself stops the column at 65,535 bytes, without saying so.
+    // MySQL itself stops the column at 65,535 bytes, or at the last whole
+    // character before, without saying so.
     let rows: Vec<ProcessRow> = conn
         .query::<Row, _>(format!(
             "SELECT ID, USER, HOST, DB, COMMAND, TIME, STATE, LEFT(INFO, {QUERY_CAP}),
-                    CHAR_LENGTH(INFO) > {QUERY_CAP} OR LENGTH(INFO) >= 65535
+                    CHAR_LENGTH(INFO) > {QUERY_CAP} OR LENGTH(INFO) >= 65532
              FROM information_schema.PROCESSLIST
              WHERE ID <> CONNECTION_ID()
              ORDER BY ID"

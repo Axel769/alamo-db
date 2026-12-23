@@ -53,14 +53,15 @@ export type LockRow = {
   depth: number;
   /// What it waits for; empty = it holds up the others.
   waits: LockWaitOut[];
-  /// How many wait because of it, also through others.
+  /// Of one that waits for nobody: how many wait because of it, also through
+  /// others.
   holds: number;
 };
 
 /// The queues, each under the session that starts it: who holds up the most
 /// first, then those behind it. One that waits for several is shown once,
-/// under the last of them to go. Those of whom the server does not say the
-/// blocker go last.
+/// under the last of them to go. Then those that wait for somebody the
+/// server does not name.
 export function lockRows(sessions: ServerSessionOut[], waits: LockWaitOut[]): LockRow[] {
   const byKey = new Map(sessions.map((s) => [sessionKey(s), s]));
   const waitsOf = new Map<string, LockWaitOut[]>();
@@ -68,9 +69,9 @@ export function lockRows(sessions: ServerSessionOut[], waits: LockWaitOut[]): Lo
   for (const w of waits) {
     const k = sessionKey(w.waiting);
     if (!byKey.has(k)) continue;
-    waitsOf.set(k, [...(waitsOf.get(k) ?? []), w]);
+    push(waitsOf, k, w);
     const b = w.blocking && sessionKey(w.blocking);
-    if (b && byKey.has(b)) heldBy.set(b, [...(heldBy.get(b) ?? []), k]);
+    if (b && byKey.has(b)) push(heldBy, b, k);
   }
   const blockers = (k: string) =>
     (waitsOf.get(k) ?? []).flatMap((w) => (w.blocking && byKey.has(sessionKey(w.blocking)) ? [sessionKey(w.blocking)] : []));
@@ -108,16 +109,41 @@ export function lockRows(sessions: ServerSessionOut[], waits: LockWaitOut[]): Lo
     if (shown.has(k)) return;
     shown.add(k);
     const depth = depths.get(k)!;
-    rows.push({ s: byKey.get(k)!, depth, waits: waitsOf.get(k) ?? [], holds: holds(k) });
+    rows.push({ s: byKey.get(k)!, depth, waits: waitsOf.get(k) ?? [], holds: held.get(k) ?? 0 });
     for (const next of [...new Set(heldBy.get(k) ?? [])].sort((a, b) => depths.get(a)! - depths.get(b)!)) {
       if (depths.get(next) === depth + 1) add(next);
     }
   };
-  const first = keys.filter((k) => depths.get(k) === 0).sort((a, b) => holds(b) - holds(a) || byKey.get(a)!.id - byKey.get(b)!.id);
-  first.forEach(add);
-  // Only those of a circle are left.
-  keys.forEach(add);
+  const first = keys.filter((k) => depths.get(k) === 0);
+  const held = new Map(first.map((k) => [k, holds(k)]));
+  const waiting = (k: string) => Number(waitsOf.has(k));
+  first
+    .sort((a, b) => waiting(a) - waiting(b) || held.get(b)! - held.get(a)! || byKey.get(a)!.id - byKey.get(b)!.id)
+    .forEach(add);
   return rows;
+}
+
+function push<T>(map: Map<string, T[]>, key: string, item: T): void {
+  const list = map.get(key);
+  if (list) list.push(item);
+  else map.set(key, [item]);
+}
+
+/// The rows with every word of `filter`, each with those it waits for: alone
+/// it would not say why it waits.
+export function filterLockRows(rows: LockRow[], filter: string): LockRow[] {
+  const keep = new Set<number>();
+  rows.forEach((row, i) => {
+    if (!matches(row.s, filter, lockLabel(row))) return;
+    keep.add(i);
+    for (let up = i, depth = row.depth; depth > 0 && up-- > 0; ) {
+      if (rows[up].depth === depth - 1) {
+        keep.add(up);
+        depth--;
+      }
+    }
+  });
+  return rows.filter((_, i) => keep.has(i));
 }
 
 /// "waits for 48, 49 · shop.t", or how many it holds up.
@@ -131,8 +157,8 @@ export function lockLabel(row: LockRow): string {
 }
 
 /// Every word of `filter` in what the row shows.
-export function matches(s: ServerSessionOut, filter: string): boolean {
-  const text = [s.id, s.user, s.client, s.program, s.database, stateLabel(s), s.detail, s.query].join(" ").toLowerCase();
+export function matches(s: ServerSessionOut, filter: string, more = ""): boolean {
+  const text = [more, s.id, s.user, s.client, s.program, s.database, stateLabel(s), s.detail, s.query].join(" ").toLowerCase();
   return filter
     .toLowerCase()
     .split(/\s+/)

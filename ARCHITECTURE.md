@@ -2023,8 +2023,10 @@ per profile's connection, placed before its databases: it belongs to none of the
   them all, and says it: `SHOW GRANTS` would have to be parsed, roles included.
 - **PostgreSQL**: `pg_stat_activity`. Without `pg_read_all_stats` the others are listed, not
   what they do.
-- **Alamo's own connections are marked**, those of every profile open in this app: by server
-  and id on MySQL, by process id and start time on PostgreSQL, where ids are used again.
+- **Alamo's own connections are marked**, those of every profile open in this app: by server,
+  its start and id on MySQL, by process id and start time on PostgreSQL, where ids are used again.
+- **Texts are read as bytes on PostgreSQL**: `pg_stat_activity` gives those of every database in
+  the encoding of each, unconverted. What is not UTF-8 is shown as `U+FFFD`.
 - The query text is cut at 60,000 characters, before that by the server itself (64 KB on
   MySQL, `track_activity_query_size` on PostgreSQL, 1 KB by default): the tab says when it is.
 
@@ -2040,8 +2042,10 @@ privilege would do the same with a `KILL` in the editor, seeing less.
   pressed without reading stops nothing.
 - **Read again right before acting.** A query is stopped only while it is the one confirmed; if
   the session went on to something else nothing is stopped, and the dialog shows what it does
-  now. Closing a connection may be confirmed whatever it runs by then: a busy one would change
-  under every question. Between the reading and the `KILL` a few milliseconds remain: MySQL has
+  now. The same text run again is told by how long it has been going on (to about two seconds:
+  MySQL gives no better). Nor is a connection closed with a transaction the user was not told of.
+  Closing a connection may be confirmed whatever it runs by then: a busy one would change under
+  every question. Between the reading and the `KILL` a few milliseconds remain: MySQL has
   no `KILL` that names the query.
 - **A read-only profile only watches**, in the backend too: closing a connection undoes the work
   of others. The processes of the server have no buttons.
@@ -2059,12 +2063,15 @@ one it waits for, with whoever starts the queue on top. Read only when that view
   applies the server's compatibility rules (`locks.rs`), also between two that both wait: new
   reads queue behind an `ALTER TABLE` that has not started yet, and it is the one to stop.
 - **MariaDB and MySQL 5.7**: the row locks from `information_schema.INNODB_LOCK_WAITS`. Who holds
-  a table is known only with `performance_schema` on, by default off in MariaDB: those sessions
-  are listed as waiting for somebody the server does not name, and the tab says so.
+  a table is known only with `performance_schema` on, by default off in MariaDB.
+- **Nobody who waits is left out**: whoever is in `LOCK WAIT` in `INNODB_TRX`, or says so in
+  `PROCESSLIST`, is listed even if the server does not name the holder, for a missing permission
+  or because `performance_schema` is off (on RDS it can be). The tab says which of the two.
 - **PostgreSQL**: `pg_blocking_pids`, which knows its own rules. A wait for a row is a wait for a
   transaction: the table is named only where the server lets it be known.
 - On one row every session waits for all those before it: a session with several blockers is
-  shown once, under the last of them to go, and at most 20,000 pairs are read.
+  shown once, under the last of them to go. At most 20,000 pairs are read, and the tab says when
+  there were more: a thousand sessions on one row make half a million.
 
 ---
 

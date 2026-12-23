@@ -17,6 +17,7 @@ import {
   isBusy,
   lockLabel,
   LockRow,
+  filterLockRows,
   lockRows,
   matches,
   sessionKey,
@@ -56,13 +57,19 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
   const all = useMemo(() => sortSessions(q.data?.sessions ?? []), [q.data]);
   const filter = view.filter.trim();
   const rows = useMemo<Row[]>(() => {
-    const list: Row[] = locks
-      ? lockRows(all, q.data?.locks?.waits ?? [])
-      : all.filter((s) => view.show === "all" || isBusy(s)).map((s) => ({ s }));
-    return filter === "" ? list : list.filter((x) => matches(x.s, filter));
+    if (locks) {
+      const list = lockRows(all, q.data?.locks?.waits ?? []);
+      return filter === "" ? list : filterLockRows(list, filter);
+    }
+    return all
+      .filter((s) => (view.show === "all" || isBusy(s)) && (filter === "" || matches(s, filter)))
+      .map((s) => ({ s }));
   }, [all, locks, q.data, view.show, filter]);
   const selected = all.find((s) => sessionKey(s) === view.selected);
   const list = useRef<HTMLDivElement>(null);
+  // Only part of the rows is in the page: a screen reader is told which one
+  // each is, and of how many.
+  const place = useMemo(() => new Map(rows.map((x, i) => [x, i])), [rows]);
 
   const move = (e: KeyboardEvent) => {
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
@@ -152,8 +159,10 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
         />
       )}
       {q.data ? (
-        <div className={"sessions-list" + (locks ? " locks" : "")} role="grid" aria-label={t("Sessions")} tabIndex={0} ref={list} onKeyDown={move}>
-          <div className="session-head" role="row">
+        <div className={"sessions-list" + (locks ? " locks" : "")} role="grid" aria-label={t("Sessions")} tabIndex={0} ref={list} onKeyDown={move}
+          aria-rowcount={rows.length + 1}
+          aria-activedescendant={selected && rowId(selected)}>
+          <div className="session-head" role="row" aria-rowindex={1}>
             <span role="columnheader">{t("ID")}</span>
             <span role="columnheader">{t("User")}</span>
             <span role="columnheader">{t("From")}</span>
@@ -171,6 +180,7 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
               <SessionRow
                 key={sessionKey(x.s)}
                 row={x}
+                index={place.get(x)! + 2}
                 selected={sessionKey(x.s) === view.selected}
                 onSelect={() => setView({ selected: sessionKey(x.s) })}
               />
@@ -178,18 +188,22 @@ export default function SessionsTab({ tab }: { tab: TabUi }) {
           />
           {rows.length === 0 && (
             <div className="hint">
-              {all.length === 0
-                ? t("No other session on the server.")
-                : locks && filter === ""
-                  ? t("Nobody is waiting for a lock.")
-                  : t("no results")}
+              {q.data.sessions.length === 0
+                ? q.data.seen === "all"
+                  ? t("No other session on the server.")
+                  : t("No other session of your user.")
+                : !locks || filter !== ""
+                  ? t("no results")
+                  : q.data.locks?.unread === null && q.data.seen === "all"
+                    ? t("Nobody is waiting for a lock.")
+                    : t("None of those you can see is waiting for a lock.")}
             </div>
           )}
         </div>
       ) : (
         !q.isError && <div className="hint">{t("loading…")}</div>
       )}
-      {q.data && view.selected !== null && <SessionPanel s={selected} connId={connId} dialect={profile?.dialect ?? ""} readOnly={profile?.read_only ?? false} />}
+      {q.data && view.selected !== null && <SessionPanel s={selected} readAt={q.dataUpdatedAt} connId={connId} dialect={profile?.dialect ?? ""} readOnly={profile?.read_only ?? false} />}
     </div>
   );
 }
@@ -213,7 +227,12 @@ function LocksNote({ locks }: { locks: LocksOut }) {
     locks.unread === "performance_schema" &&
       t("Some locks are missing: to read them all your user needs the SELECT permission on performance_schema."),
     locks.unread === "process" && t("The locks on the rows are missing: to read them your user needs the PROCESS privilege."),
-    locks.waits.some((w) => w.blocking === null) &&
+    locks.unread === "not_kept" &&
+      t("The server keeps no record of who holds some of these locks (performance_schema is off): look among the open transactions, in “Busy”."),
+    locks.cut && t("Too many sessions are waiting to read every wait: the queues are not complete."),
+    locks.unread === null &&
+      !locks.cut &&
+      locks.waits.some((w) => w.blocking === null) &&
       t("Of some sessions the server does not say whom they wait for: look among the open transactions, in “Busy”."),
   ].filter(Boolean);
   return notes.map((n) => (
@@ -229,7 +248,19 @@ const oneLine = (sql: string) => sql.slice(0, 300).replace(/\s+/g, " ").trim();
 /// A row of the list; with the locks, its place in the queue too.
 type Row = { s: ServerSessionOut } | LockRow;
 
-function SessionRow({ row, selected, onSelect }: { row: Row; selected: boolean; onSelect: () => void }) {
+const rowId = (s: ServerSessionOut) => `session-${s.id}`;
+
+function SessionRow({
+  row,
+  index,
+  selected,
+  onSelect,
+}: {
+  row: Row;
+  index: number;
+  selected: boolean;
+  onSelect: () => void;
+}) {
   const s = row.s;
   const lock = "depth" in row ? row : null;
   const live = s.state === "active";
@@ -237,10 +268,12 @@ function SessionRow({ row, selected, onSelect }: { row: Row; selected: boolean; 
     <div
       className={`session-row ${s.state}` + (selected ? " sel" : "")}
       role="row"
+      id={rowId(s)}
+      aria-rowindex={index}
       aria-selected={selected}
       onClick={onSelect}
     >
-      <span role="gridcell" className="num" style={lock ? { paddingLeft: 8 + Math.min(lock.depth, 6) * 14 } : undefined}>
+      <span role="gridcell" className="num" style={lock ? { paddingLeft: 8 + Math.min(lock.depth, 3) * 8 } : undefined}>
         {lock && lock.depth > 0 && <span className="lock-branch">└ </span>}
         {s.id}
       </span>
@@ -279,11 +312,14 @@ const OwnTag = () => (
 /// The selected session, with its whole query and what can be done with it.
 function SessionPanel({
   s,
+  readAt,
   connId,
   dialect,
   readOnly,
 }: {
   s: ServerSessionOut | undefined;
+  /// When `s` was read.
+  readAt: number;
   connId: number;
   dialect: string;
   readOnly: boolean;
@@ -332,14 +368,14 @@ function SessionPanel({
             <button
               className="btn small"
               disabled={blocked !== null || s.state !== "active"}
-              onClick={() => askStopSession({ connId, session: s, whole: false })}
+              onClick={() => askStopSession({ connId, session: s, readAt, whole: false })}
             >
               <IconStop /> {t("Stop the query")}
             </button>
             <button
               className="btn small danger"
               disabled={blocked !== null}
-              onClick={() => askStopSession({ connId, session: s, whole: true })}
+              onClick={() => askStopSession({ connId, session: s, readAt, whole: true })}
             >
               {t("Close the connection")}
             </button>

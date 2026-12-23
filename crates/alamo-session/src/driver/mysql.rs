@@ -12,7 +12,7 @@ use alamo_core::schema_info::{
     ColumnInfo, ConnectionBudget, ForeignKey, ProgramInfo, RelationInfo, SchemaInfo, SchemaStats,
     SourceColumn, TriggerInfo,
 };
-use alamo_core::server_session::{LockWaits, OwnSession, ServerSessions, SessionKey};
+use alamo_core::server_session::{same_start, LockWaits, OwnSession, ServerSessions, SessionKey};
 use alamo_core::stream::{FetchOptions, StreamControl, StreamEvent, StreamOutcome};
 use alamo_core::tls::{CertSummary, TlsInfo, TlsMode, TlsOptions};
 use alamo_core::NetOptions;
@@ -144,10 +144,7 @@ struct MyConn {
 /// tolerance for latency). After a restart the ids start over and the old
 /// one may belong to another live connection of the same user.
 fn killable(fresh: &ServerConnId, old: &ServerConnId) -> bool {
-    const SAME_START_TOLERANCE_SECS: i64 = 5;
-    fresh.id != old.id
-        && fresh.server == old.server
-        && (fresh.start - old.start).abs() <= SAME_START_TOLERANCE_SECS
+    fresh.id != old.id && fresh.server == old.server && same_start(fresh.start, old.start)
 }
 
 struct MyCancel {
@@ -400,6 +397,7 @@ impl Connection for MyConn {
         let me = self.server_conn.as_ref()?;
         Some(OwnSession {
             server: Some(me.server.clone()),
+            server_start: Some(me.start),
             key: SessionKey {
                 id: u64::from(me.id),
                 started: None,

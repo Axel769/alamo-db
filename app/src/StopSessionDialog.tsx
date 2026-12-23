@@ -18,6 +18,7 @@ import { connById, useStore } from "./store";
 type StopAsk = {
   connId: number;
   session: ServerSessionOut;
+  readAt: number;
   /// The whole connection, not only what it runs.
   whole: boolean;
 };
@@ -34,23 +35,34 @@ export default function StopSessionDialog() {
   return ask ? <Body key={seq} ask={ask} /> : null;
 }
 
-function Body({ ask: { connId, session, whole } }: { ask: StopAsk }) {
+function Body({ ask: { connId, session, readAt, whole } }: { ask: StopAsk }) {
   const profile = useStore((s) => connById(s, connId)?.profile ?? null);
   const client = useQueryClient();
   /// The session as last read: what is shown is what is confirmed.
-  const [s, setS] = useState(session);
+  const [{ s, at }, setRead] = useState({ s: session, at: readAt });
   const [phase, setPhase] = useState<"confirm" | "running" | "over">("confirm");
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<ErrorOut | null>(null);
+  /// The dialog shows something new: for a moment the button does nothing, or
+  /// the second half of a double click would confirm it unread.
+  const [settling, setSettling] = useState(false);
+  useEffect(() => {
+    if (!settling) return;
+    const timer = window.setTimeout(() => setSettling(false), 800);
+    return () => window.clearTimeout(timer);
+  }, [settling]);
   // On the harmless button: Enter, pressed without reading, closes nothing.
   const cancel = useRef<HTMLButtonElement>(null);
   const [from] = useState(() => document.activeElement);
   useEffect(() => {
-    cancel.current?.focus();
     return () => {
       if (from instanceof HTMLElement) from.focus();
     };
   }, [from]);
+  // Again after each answer: the buttons lose the focus while it runs.
+  useEffect(() => {
+    if (phase !== "running") cancel.current?.focus();
+  }, [phase]);
 
   const close = () => {
     if (phase !== "running") useStop.setState({ ask: null });
@@ -63,7 +75,11 @@ function Body({ ask: { connId, session, whole } }: { ask: StopAsk }) {
       const out = await ipc.stopServerSession(connId, {
         id: s.id,
         started: s.started,
+        user: s.user,
+        client: s.client,
         query: s.query,
+        seconds: s.seconds === null ? null : s.seconds + Math.floor((Date.now() - at) / 1000),
+        transaction: s.transaction_seconds !== null,
         whole,
         // Asked again with the new query in sight: a busy connection would
         // change under every question.
@@ -72,9 +88,11 @@ function Body({ ask: { connId, session, whole } }: { ask: StopAsk }) {
       reread();
       if (out.outcome === "done") {
         useStop.setState({ ask: null });
+        // The server only passes the word on: it may take it a moment to end.
+        window.setTimeout(reread, 1000);
         return;
       }
-      if (out.now) setS(out.now);
+      if (out.now) setRead({ s: out.now, at: Date.now() });
       if (out.outcome === "gone") {
         setNote(t("This connection has already ended: there is nothing to close."));
         setPhase("over");
@@ -83,6 +101,7 @@ function Body({ ask: { connId, session, whole } }: { ask: StopAsk }) {
         setPhase("over");
       } else {
         setNote(t("Nothing was stopped: meanwhile it went on to something else. This is what it does now."));
+        setSettling(true);
         setPhase("confirm");
       }
     } catch (e) {
@@ -161,7 +180,7 @@ function Body({ ask: { connId, session, whole } }: { ask: StopAsk }) {
               {phase === "over" ? t("Close") : t("Cancel")}
             </button>
             {phase !== "over" && (
-              <button className="btn danger solid" disabled={phase === "running"} onClick={() => void run()}>
+              <button className="btn danger solid" disabled={phase === "running" || settling} onClick={() => void run()}>
                 {phase === "running"
                   ? t("Stopping…")
                   : whole

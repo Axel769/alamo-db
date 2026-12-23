@@ -2,8 +2,9 @@
 
 use alamo_core::server_session::{
     LockWait, LockWaits, ServerSession, ServerSessions, SessionKey, SessionState, SessionsSeen,
-    QUERY_CAP,
+    LOCK_WAITS_CAP, QUERY_CAP,
 };
+use tokio_postgres::types::FromSql;
 use tokio_postgres::{Client, Row};
 
 use crate::error::PgError;
@@ -21,25 +22,29 @@ pub async fn sessions(client: &Client) -> Result<ServerSessions, PgError> {
         .await
         .map_err(PgError::from)?
         .get(0);
+    // As bytes, and cut as bytes: they are in the encoding of the database of
+    // each session, which nobody converts to that of this one. Read as text,
+    // one accent typed elsewhere would lose the whole list.
     let sql = format!(
-        "SELECT pid, {STARTED_SQL}, usename::text,
-                coalesce(client_hostname, host(client_addr)), application_name,
-                datname::text, backend_type, state,
+        "SELECT pid, {STARTED_SQL}, textsend(usename::text),
+                textsend(coalesce(client_hostname, host(client_addr))),
+                textsend(application_name), textsend(datname::text), backend_type, state,
                 CASE WHEN wait_event_type NOT IN ('Client', 'Activity')
                      THEN wait_event_type || ': ' || wait_event END,
                 extract(epoch FROM clock_timestamp()
                         - CASE WHEN state = 'active' THEN query_start ELSE state_change END)::int8,
                 extract(epoch FROM clock_timestamp() - xact_start)::int8,
-                left(query, {QUERY_CAP}),
-                char_length(query) > {QUERY_CAP} OR octet_length(query)
-                    >= pg_size_bytes(current_setting('track_activity_query_size')) - 1
+                substring(textsend(query) FOR {QUERY_CAP}),
+                octet_length(query) > least({QUERY_CAP},
+                    (SELECT setting::int - 5 FROM pg_catalog.pg_settings
+                     WHERE name = 'track_activity_query_size'))
          FROM pg_catalog.pg_stat_activity
          WHERE pid <> pg_catalog.pg_backend_pid()
          ORDER BY pid"
     );
     let rows = client.query(&sql, &[]).await.map_err(PgError::from)?;
     Ok(ServerSessions {
-        sessions: rows.iter().map(session).collect(),
+        sessions: rows.iter().map(session).collect::<Result<_, _>>()?,
         seen: if sees_all {
             SessionsSeen::All
         } else {
@@ -50,7 +55,8 @@ pub async fn sessions(client: &Client) -> Result<ServerSessions, PgError> {
 
 /// Stops what session `key` runs, or with `whole` closes its connection.
 /// `false` = it no longer exists: the start time is checked in the same
-/// statement, a process id is used again.
+/// statement, a process id is used again. Of a session the user may not look
+/// into the server hides the start time too: there both are NULL.
 pub async fn stop_session(client: &Client, key: &SessionKey, whole: bool) -> Result<bool, PgError> {
     let stop = if whole {
         "pg_terminate_backend"
@@ -64,103 +70,127 @@ pub async fn stop_session(client: &Client, key: &SessionKey, whole: bool) -> Res
         .query_opt(
             &format!(
                 "SELECT pg_catalog.{stop}(pid) FROM pg_catalog.pg_stat_activity
-                 WHERE pid = $1 AND {STARTED_SQL} = $2"
+                 WHERE pid = $1 AND {STARTED_SQL} IS NOT DISTINCT FROM $2"
             ),
             &[&pid, &key.started],
         )
         .await
         .map_err(PgError::from)?;
-    Ok(row.is_some_and(|r| r.get(0)))
+    row.map_or(Ok(false), |r| column(&r, 0))
 }
 
 /// Who waits for whose lock. A wait for a row is a wait for the transaction
 /// that changed it: the table is then known only from the lock on the row the
 /// first in line holds.
 pub async fn lock_waits(client: &Client) -> Result<LockWaits, PgError> {
+    // Of each session its first blockers, those that hold the lock before
+    // those that only come first: over the cap nobody disappears.
     let sql = format!(
-        "SELECT w.pid, w.started, b.pid, b.started, l.object, l.mode
-         FROM (SELECT DISTINCT pid FROM pg_catalog.pg_locks WHERE NOT granted) p
+        "SELECT p.pid, w.started, b.pid, b.started, l.object, p.cut
+         FROM (SELECT pid, blockers[1:most] AS blockers, cardinality(blockers) > most AS cut
+               FROM (SELECT pid, pg_catalog.pg_blocking_pids(pid) AS blockers,
+                            greatest(1, {LOCK_WAITS_CAP} / count(*) OVER ())::int AS most
+                     FROM (SELECT DISTINCT pid FROM pg_catalog.pg_locks WHERE NOT granted) q) q) p
          JOIN (SELECT pid, {STARTED_SQL} AS started FROM pg_catalog.pg_stat_activity) w
               ON w.pid = p.pid
-         CROSS JOIN LATERAL
-              (SELECT DISTINCT unnest(pg_catalog.pg_blocking_pids(p.pid)) AS pid) x
+         CROSS JOIN LATERAL (SELECT DISTINCT unnest(p.blockers) AS pid) x
          LEFT JOIN (SELECT pid, {STARTED_SQL} AS started FROM pg_catalog.pg_stat_activity) b
               ON b.pid = x.pid
-         LEFT JOIN LATERAL
-              (SELECT max(k.relation::regclass::text)
-                          FILTER (WHERE k.database = d.oid) AS object,
-                      max(k.mode) FILTER (WHERE NOT k.granted) AS mode
-               FROM pg_catalog.pg_locks k, pg_catalog.pg_database d
-               WHERE k.pid = p.pid AND d.datname = current_database()
-                     AND (NOT k.granted OR k.locktype = 'tuple')) l ON true
-         ORDER BY w.pid, b.pid"
+         LEFT JOIN (SELECT k.pid, textsend(max(k.relation::regclass::text)) AS object
+                    FROM pg_catalog.pg_locks k
+                    JOIN pg_catalog.pg_database d
+                         ON d.oid = k.database AND d.datname = current_database()
+                    WHERE NOT k.granted OR k.locktype = 'tuple'
+                    GROUP BY k.pid) l ON l.pid = p.pid
+         ORDER BY p.pid, b.pid"
     );
     let rows = client.query(&sql, &[]).await.map_err(PgError::from)?;
-    let key = |row: &Row, i: usize| {
-        Some(SessionKey {
-            id: u64::try_from(row.get::<_, Option<i32>>(i)?).ok()?,
-            started: row.get(i + 1),
-        })
-    };
+    let mut waits = Vec::with_capacity(rows.len());
+    let mut cut = false;
+    for row in &rows {
+        let blocking = match column::<Option<i32>>(row, 2)? {
+            Some(_) => Some(key(row, 2)?),
+            // A prepared transaction, which has no session.
+            None => None,
+        };
+        waits.push(LockWait {
+            waiting: key(row, 0)?,
+            blocking,
+            object: text(row, 4)?,
+        });
+        cut |= column::<bool>(row, 5)?;
+    }
     Ok(LockWaits {
-        waits: rows
-            .iter()
-            .filter_map(|row| {
-                Some(LockWait {
-                    waiting: key(row, 0)?,
-                    // None: a prepared transaction, which has no session.
-                    blocking: key(row, 2),
-                    object: row.get(4),
-                    mode: row.get(5),
-                })
-            })
-            .collect(),
+        waits,
+        cut,
         unread: None,
     })
 }
 
-fn session(row: &Row) -> ServerSession {
-    let text = |i: usize| {
-        row.get::<_, Option<String>>(i)
-            .filter(|s| !s.trim().is_empty())
+/// An error where `Row::get` would panic, which closes the app.
+fn column<'a, T: FromSql<'a>>(row: &'a Row, i: usize) -> Result<T, PgError> {
+    row.try_get(i).map_err(PgError::from)
+}
+
+/// A text column read as bytes, `None` if it says nothing.
+fn text(row: &Row, i: usize) -> Result<Option<String>, PgError> {
+    Ok(column::<Option<&[u8]>>(row, i)?.and_then(readable))
+}
+
+/// What cannot be read in UTF-8 becomes `U+FFFD`; a character cut in half at
+/// the end goes away.
+fn readable(bytes: &[u8]) -> Option<String> {
+    let end = match std::str::from_utf8(bytes) {
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        _ => bytes.len(),
     };
-    let backend_type = text(6);
+    let text = String::from_utf8_lossy(&bytes[..end]).into_owned();
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The session of columns `i`, its process id, and `i + 1`, its start.
+fn key(row: &Row, i: usize) -> Result<SessionKey, PgError> {
+    Ok(SessionKey {
+        id: u64::try_from(column::<i32>(row, i)?).unwrap_or(0),
+        started: column(row, i + 1)?,
+    })
+}
+
+fn session(row: &Row) -> Result<ServerSession, PgError> {
+    let backend_type: Option<String> = column(row, 6)?;
     let state = state_of(
         backend_type.as_deref(),
-        row.get::<_, Option<&str>>(7).unwrap_or_default(),
+        column::<Option<&str>>(row, 7)?.unwrap_or_default(),
     );
-    let seconds = |i: usize| {
-        row.get::<_, Option<i64>>(i)
-            .map(|s| u64::try_from(s).unwrap_or(0))
+    let seconds = |i: usize| -> Result<Option<u64>, PgError> {
+        Ok(column::<Option<i64>>(row, i)?.map(|s| u64::try_from(s).unwrap_or(0)))
     };
     let hidden = state == SessionState::Hidden;
-    ServerSession {
-        key: SessionKey {
-            id: u64::try_from(row.get::<_, i32>(0)).unwrap_or(0),
-            started: row.get(1),
-        },
-        user: text(2),
-        client: text(3),
-        program: text(4),
-        database: text(5),
+    Ok(ServerSession {
+        key: key(row, 0)?,
+        user: text(row, 2)?,
+        client: text(row, 3)?,
+        program: text(row, 4)?,
+        database: text(row, 5)?,
         state,
         detail: match state {
             SessionState::Background => backend_type,
-            _ => text(8),
+            _ => column(row, 8)?,
         },
-        seconds: seconds(9),
-        transaction_seconds: seconds(10),
+        seconds: seconds(9)?,
+        transaction_seconds: seconds(10)?,
         // To a user that may not see it the column says
         // "<insufficient privilege>".
-        query: text(11).filter(|_| !hidden),
-        query_cut: !hidden && row.get::<_, Option<bool>>(12).unwrap_or(false),
-    }
+        query: text(row, 11)?.filter(|_| !hidden),
+        query_cut: !hidden && column::<Option<bool>>(row, 12)?.unwrap_or(false),
+    })
 }
 
 fn state_of(backend_type: Option<&str>, state: &str) -> SessionState {
     match (backend_type, state) {
         (Some("client backend"), "idle") => SessionState::Idle,
-        (Some("client backend"), "") => SessionState::Hidden,
+        // "disabled": the server is told not to keep track (`track_activities`).
+        (Some("client backend"), "" | "disabled") => SessionState::Hidden,
         (Some("client backend"), s) if s.starts_with("idle in transaction") => {
             SessionState::IdleInTransaction
         }
@@ -184,11 +214,26 @@ mod tests {
             SessionState::IdleInTransaction
         );
         assert_eq!(state_of(client, ""), SessionState::Hidden);
+        assert_eq!(state_of(client, "disabled"), SessionState::Hidden);
         assert_eq!(state_of(None, ""), SessionState::Hidden);
         assert_eq!(state_of(Some("walwriter"), ""), SessionState::Background);
         assert_eq!(
             state_of(Some("autovacuum worker"), "active"),
             SessionState::Background
         );
+    }
+
+    #[test]
+    fn text_in_another_encoding_or_cut_in_half() {
+        assert_eq!(
+            readable(b"/* caff\xe8 */").as_deref(),
+            Some("/* caff\u{fffd} */")
+        );
+        assert_eq!(readable("perché".as_bytes()).as_deref(), Some("perché"));
+        assert_eq!(
+            readable(&"perché".as_bytes()[..6]).as_deref(),
+            Some("perch")
+        );
+        assert_eq!(readable(b" "), None);
     }
 }

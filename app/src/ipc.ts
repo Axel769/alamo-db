@@ -325,15 +325,27 @@ export type LockWaitOut = {
   waiting: SessionKeyOut;
   blocking: SessionKeyOut | null;
   object: string | null;
-  mode: string | null;
 };
 
-/// `unread`: the permission missing to read them all.
-export type LocksOut = { waits: LockWaitOut[]; unread: "performance_schema" | "process" | null };
+/// `unread`: why some are missing, the server does not keep them or the user
+/// lacks a permission. `cut`: too many, only
+/// some were read.
+export type LocksOut = { waits: LockWaitOut[]; cut: boolean; unread: "not_kept" | "performance_schema" | "process" | null };
 
-/// What to stop, as the user saw it: `query` is compared with what the
-/// session runs now, unless `anyway`. `whole` = the connection too.
-export type StopSession = { id: number; started: string | null; query: string | null; whole: boolean; anyway: boolean };
+/// What to stop, as the user saw it: the backend compares it with the session
+/// as it is now, unless `anyway` for what it runs. `seconds`: how long that
+/// has been going on by now. `whole` = the connection too.
+export type StopSession = {
+  id: number;
+  started: string | null;
+  user: string | null;
+  client: string | null;
+  query: string | null;
+  seconds: number | null;
+  transaction: boolean;
+  whole: boolean;
+  anyway: boolean;
+};
 
 /// `changed`: it does something else (`now`), nothing was stopped.
 export type StopSessionOut = { outcome: "done" | "gone" | "changed"; now: ServerSessionOut | null };

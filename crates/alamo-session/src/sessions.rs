@@ -20,7 +20,10 @@ pub struct ServerSessionsOut {
 #[derive(Debug, Clone, Serialize)]
 pub struct LocksOut {
     pub waits: Vec<LockWaitOut>,
-    /// The missing permission: `performance_schema | process`.
+    /// Too many: only some are here.
+    pub cut: bool,
+    /// Why some are missing: `not_kept` by the server, or the permission
+    /// it takes, `performance_schema | process`.
     pub unread: Option<&'static str>,
 }
 
@@ -29,7 +32,6 @@ pub struct LockWaitOut {
     pub waiting: SessionKeyOut,
     pub blocking: Option<SessionKeyOut>,
     pub object: Option<String>,
-    pub mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -50,6 +52,7 @@ impl From<SessionKey> for SessionKeyOut {
 impl From<LockWaits> for LocksOut {
     fn from(locks: LockWaits) -> Self {
         LocksOut {
+            cut: locks.cut,
             unread: locks.unread.map(|u| u.as_str()),
             waits: locks
                 .waits
@@ -58,7 +61,6 @@ impl From<LockWaits> for LocksOut {
                     waiting: w.waiting.into(),
                     blocking: w.blocking.map(Into::into),
                     object: w.object,
-                    mode: w.mode,
                 })
                 .collect(),
         }
@@ -84,13 +86,13 @@ pub struct ServerSessionOut {
     pub own: bool,
 }
 
-/// `own`: the connections of this Alamo, on any server; `server`: the one
-/// the list is of.
+/// `own`: the connections of this Alamo, on any server; `reader`: the one
+/// that read the list.
 fn sessions_out(
     list: ServerSessions,
     locks: Option<LockWaits>,
     own: &[OwnSession],
-    server: Option<&str>,
+    reader: Option<&OwnSession>,
 ) -> ServerSessionsOut {
     ServerSessionsOut {
         seen: list.seen.as_str(),
@@ -101,7 +103,7 @@ fn sessions_out(
             .map(|s| {
                 let own = own
                     .iter()
-                    .any(|o| o.server.as_deref() == server && o.key == s.key);
+                    .any(|o| o.key == s.key && reader.is_some_and(|r| r.same_server(o)));
                 session_out(s, own)
             })
             .collect(),
@@ -131,7 +133,13 @@ fn session_out(s: ServerSession, own: bool) -> ServerSessionOut {
 pub struct StopSession {
     pub id: u64,
     pub started: Option<String>,
+    pub user: Option<String>,
+    pub client: Option<String>,
     pub query: Option<String>,
+    /// How long that has been going on, at the moment of the confirmation.
+    pub seconds: Option<u64>,
+    /// It had a transaction open.
+    pub transaction: bool,
     /// Its whole connection, not only what it runs.
     pub whole: bool,
     /// Whatever it runs by now (only with `whole`): the user has already been
@@ -149,14 +157,17 @@ pub struct StopSessionOut {
 
 /// Does the session still do what the user confirmed? A query is stopped only
 /// while it is that one; a connection may be closed also once its query is
-/// over.
+/// over, but not with a transaction the user was not told of.
 fn as_confirmed(stop: &StopSession, now: &ServerSessionOut) -> bool {
     let same = now.query == stop.query;
     if stop.whole {
-        stop.anyway || same || now.query.is_none()
-    } else {
-        now.state == SessionState::Active.as_str() && same
+        let begun = now.transaction_seconds.is_some() && !stop.transaction;
+        return stop.anyway || (!begun && (same || now.query.is_none()));
     }
+    // The same text run again has been going on for less. The servers count in
+    // whole seconds, and the confirmation takes a moment to get here.
+    let again = matches!((now.seconds, stop.seconds), (Some(n), Some(s)) if n + 2 < s);
+    now.state == SessionState::Active.as_str() && same && !again
 }
 
 impl Session {
@@ -182,8 +193,7 @@ impl Session {
             false => None,
         };
         let list = lane.server_sessions().await?;
-        let server = lane.own_session().and_then(|o| o.server);
-        Ok(sessions_out(list, locks, own, server.as_deref()))
+        Ok(sessions_out(list, locks, own, lane.own_session().as_ref()))
     }
 
     /// Stops a query or closes a connection of the server, anybody's: the
@@ -208,7 +218,13 @@ impl Session {
             .await?
             .sessions
             .into_iter()
-            .find(|s| s.id == stop.id && s.started == stop.started);
+            // Whose it is, too: after a restart MySQL gives the ids again.
+            .find(|s| {
+                s.id == stop.id
+                    && s.started == stop.started
+                    && s.user == stop.user
+                    && s.client == stop.client
+            });
         let Some(now) = now else {
             return Ok(gone);
         };
@@ -247,7 +263,7 @@ mod tests {
             database: None,
             state: state.as_str(),
             detail: None,
-            seconds: None,
+            seconds: Some(40),
             transaction_seconds: None,
             query: query.map(str::to_owned),
             query_cut: false,
@@ -259,7 +275,11 @@ mod tests {
         StopSession {
             id: 7,
             started: None,
+            user: None,
+            client: None,
             query: query.map(str::to_owned),
+            seconds: Some(40),
+            transaction: false,
             whole,
             anyway,
         }
@@ -274,6 +294,10 @@ mod tests {
         // PG keeps showing the last query of an idle session.
         assert!(!as_confirmed(&ask, &now(Idle, Some("SELECT 1"))));
         assert!(!as_confirmed(&ask, &now(Idle, None)));
+        // The same text, but run again while the user was reading.
+        let mut again = now(Active, Some("SELECT 1"));
+        again.seconds = Some(3);
+        assert!(!as_confirmed(&ask, &again));
         // "Anyway" is for connections: another query is never the one asked.
         let anyway = stop(Some("SELECT 1"), false, true);
         assert!(!as_confirmed(&anyway, &now(Active, Some("SELECT 2"))));
@@ -286,6 +310,9 @@ mod tests {
         assert!(as_confirmed(&ask, &now(Idle, None)));
         assert!(as_confirmed(&ask, &now(Idle, Some("SELECT 1"))));
         assert!(!as_confirmed(&ask, &now(Active, Some("SELECT 2"))));
+        let mut begun = now(IdleInTransaction, None);
+        begun.transaction_seconds = Some(1);
+        assert!(!as_confirmed(&ask, &begun), "a transaction not told of");
         let idle = stop(None, true, false);
         assert!(!as_confirmed(&idle, &now(Active, Some("SELECT 2"))));
         assert!(as_confirmed(

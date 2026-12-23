@@ -1,9 +1,13 @@
 //! The sessions open on a server (§10.1), as every engine can tell them:
 //! whose they are, what they run and since when.
 
-/// Longest query text read for one session, in characters: the list is read
+/// Longest query text read for one session, in characters (bytes on PG): the list is read
 /// again every few seconds and an `INSERT` may carry megabytes.
 pub const QUERY_CAP: usize = 60_000;
+
+/// Most pairs of sessions read to tell who waits for whom: on one row each
+/// waits for all those before it, a thousand make half a million.
+pub const LOCK_WAITS_CAP: usize = 20_000;
 
 /// Which session: the id alone is not enough where the server gives it to
 /// another one later (PG, a process id).
@@ -22,7 +26,26 @@ pub struct OwnSession {
     /// `None` = the server has no id of its own (PG): there `started`, to
     /// the microsecond, is enough.
     pub server: Option<String>,
+    /// When the server started, Unix seconds, give or take a few: after a
+    /// restart the ids begin again (MySQL).
+    pub server_start: Option<i64>,
     pub key: SessionKey,
+}
+
+impl OwnSession {
+    pub fn same_server(&self, other: &OwnSession) -> bool {
+        self.server == other.server
+            && match (self.server_start, other.server_start) {
+                (Some(a), Some(b)) => same_start(a, b),
+                (a, b) => a == b,
+            }
+    }
+}
+
+/// Two start times of a server, in Unix seconds, are the same start: they
+/// come from its uptime, read with some latency.
+pub fn same_start(a: i64, b: i64) -> bool {
+    (a - b).abs() <= 5
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,22 +132,23 @@ pub struct LockWait {
     pub blocking: Option<SessionKey>,
     /// What is locked: "shop.orders (PRIMARY)".
     pub object: Option<String>,
-    /// The lock asked for, in the server's words.
-    pub mode: Option<String>,
 }
 
-/// The permission the user lacks to read all the locks.
+/// Why some locks are missing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocksUnread {
-    /// `SELECT` on `performance_schema` (MySQL 8).
+    /// The server does not keep them: `performance_schema` is off.
+    NotKept,
+    /// The user needs `SELECT` on `performance_schema`.
     PerformanceSchema,
-    /// `PROCESS` (MariaDB, MySQL 5.7).
+    /// The user needs `PROCESS`.
     Process,
 }
 
 impl LocksUnread {
     pub fn as_str(self) -> &'static str {
         match self {
+            LocksUnread::NotKept => "not_kept",
             LocksUnread::PerformanceSchema => "performance_schema",
             LocksUnread::Process => "process",
         }
@@ -134,5 +158,7 @@ impl LocksUnread {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LockWaits {
     pub waits: Vec<LockWait>,
+    /// They were more than `LOCK_WAITS_CAP`: only some are here.
+    pub cut: bool,
     pub unread: Option<LocksUnread>,
 }
