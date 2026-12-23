@@ -372,6 +372,9 @@ export function closeTab(id: string): void {
   const s = useStore.getState();
   const tab = s.tabs.find((t) => t.id === id);
   if (!tab || tab.running) return;
+  // The editor is set again below: without this the tab in front would lose
+  // what was typed since its last autosave.
+  saveActiveState();
   releaseTabResults(tab);
   states.delete(id);
   programDrafts.delete(id);
@@ -732,18 +735,22 @@ export function disconnectConn(connId: number): Promise<void> {
 }
 
 /// "Disconnect" (§9.5): closes a profile's connection and its tabs, after the
-/// question on unsaved work. Pinned tabs stay, disconnected. `false` = the
-/// user cancelled, nothing was closed.
+/// question on unsaved work. Pinned tabs stay, disconnected, and so do SQL
+/// tabs whose text is in no file: it would be lost. `false` = the user
+/// cancelled, nothing was closed.
 export async function closeConnection(qc: QueryClient, connId: number): Promise<boolean> {
   const s = useStore.getState();
   const gid = connById(s, connId)?.profile.id;
   const own = s.tabs.filter((x) => tabGroup(x) === gid);
-  // A pinned tab loses its unsaved edits with the connection, not its file.
-  if (!(await guardUnsaved(own.filter((x) => !x.pinned || hasUnsaved(x)).map((x) => x.id), true))) return false;
+  const stays = (x: TabUi) => x.pinned || (x.kind === "sql" && !x.file && tabSql(x.id).trim() !== "");
+  const closing = own.filter((x) => !stays(x));
+  // A tab that stays loses its unsaved edits with the connection, not its file.
+  const asked = own.filter((x) => closing.includes(x) || hasUnsaved(x));
+  if (!(await guardUnsaved(asked.map((x) => x.id), true))) return false;
   const family = connFamily(useStore.getState().connections, connId);
   // First the connection: a tab whose query runs does not close before.
   void disconnectConn(connId);
-  for (const x of own) if (!x.pinned) closeTab(x.id);
+  for (const x of closing) closeTab(x.id);
   // The introspection of the other connections stays (keys ["...", connId, ...]).
   qc.removeQueries({ predicate: (q) => family.has(q.queryKey[1] as number) });
   return true;

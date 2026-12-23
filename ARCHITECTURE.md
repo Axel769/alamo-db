@@ -935,8 +935,10 @@ editor) in the same strip, differentiated by icon.
 - **Disconnect closes the connection's tabs** (2026-12-23, `closeConnection`): left in the bar,
   disconnected, they had to be closed one by one. The same guards hold: unsaved work is asked
   about first and Cancel closes nothing, not even the connection; pinned tabs stay,
-  disconnected, and attach again at the next connect. Only what the user closes: a dropped
-  connection, Reconnect and a restart of the app keep every tab.
+  disconnected, and attach again at the next connect. So do SQL tabs with a text that is in
+  no file: closing deletes its autosave, and a question for each scratch query would come up
+  at every disconnect. Only what the user closes: a dropped connection, Reconnect and a
+  restart of the app keep every tab.
 - **The connection's label and the database markers are selectable, one level each**
   (2026-12-22): the label always shows the list of databases, a marker that database's tables
   (on PostgreSQL its schemas), and the one in front is highlighted. Before, the label brought

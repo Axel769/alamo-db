@@ -234,7 +234,8 @@ const IT: Record<string, string> = {
   "procedures and functions not searched": "procedure e funzioni non cercate",
   "Cell": "Cella",
   "Cell not loaded yet": "Cella non ancora caricata",
-  "Closes the connection \"{name}\" and its tabs; pinned ones stay": "Chiude la connessione \"{name}\" e le sue tab; quelle fissate restano",
+  "Closes the connection \"{name}\" and its tabs; pinned ones and queries not saved in a file stay":
+    "Chiude la connessione \"{name}\" e le sue tab; restano quelle fissate e le query non salvate in un file",
   "Closing the app now performs a": "Chiudere l'app adesso esegue il",
   "Close": "Chiudi",
   "Quit anyway (ROLLBACK)": "Chiudi comunque (ROLLBACK)",

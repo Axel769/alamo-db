@@ -140,7 +140,7 @@ export default function ConnectionsPanel({ onOpenDialog, onTransfer }: Props) {
                   armed && familyWrites(allConns, c.connId)
                     ? t("Uncommitted writes — confirm? (disconnecting = ROLLBACK)")
                     : (armed && closeLoss({ connections: allConns, tabs }, c.connId)) ||
-                      t("Closes the connection \"{name}\" and its tabs; pinned ones stay", {
+                      t("Closes the connection \"{name}\" and its tabs; pinned ones and queries not saved in a file stay", {
                         name: c.profile.name,
                       })
                 }

@@ -1986,7 +1986,7 @@ function StudioInner() {
                   title={
                     pageWrites
                       ? t("The open transaction has uncommitted writes: disconnecting = ROLLBACK (§9.7.2)")
-                      : t("Closes the connection \"{name}\" and its tabs; pinned ones stay", {
+                      : t("Closes the connection \"{name}\" and its tabs; pinned ones and queries not saved in a file stay", {
                           name: page.profile.name,
                         })
                   }
